@@ -1,4 +1,5 @@
 .DS_Store
+debug/
 
 # Project outputs: ignore everything inside except example scenarios
 outputs/*
