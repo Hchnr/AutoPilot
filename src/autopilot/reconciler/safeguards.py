@@ -2,14 +2,31 @@
 
 from autopilot.models.telemetry import ReconcileAction
 
-
-# 高风险操作：需要重启的操作
-HIGH_RISK_ACTIONS = {
+# 需要重启的操作（停机代价）
+REQUIRES_RESTART_ACTIONS = {
     "change_tp",
     "change_pp",
     "change_gpu_pool",
     "change_precision",
     "change_kv_cache_dtype",
+}
+
+# 高风险操作：重大重配置，较长停机，建议人工确认
+HIGH_RISK_ACTIONS = {
+    "change_tp",
+    "change_pp",
+    "change_gpu_pool",
+    "change_precision",
+}
+
+# 中风险操作：需要重启但属于配置开关，停机短暂
+MEDIUM_RISK_ACTIONS = {
+    "change_kv_cache_dtype",
+}
+
+# 低风险操作：无需重启，可立即回滚
+LOW_RISK_ACTIONS = {
+    "scale_replicas",
 }
 
 
@@ -19,8 +36,12 @@ class SafeguardEngine:
     机制:
     - Cooldown: 上次操作后的冷却期
     - Hysteresis: 扩容/缩容使用不同阈值
-    - 高风险标记: 涉及重启的操作需要人工确认
+    - 风险分级: 统一由 classify_risk 判定，调用方不再手填
     - 单次只允许一个操作
+
+    该对象可跨 Reconcile 周期复用：通过在构造时传入上次操作窗口
+    (``last_action_window``) 与当前窗口 (``current_window``)，
+    cooldown 判断才能真正生效。
     """
 
     def __init__(
@@ -40,7 +61,7 @@ class SafeguardEngine:
         Rules:
         1. Cooldown 期间不允许新操作
         2. 单次只允许一个操作
-        3. 标记高风险操作
+        3. 统一风险分级（单一来源）
         """
         # Cooldown 检查
         if self.last_action_window is not None:
@@ -51,21 +72,22 @@ class SafeguardEngine:
         if self._action_count >= 1:
             return False
 
-        # 标记高风险
-        if action.action in HIGH_RISK_ACTIONS:
-            action.risk_level = "high"
-            action.requires_restart = True
+        # 统一风险分级
+        SafeguardEngine.classify_risk(action)
 
         self._action_count += 1
         return True
 
     @staticmethod
     def classify_risk(action: ReconcileAction) -> ReconcileAction:
-        """对操作进行风险分类."""
+        """对操作进行风险分类（风险等级的唯一来源）."""
         if action.action in HIGH_RISK_ACTIONS:
             action.risk_level = "high"
             action.requires_restart = True
-        elif action.action in {"scale_replicas"}:
+        elif action.action in MEDIUM_RISK_ACTIONS:
+            action.risk_level = "medium"
+            action.requires_restart = True
+        elif action.action in LOW_RISK_ACTIONS:
             action.risk_level = "low"
             action.requires_restart = False
         else:

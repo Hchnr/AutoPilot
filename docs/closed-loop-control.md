@@ -28,12 +28,14 @@ Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。�
 
 | 信号 | 阈值 | 需要连续窗口数 |
 |------|------|---------------|
-| TTFT SLO 违反 | p95_ttft > 800ms | 3 |
-| ITL SLO 违反 | p95_itl > 45ms | 3 |
+| TTFT SLO 违反 | p95_ttft > SLO 阈值（默认 800ms） | 3 |
+| ITL SLO 违反 | p95_itl > SLO 阈值（默认 45ms） | 3 |
 | KV Cache 临界 | 平均 > 95% | 1（立即）|
 | KV Cache 偏高 | 平均 > 90% | 1 |
 | GPU 低利用率 | 平均 < 25% | 5 |
 | OOM 事件 | count > 0 | 1（立即）|
+
+> TTFT/ITL 阈值优先从 `slo.yaml` 读取（`reconcile --slo` 显式指定，或从 `deployment_plan.yaml` 的 `slo_snapshot` 复用 plan 阶段的同源配置）；两者都缺失时才退化为内置默认 800/45。
 
 ### 操作映射
 
@@ -48,7 +50,8 @@ OOM        → 激进降低 max_num_seqs（× 0.6）
 
 ### 优先级
 
-每次 Reconcile 周期只执行一个操作。优先级顺序：
+每次 Reconcile 周期只执行一个操作。代码先收集全部触发信号，再按下列**显式优先级**排序取第一个通过守卫的操作（不再依赖代码书写顺序）：
+
 1. OOM（安全关键）
 2. KV Cache 临界（预防 OOM）
 3. SLO 违反（用户可感知影响）
@@ -78,6 +81,8 @@ OOM        → 激进降低 max_num_seqs（× 0.6）
 - 防止多个变更叠加
 - 给系统稳定时间
 
+冷却状态持久化在输出目录的 `reconcile_state.json` 中（记录上次操作所在的 5 分钟窗口序号）。这样即使 `reconcile` 是无状态的单次调用，跨周期冷却依然生效：`reconcile_workflow` 每次先回读该文件，把 `last_action_window` 回填给 `SafeguardEngine`。
+
 ### 单次单操作
 
 即使检测到多个信号，也只输出一个操作。这使得：
@@ -92,7 +97,7 @@ OOM        → 激进降低 max_num_seqs（× 0.6）
 | 中 | change_kv_cache_dtype | 需要重启，短暂停机 |
 | 高 | change_tp, change_pp, change_precision, change_gpu_pool | 重大重配置，较长停机 |
 
-高风险操作标记为 `requires_restart: true`，建议人工确认后执行。
+风险等级由 `SafeguardEngine.classify_risk` 统一判定（单一来源），决策引擎不再手填 `risk_level`。中/高风险操作标记为 `requires_restart: true`，建议人工确认后执行。
 
 ## 防震荡示例
 
@@ -110,6 +115,6 @@ OOM        → 激进降低 max_num_seqs（× 0.6）
 ## 局限性
 
 - 固定 5 分钟窗口粒度（不自适应流量模式）
-- SLO 阈值目前硬编码（应从 plan 的 SLO 配置加载）
+- SLO 阈值优先来自 `slo.yaml` / plan 快照；仅在两者缺失时才回退到内置默认 800/45
 - 不支持预测性扩容（仅反应式）
 - 无回滚机制（如果操作使情况恶化，依赖下一个 reconcile 周期）

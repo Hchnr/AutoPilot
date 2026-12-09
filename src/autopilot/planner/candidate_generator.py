@@ -1,6 +1,9 @@
 """候选方案生成器 - 穷举搜索空间并剪枝."""
 
-from autopilot.estimator.memory import MemoryEstimator
+import logging
+
+from autopilot.estimator.memory import DEFAULT_RUNTIME_OVERHEAD_GB, MemoryEstimator
+from autopilot.estimator.profile_lookup import ProfileLookup
 from autopilot.models import (
     BackendsConfig,
     ClusterSpec,
@@ -9,6 +12,24 @@ from autopilot.models import (
     SloConfig,
     WorkloadSummary,
 )
+
+logger = logging.getLogger(__name__)
+
+
+def _resolve_runtime_overhead(
+    profile_lookup: ProfileLookup | None,
+    gpu_type: str,
+    backend: str,
+    precision: str,
+    tp: int,
+) -> float:
+    """从 profile 解析运行时开销；无 profile 时回退默认值."""
+    if profile_lookup is None:
+        return DEFAULT_RUNTIME_OVERHEAD_GB
+    result = profile_lookup.lookup(
+        gpu_type=gpu_type, backend=backend, precision=precision, tp=tp
+    )
+    return result.profile.runtime_memory_overhead_gb
 
 
 def _decide_max_num_seqs(workload: WorkloadSummary, gpu_memory_gb: float) -> int:
@@ -65,6 +86,7 @@ def generate_candidates(
     workload: WorkloadSummary,
     memory_estimator: MemoryEstimator,
     slo: SloConfig,
+    profile_lookup: ProfileLookup | None = None,
 ) -> list[DeploymentPlan]:
     """生成所有可行候选方案.
 
@@ -88,6 +110,11 @@ def generate_candidates(
                     # TP 必须能整除 num_kv_heads
                     if model.num_kv_heads % tp != 0:
                         continue
+
+                    # 运行时开销仅取决于 pool/backend/precision/tp，循环外解析一次
+                    runtime_overhead = _resolve_runtime_overhead(
+                        profile_lookup, pool.gpu_type, backend_name, precision, tp
+                    )
 
                     for pp in backend.pp_values:
                         # 层数必须能整除 PP
@@ -138,6 +165,7 @@ def generate_candidates(
                                 max_num_seqs=max_num_seqs,
                                 context_length=context_len,
                                 gpu_memory_gb=pool.memory_gb,
+                                runtime_overhead_gb=runtime_overhead,
                             )
                             if not feasible:
                                 continue

@@ -17,20 +17,36 @@ from autopilot.models import (
 )
 
 
+class InputLoadError(ValueError):
+    """输入文件解析错误，携带文件与行号上下文."""
+
+
 def load_yaml(path: str | Path) -> dict:
     """加载 YAML 文件."""
-    with open(path, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+    path = Path(path)
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+    except yaml.YAMLError as e:
+        raise InputLoadError(f"解析 YAML 失败: {path}: {e}") from e
+    return data
 
 
 def load_jsonl(path: str | Path) -> list[dict]:
-    """加载 JSONL 文件."""
+    """加载 JSONL 文件，坏行附带文件/行号报错."""
+    path = Path(path)
     records = []
-    with open(path, "r", encoding="utf-8") as f:
-        for line in f:
+    with open(path, encoding="utf-8") as f:
+        for lineno, line in enumerate(f, start=1):
             line = line.strip()
-            if line:
+            if not line:
+                continue
+            try:
                 records.append(json.loads(line))
+            except json.JSONDecodeError as e:
+                raise InputLoadError(
+                    f"解析 JSONL 失败: {path}:{lineno}: {e.msg}"
+                ) from e
     return records
 
 
@@ -77,6 +93,7 @@ def load_telemetry(path: str | Path) -> list[TelemetryRecord]:
 
 
 def load_deployment_plan(path: str | Path) -> DeploymentPlan:
-    """加载已有部署方案."""
+    """加载已有部署方案（忽略未知的附加字段，如 slo_snapshot）."""
     data = load_yaml(path)
+    data.pop("slo_snapshot", None)
     return DeploymentPlan(**data)

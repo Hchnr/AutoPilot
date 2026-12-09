@@ -17,6 +17,7 @@ class ModelSpec(BaseModel):
 
     supported_precisions: list[str]  # e.g. ["bf16", "fp8"]
     max_model_len: int
+    # 保留字段：候选生成实际读取的是 slo.constraints.minimum_quality_retention
     minimum_quality_retention: float = 0.99
 
     @property

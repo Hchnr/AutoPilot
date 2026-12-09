@@ -1,11 +1,16 @@
 """决策引擎 - 基于 Telemetry 分析生成调整操作."""
 
+import logging
+
 from autopilot.models import DeploymentPlan, ReconcileAction
+from autopilot.models.slo import SloConstraints
 from autopilot.models.telemetry import TelemetryRecord
 from autopilot.reconciler.safeguards import SafeguardEngine
 
+logger = logging.getLogger(__name__)
 
-# 默认 SLO (从 plan 的 estimated 值推断，或使用保守默认)
+
+# 默认 SLO（当未提供 slo 配置时使用的保守缺省值）
 DEFAULT_TTFT_SLO = 800.0
 DEFAULT_ITL_SLO = 45.0
 
@@ -24,147 +29,163 @@ def decide_actions(
     plan: DeploymentPlan,
     telemetry: list[TelemetryRecord],
     analysis: dict,
+    constraints: SloConstraints | None = None,
+    safeguard: SafeguardEngine | None = None,
 ) -> list[ReconcileAction]:
     """根据 Telemetry 分析结果决策操作.
 
     决策逻辑:
-    1. SLO 违反 → 考虑扩容或调参
-    2. 资源过载 → 扩容
-    3. 资源闲置 → 缩容（更保守）
-    4. KV Cache 压力 → 调整 max_num_seqs 或建议扩容
+    1. 收集全部触发信号
+    2. 按显式优先级排序（OOM > KV 临界 > SLO 违反 > KV 偏高 > GPU 低利用）
+    3. 取优先级最高且通过守卫的操作
+
+    每次周期只输出一个操作。
+
+    Args:
+        constraints: SLO 约束，用于推导 TTFT/ITL 阈值；缺省时使用内置保守默认值。
+        safeguard: 防震荡守卫；缺省时新建（无跨周期状态）。
     """
     if not telemetry or analysis.get("status") == "no_data":
         return []
 
-    safeguard = SafeguardEngine()
-    actions: list[ReconcileAction] = []
+    if safeguard is None:
+        safeguard = SafeguardEngine()
 
-    # --- SLO 违反检测 ---
+    ttft_slo = constraints.p95_ttft_ms if constraints else DEFAULT_TTFT_SLO
+    itl_slo = constraints.p95_itl_ms if constraints else DEFAULT_ITL_SLO
+
+    # --- 计算各信号 ---
     ttft_violations = _count_consecutive_violations(
-        [r.p95_ttft_ms for r in telemetry], DEFAULT_TTFT_SLO
+        [r.p95_ttft_ms for r in telemetry], ttft_slo
     )
     itl_violations = _count_consecutive_violations(
-        [r.p95_itl_ms for r in telemetry], DEFAULT_ITL_SLO
+        [r.p95_itl_ms for r in telemetry], itl_slo
+    )
+    kv_utils = [r.kv_cache_utilization for r in telemetry]
+    avg_kv = sum(kv_utils) / len(kv_utils)
+    gpu_utils = [r.gpu_utilization for r in telemetry]
+    consecutive_low = _count_consecutive_below(gpu_utils, GPU_UTIL_LOW_THRESHOLD)
+    total_oom = sum(r.oom_count for r in telemetry)
+
+    # --- 按优先级生成候选操作（文档约定的优先级顺序）---
+    candidates: list[ReconcileAction] = []
+    logger.debug(
+        "信号: oom=%d kv=%.2f ttft_viol=%d itl_viol=%d gpu_low=%d",
+        total_oom,
+        avg_kv,
+        ttft_violations,
+        itl_violations,
+        consecutive_low,
     )
 
-    # TTFT 违反
-    if ttft_violations >= CONSECUTIVE_WINDOWS_SCALE_UP:
-        # 优先调参（低风险），其次扩容
-        if _can_adjust_batch(plan):
-            action = ReconcileAction(
+    # 1. OOM（安全关键，最高优先级）
+    if total_oom > 0:
+        candidates.append(
+            ReconcileAction(
                 action="adjust_max_num_seqs",
                 field="max_num_seqs",
                 from_value=plan.max_num_seqs,
-                to_value=max(plan.max_num_seqs - 32, 16),
-                reason=f"TTFT SLO violated for {ttft_violations} consecutive windows, reducing concurrency to lower queuing delay",
-                confidence=0.85,
-                risk_level="low",
-                requires_restart=False,
+                to_value=max(int(plan.max_num_seqs * 0.6), 8),
+                reason=f"OOM detected ({total_oom} events), aggressively reducing max_num_seqs",
+                confidence=0.95,
             )
-            if safeguard.is_allowed(action):
-                actions.append(action)
+        )
+
+    # 2. KV Cache 临界（预防 OOM）
+    if avg_kv > KV_CACHE_CRITICAL_THRESHOLD:
+        candidates.append(
+            ReconcileAction(
+                action="adjust_max_num_seqs",
+                field="max_num_seqs",
+                from_value=plan.max_num_seqs,
+                to_value=max(int(plan.max_num_seqs * 0.75), 16),
+                reason=f"KV cache utilization critical ({avg_kv:.0%}), reducing max_num_seqs to prevent OOM",
+                confidence=0.90,
+            )
+        )
+
+    # 3. SLO 违反（用户可感知影响）
+    if ttft_violations >= CONSECUTIVE_WINDOWS_SCALE_UP:
+        if _can_adjust_batch(plan):
+            candidates.append(
+                ReconcileAction(
+                    action="adjust_max_num_seqs",
+                    field="max_num_seqs",
+                    from_value=plan.max_num_seqs,
+                    to_value=max(plan.max_num_seqs - 32, 16),
+                    reason=(
+                        f"TTFT SLO violated for {ttft_violations} consecutive windows, "
+                        "reducing concurrency to lower queuing delay"
+                    ),
+                    confidence=0.85,
+                )
+            )
         else:
-            action = ReconcileAction(
+            candidates.append(
+                ReconcileAction(
+                    action="scale_replicas",
+                    field="replicas",
+                    from_value=plan.replicas,
+                    to_value=plan.replicas + 1,
+                    reason=f"TTFT SLO violated for {ttft_violations} consecutive windows, scaling up to handle load",
+                    confidence=0.87,
+                )
+            )
+    elif itl_violations >= CONSECUTIVE_WINDOWS_SCALE_UP:
+        candidates.append(
+            ReconcileAction(
                 action="scale_replicas",
                 field="replicas",
                 from_value=plan.replicas,
                 to_value=plan.replicas + 1,
-                reason=f"TTFT SLO violated for {ttft_violations} consecutive windows, scaling up to handle load",
-                confidence=0.87,
-                risk_level="low",
-                requires_restart=False,
+                reason=f"ITL SLO violated for {itl_violations} consecutive windows",
+                confidence=0.82,
             )
-            if safeguard.is_allowed(action):
-                actions.append(action)
-
-    # ITL 违反
-    if itl_violations >= CONSECUTIVE_WINDOWS_SCALE_UP and not actions:
-        action = ReconcileAction(
-            action="scale_replicas",
-            field="replicas",
-            from_value=plan.replicas,
-            to_value=plan.replicas + 1,
-            reason=f"ITL SLO violated for {itl_violations} consecutive windows",
-            confidence=0.82,
-            risk_level="low",
-            requires_restart=False,
         )
-        if safeguard.is_allowed(action):
-            actions.append(action)
 
-    # --- KV Cache 压力 ---
-    kv_utils = [r.kv_cache_utilization for r in telemetry]
-    avg_kv = sum(kv_utils) / len(kv_utils)
-
-    if avg_kv > KV_CACHE_CRITICAL_THRESHOLD and not actions:
-        action = ReconcileAction(
-            action="adjust_max_num_seqs",
-            field="max_num_seqs",
-            from_value=plan.max_num_seqs,
-            to_value=max(int(plan.max_num_seqs * 0.75), 16),
-            reason=f"KV cache utilization critical ({avg_kv:.0%}), reducing max_num_seqs to prevent OOM",
-            confidence=0.90,
-            risk_level="medium",
-            requires_restart=False,
-        )
-        if safeguard.is_allowed(action):
-            actions.append(action)
-    elif avg_kv > KV_CACHE_HIGH_THRESHOLD and not actions:
-        # 建议启用 fp8 kv cache（如果当前未启用）
-        if plan.kv_cache_dtype != "fp8":
-            action = ReconcileAction(
+    # 4. KV Cache 偏高（优化，切换 FP8）
+    if avg_kv > KV_CACHE_HIGH_THRESHOLD and plan.kv_cache_dtype != "fp8":
+        candidates.append(
+            ReconcileAction(
                 action="change_kv_cache_dtype",
                 field="kv_cache_dtype",
                 from_value=plan.kv_cache_dtype,
                 to_value="fp8",
                 reason=f"KV cache utilization high ({avg_kv:.0%}), switching to fp8 KV cache to save memory",
                 confidence=0.75,
-                risk_level="medium",
-                requires_restart=True,
             )
-            if safeguard.is_allowed(action):
-                actions.append(action)
-
-    # --- 资源闲置 → 缩容（更保守） ---
-    gpu_utils = [r.gpu_utilization for r in telemetry]
-    consecutive_low = _count_consecutive_below(gpu_utils, GPU_UTIL_LOW_THRESHOLD)
-
-    if (
-        consecutive_low >= CONSECUTIVE_WINDOWS_SCALE_DOWN
-        and plan.replicas > 1
-        and not actions
-    ):
-        action = ReconcileAction(
-            action="scale_replicas",
-            field="replicas",
-            from_value=plan.replicas,
-            to_value=plan.replicas - 1,
-            reason=f"GPU utilization below {GPU_UTIL_LOW_THRESHOLD:.0%} for {consecutive_low} consecutive windows, scaling down",
-            confidence=0.70,
-            risk_level="low",
-            requires_restart=False,
         )
-        if safeguard.is_allowed(action):
-            actions.append(action)
 
-    # --- OOM 检测 ---
-    total_oom = sum(r.oom_count for r in telemetry)
-    if total_oom > 0 and not actions:
-        action = ReconcileAction(
-            action="adjust_max_num_seqs",
-            field="max_num_seqs",
-            from_value=plan.max_num_seqs,
-            to_value=max(int(plan.max_num_seqs * 0.6), 8),
-            reason=f"OOM detected ({total_oom} events), aggressively reducing max_num_seqs",
-            confidence=0.95,
-            risk_level="medium",
-            requires_restart=False,
+    # 5. GPU 低利用率（成本节省，最保守）
+    if consecutive_low >= CONSECUTIVE_WINDOWS_SCALE_DOWN and plan.replicas > 1:
+        candidates.append(
+            ReconcileAction(
+                action="scale_replicas",
+                field="replicas",
+                from_value=plan.replicas,
+                to_value=plan.replicas - 1,
+                reason=(
+                    f"GPU utilization below {GPU_UTIL_LOW_THRESHOLD:.0%} for "
+                    f"{consecutive_low} consecutive windows, scaling down"
+                ),
+                confidence=0.70,
+            )
         )
-        if safeguard.is_allowed(action):
-            actions.append(action)
 
-    # 如果所有检测都正常，返回空列表（保持当前配置）
-    return actions
+    # --- 取优先级最高且被守卫允许的操作 ---
+    for action in candidates:
+        if safeguard.is_allowed(action):
+            logger.info(
+                "决定执行操作: %s %s %s -> %s (risk=%s)",
+                action.action,
+                action.field,
+                action.from_value,
+                action.to_value,
+                action.risk_level,
+            )
+            return [action]
+
+    return []
 
 
 def _count_consecutive_violations(values: list[float], threshold: float) -> int:

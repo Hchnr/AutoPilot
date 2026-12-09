@@ -1,6 +1,6 @@
 """数据模型层."""
 
-from autopilot.models.backend import BackendSpec, BackendsConfig
+from autopilot.models.backend import BackendsConfig, BackendSpec
 from autopilot.models.cluster import ClusterSpec, GpuPool
 from autopilot.models.model_spec import ModelSpec
 from autopilot.models.plan import DeploymentPlan, PlanResult

@@ -2,7 +2,6 @@
 
 from autopilot.models.model_spec import ModelSpec
 
-
 # 精度对应的 bytes per parameter
 PRECISION_BYTES = {
     "bf16": 2,
@@ -19,6 +18,9 @@ KV_DTYPE_BYTES = {
     "fp16": 2,
     "fp8": 1,
 }
+
+# 运行时开销默认值 (GB)：H 系列 vLLM 经验值
+DEFAULT_RUNTIME_OVERHEAD_GB = 7.0
 
 
 class MemoryEstimator:
@@ -76,7 +78,7 @@ class MemoryEstimator:
         pp: int,
         max_num_seqs: int,
         context_length: int,
-        runtime_overhead_gb: float = 7.0,
+        runtime_overhead_gb: float = DEFAULT_RUNTIME_OVERHEAD_GB,
     ) -> float:
         """总显存估算 (GB per GPU).
 
@@ -97,7 +99,7 @@ class MemoryEstimator:
         max_num_seqs: int,
         context_length: int,
         gpu_memory_gb: float,
-        runtime_overhead_gb: float = 7.0,
+        runtime_overhead_gb: float = DEFAULT_RUNTIME_OVERHEAD_GB,
     ) -> tuple[bool, float]:
         """判断配置是否在显存内可行.
 

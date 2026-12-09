@@ -3,9 +3,11 @@
 import pytest
 
 from autopilot.models import DeploymentPlan
+from autopilot.models.slo import SloConstraints
 from autopilot.models.telemetry import TelemetryRecord
 from autopilot.reconciler.analyzer import analyze_telemetry
 from autopilot.reconciler.decision_engine import decide_actions
+from autopilot.reconciler.safeguards import SafeguardEngine
 
 
 @pytest.fixture
@@ -217,3 +219,65 @@ class TestReconciler:
         analysis = analyze_telemetry(telemetry)
         actions = decide_actions(current_plan, telemetry, analysis)
         assert len(actions) == 0
+
+
+class TestDecisionPriority:
+    """决策优先级与 SLO 同源测试集."""
+
+    def test_oom_takes_priority_over_ttft(self, current_plan):
+        """OOM 与 TTFT 违反同时存在时，应走 OOM 的激进分支（优先级最高）."""
+        telemetry = _make_telemetry(count=5, ttft=920, oom=1)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert len(actions) == 1
+        action = actions[0]
+        assert action.action == "adjust_max_num_seqs"
+        # OOM 分支为 ×0.6，TTFT 分支为 -32
+        assert action.to_value == max(int(current_plan.max_num_seqs * 0.6), 8)
+        assert action.confidence == 0.95
+
+    def test_oom_priority_over_kv_critical(self, current_plan):
+        """OOM 与 KV 临界同时存在时，OOM 优先."""
+        telemetry = _make_telemetry(count=5, kv_util=0.96, oom=3)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].to_value == max(int(current_plan.max_num_seqs * 0.6), 8)
+
+    def test_slo_threshold_from_constraints(self, current_plan):
+        """自定义 SLO 约束应改变 TTFT 触发阈值."""
+        # TTFT=600 超过自定义 500ms SLO，但在默认 800ms 下不触发
+        telemetry = _make_telemetry(count=3, ttft=600)
+        analysis = analyze_telemetry(telemetry)
+
+        default_actions = decide_actions(current_plan, telemetry, analysis)
+        assert len(default_actions) == 0
+
+        strict = SloConstraints(p95_ttft_ms=500, p95_itl_ms=45)
+        strict_actions = decide_actions(
+            current_plan, telemetry, analysis, constraints=strict
+        )
+        assert len(strict_actions) == 1
+
+    def test_safeguard_cooldown_blocks_cycle(self, current_plan):
+        """冷却期内不应产生任何操作."""
+        telemetry = _make_telemetry(count=5, ttft=920)
+        analysis = analyze_telemetry(telemetry)
+        # 上次操作窗口 = 当前窗口（相距 0 < cooldown 3）
+        guard = SafeguardEngine(
+            cooldown_windows=3, last_action_window=100, current_window=100
+        )
+        actions = decide_actions(
+            current_plan, telemetry, analysis, safeguard=guard
+        )
+        assert actions == []
+
+    def test_kv_cache_dtype_medium_risk(self, current_plan):
+        """KV cache dtype 切换应被标记为中风险（单一来源）."""
+        telemetry = _make_telemetry(count=1, kv_util=0.92)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "change_kv_cache_dtype"
+        assert actions[0].risk_level == "medium"
+        assert actions[0].requires_restart is True

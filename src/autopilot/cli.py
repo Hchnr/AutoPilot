@@ -1,14 +1,32 @@
 """AutoPilot CLI - 大模型 GPU 推理部署自动优化系统."""
 
+import logging
+
 import click
 
+from autopilot import __version__
 from autopilot.orchestrator import plan_workflow, reconcile_workflow
 
 
 @click.group()
-def main():
+@click.version_option(version=__version__, prog_name="autopilot")
+@click.option(
+    "-v",
+    "--verbose",
+    count=True,
+    help="增加日志详细程度（-v: INFO, -vv: DEBUG）",
+)
+def main(verbose: int):
     """AutoPilot: 大模型 GPU 推理部署自动优化系统."""
-    pass
+    level = logging.WARNING
+    if verbose == 1:
+        level = logging.INFO
+    elif verbose >= 2:
+        level = logging.DEBUG
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
 
 
 @main.command()
@@ -33,7 +51,7 @@ def main():
 @click.option("--output", required=True, type=click.Path(), help="输出目录")
 def plan(model, cluster, backends, traffic, profiles, slo, output):
     """生成最优推理部署方案."""
-    plan_workflow(
+    result = plan_workflow(
         model_path=model,
         cluster_path=cluster,
         backends_path=backends,
@@ -42,6 +60,13 @@ def plan(model, cluster, backends, traffic, profiles, slo, output):
         slo_path=slo,
         output_dir=output,
     )
+    rec = result.recommended
+    click.echo(
+        f"推荐方案: {rec.gpu_pool}/{rec.backend} TP={rec.tensor_parallel} "
+        f"PP={rec.pipeline_parallel} precision={rec.precision} "
+        f"replicas={rec.replicas} (score={rec.score:.3f})"
+    )
+    click.echo(f"输出目录: {output}")
 
 
 @main.command()
@@ -55,14 +80,33 @@ def plan(model, cluster, backends, traffic, profiles, slo, output):
 @click.option(
     "--telemetry", required=True, type=click.Path(exists=True), help="线上指标 JSONL"
 )
+@click.option(
+    "--slo",
+    "slo_path",
+    required=False,
+    default=None,
+    type=click.Path(exists=True),
+    help="SLO 约束 YAML（缺省时从 plan 的 slo_snapshot 读取）",
+)
 @click.option("--output", required=True, type=click.Path(), help="输出目录")
-def reconcile(plan_path, telemetry, output):
+def reconcile(plan_path, telemetry, slo_path, output):
     """基于线上指标进行闭环调整."""
-    reconcile_workflow(
+    result = reconcile_workflow(
         plan_path=plan_path,
         telemetry_path=telemetry,
         output_dir=output,
+        slo_path=slo_path,
     )
+    if not result.actions:
+        click.echo("无需调整：当前部署在可接受范围内。")
+    else:
+        for action in result.actions:
+            click.echo(
+                f"建议操作: {action.action} {action.field} "
+                f"{action.from_value} -> {action.to_value} "
+                f"(risk={action.risk_level}, confidence={action.confidence:.2f})"
+            )
+    click.echo(f"输出目录: {output}")
 
 
 if __name__ == "__main__":
