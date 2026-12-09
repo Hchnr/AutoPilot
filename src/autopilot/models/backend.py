@@ -15,7 +15,10 @@ class BackendSpec(BaseModel):
     tp_values: list[int]
     pp_values: list[int]
     features: dict[str, bool] = {}
+    # 保留字段：仅作文档化声明，当前代码不解析（例如 "tp * pp <= gpu_count"
+    # 实际由候选生成器硬编码实现）
     constraints: list[str] = []
+    # 保留字段：仅作文档化声明，当前代码不注入后端默认参数
     default_args: dict[str, Any] = {}
 
 

@@ -111,8 +111,8 @@ class TestSafeguards:
         assert action.requires_restart is True
 
     def test_classify_risk_change_kv_cache(self):
-        """验证: 修改 KV cache 精度是高风险（需要重启）."""
+        """验证: 修改 KV cache 精度是中风险（需要重启但停机短暂）."""
         action = _make_action(action="change_kv_cache_dtype")
         SafeguardEngine.classify_risk(action)
-        assert action.risk_level == "high"
+        assert action.risk_level == "medium"
         assert action.requires_restart is True

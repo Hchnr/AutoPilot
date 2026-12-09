@@ -134,8 +134,11 @@ Reconciler 监控运行时 Telemetry 并决定是否调整：
 **安全机制：**
 - **连续窗口确认** — 单次波动不触发操作
 - **非对称阈值** — 缩容（5 窗口）比扩容（3 窗口）更保守
-- **冷却期** — 操作后 3 个窗口内禁止新操作
+- **冷却期** — 操作后 3 个窗口内禁止新操作（状态持久化在输出目录，跨周期生效）
 - **单次单操作** — 每个周期只允许一个调整
+- **显式优先级** — OOM > KV 临界 > SLO 违反 > KV 偏高 > GPU 低利用
+
+TTFT/ITL 阈值优先从 `slo.yaml` 读取（`reconcile --slo`，或复用 plan 输出中 `deployment_plan.yaml` 的 `slo_snapshot`），保证 plan 与 reconcile 使用同源 SLO。
 
 详见：[docs/closed-loop-control.md](docs/closed-loop-control.md)
 
@@ -200,7 +203,7 @@ backends:
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 71 个测试，93% 覆盖率
+# 78 个测试，主链路有 E2E 覆盖
 ```
 
 覆盖范围：配置合法性、GPU 约束、显存估算、TP/PP/Replica 资源计算、SLO 判断、方案排序、Profile 降级、连续窗口判断、Cooldown 防震荡、高风险操作识别。

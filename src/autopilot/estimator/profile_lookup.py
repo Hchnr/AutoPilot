@@ -1,6 +1,10 @@
 """Profile 查询与缺失处理."""
 
+import logging
+
 from autopilot.models.profile import ProfilesConfig, RuntimeProfile
+
+logger = logging.getLogger(__name__)
 
 
 class ProfileLookupResult:
@@ -46,6 +50,13 @@ class ProfileLookup:
         # 2. 同 GPU + 后端 + 精度，不同 TP → 插值
         interpolated = self._interpolate_tp(gpu_type, backend, precision, tp)
         if interpolated:
+            logger.debug(
+                "profile 降级为 TP 插值: %s/%s/%s tp=%d (confidence=0.7)",
+                gpu_type,
+                backend,
+                precision,
+                tp,
+            )
             return ProfileLookupResult(
                 interpolated, source="interpolated", confidence=0.7
             )
@@ -53,9 +64,23 @@ class ProfileLookup:
         # 3. 同代 GPU 缩放（简化：取同后端+精度+tp 的任意 GPU profile，按算力比缩放）
         scaled = self._scale_gpu(gpu_type, backend, precision, tp)
         if scaled:
+            logger.warning(
+                "profile 降级为跨 GPU 缩放: %s/%s/%s tp=%d (confidence=0.5)",
+                gpu_type,
+                backend,
+                precision,
+                tp,
+            )
             return ProfileLookupResult(scaled, source="scaled", confidence=0.5)
 
         # 4. 保守默认
+        logger.warning(
+            "无匹配 profile，使用保守默认值: %s/%s/%s tp=%d (confidence=0.3)",
+            gpu_type,
+            backend,
+            precision,
+            tp,
+        )
         default = self._default_profile(gpu_type, backend, precision, tp)
         return ProfileLookupResult(default, source="default", confidence=0.3)
 
@@ -143,6 +168,8 @@ class ProfileLookup:
     def _scale_tp(self, base: RuntimeProfile, target_tp: int) -> RuntimeProfile:
         """根据 TP 变化线性缩放."""
         tp_ratio = target_tp / base.tp
+        # 延迟随 TP 偏离基线的幅度单调增加（无论增大或缩小，单一 rank 的工作量都更偏离最优）
+        tp_delta = abs(target_tp - base.tp)
         return RuntimeProfile(
             gpu_type=base.gpu_type,
             backend=base.backend,
@@ -154,9 +181,9 @@ class ProfileLookup:
             # TP 增大 → decode 吞吐增长但受通信开销限制，用 0.8 系数
             maximum_decode_tokens_per_second=base.maximum_decode_tokens_per_second
             * (tp_ratio**0.8),
-            # TP 增大 → 延迟略有增加（通信开销）
-            base_ttft_ms=base.base_ttft_ms * (1 + 0.05 * (target_tp - base.tp)),
-            base_itl_ms=base.base_itl_ms * (1 + 0.03 * (target_tp - base.tp)),
+            # TP 偏离基线越大 → 延迟略有增加（通信/负载不均衡）
+            base_ttft_ms=base.base_ttft_ms * (1 + 0.05 * tp_delta),
+            base_itl_ms=base.base_itl_ms * (1 + 0.03 * tp_delta),
             runtime_memory_overhead_gb=base.runtime_memory_overhead_gb,
             communication_penalty=base.communication_penalty,
         )
@@ -171,7 +198,7 @@ class ProfileLookup:
             if p.backend == backend and p.precision == precision and p.tp == tp
         ]
         if not candidates:
-            # 放宽 tp 约束
+            # 放宽 tp 约束，再按与原 tp 的接近程度选择
             candidates = [
                 p
                 for p in self.profiles
@@ -180,8 +207,11 @@ class ProfileLookup:
         if not candidates:
             return None
 
-        # 取第一个，用保守系数 0.8 缩放
-        base = candidates[0]
+        # 确定性选点：优先取 TP 最接近的 profile；并列时取吞吐最高者
+        base = min(
+            candidates,
+            key=lambda p: (abs(p.tp - tp), -p.maximum_decode_tokens_per_second),
+        )
         return RuntimeProfile(
             gpu_type=gpu_type,
             backend=backend,

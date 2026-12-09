@@ -1,5 +1,7 @@
 """方案评分与排序."""
 
+import logging
+
 from autopilot.estimator.profile_lookup import ProfileLookup
 from autopilot.models import (
     ClusterSpec,
@@ -8,30 +10,37 @@ from autopilot.models import (
     WorkloadSummary,
 )
 
+logger = logging.getLogger(__name__)
 
-def _estimate_latency(
-    plan: DeploymentPlan,
-    workload: WorkloadSummary,
-    profile_lookup: ProfileLookup,
-    cluster: ClusterSpec,
-) -> tuple[float, float, float]:
-    """估算延迟 (p95_ttft_ms, p95_itl_ms, confidence).
 
-    基于 profile 查询结果估算延迟。
-    """
-    # 查找 GPU type
+def _resolve_profile(
+    plan: DeploymentPlan, profile_lookup: ProfileLookup, cluster: ClusterSpec
+):
+    """一次解析 GPU 池与 profile，供延迟和余量估算复用."""
     gpu_pool = next((p for p in cluster.gpu_pools if p.id == plan.gpu_pool), None)
     if gpu_pool is None:
-        return 999999.0, 999999.0, 0.0
-
+        return None, None
     result = profile_lookup.lookup(
         gpu_type=gpu_pool.gpu_type,
         backend=plan.backend,
         precision=plan.precision,
         tp=plan.tensor_parallel,
     )
-    profile = result.profile
-    confidence = result.confidence
+    return gpu_pool, result
+
+
+def _estimate_latency(
+    plan: DeploymentPlan,
+    workload: WorkloadSummary,
+    gpu_pool,
+    profile_result,
+) -> tuple[float, float, float]:
+    """估算延迟 (p95_ttft_ms, p95_itl_ms, confidence)."""
+    if gpu_pool is None or profile_result is None:
+        return 999999.0, 999999.0, 0.0
+
+    profile = profile_result.profile
+    confidence = profile_result.confidence
 
     # 通信惩罚
     topology = gpu_pool.topology
@@ -68,21 +77,14 @@ def _compute_cost(plan: DeploymentPlan, cluster: ClusterSpec) -> float:
 def _compute_capacity_headroom(
     plan: DeploymentPlan,
     workload: WorkloadSummary,
-    profile_lookup: ProfileLookup,
-    cluster: ClusterSpec,
+    gpu_pool,
+    profile_result,
 ) -> float:
     """计算容量余量."""
-    gpu_pool = next((p for p in cluster.gpu_pools if p.id == plan.gpu_pool), None)
-    if gpu_pool is None:
+    if gpu_pool is None or profile_result is None:
         return 0.0
 
-    result = profile_lookup.lookup(
-        gpu_type=gpu_pool.gpu_type,
-        backend=plan.backend,
-        precision=plan.precision,
-        tp=plan.tensor_parallel,
-    )
-    profile = result.profile
+    profile = profile_result.profile
 
     # 最大吞吐 = decode_tokens/s * replicas
     max_throughput = profile.maximum_decode_tokens_per_second * plan.replicas
@@ -113,9 +115,11 @@ def score_and_rank(
     constraints = slo.constraints
 
     for plan in candidates:
+        gpu_pool, profile_result = _resolve_profile(plan, profile_lookup, cluster)
+
         # 估算延迟
         est_ttft, est_itl, confidence = _estimate_latency(
-            plan, workload, profile_lookup, cluster
+            plan, workload, gpu_pool, profile_result
         )
         plan.estimated_p95_ttft_ms = est_ttft
         plan.estimated_p95_itl_ms = est_itl
@@ -123,8 +127,22 @@ def score_and_rank(
 
         # 硬约束: SLO
         if est_ttft > constraints.p95_ttft_ms and confidence > 0.5:
+            logger.debug(
+                "方案淘汰(TTFT超SLO): pool=%s tp=%d ttft=%.0f>%.0f",
+                plan.gpu_pool,
+                plan.tensor_parallel,
+                est_ttft,
+                constraints.p95_ttft_ms,
+            )
             continue
         if est_itl > constraints.p95_itl_ms and confidence > 0.5:
+            logger.debug(
+                "方案淘汰(ITL超SLO): pool=%s tp=%d itl=%.0f>%.0f",
+                plan.gpu_pool,
+                plan.tensor_parallel,
+                est_itl,
+                constraints.p95_itl_ms,
+            )
             continue
 
         # 成本
@@ -132,11 +150,20 @@ def score_and_rank(
         plan.estimated_hourly_cost = hourly_cost
 
         # 容量余量
-        headroom = _compute_capacity_headroom(plan, workload, profile_lookup, cluster)
+        headroom = _compute_capacity_headroom(
+            plan, workload, gpu_pool, profile_result
+        )
         plan.estimated_capacity_headroom = headroom
 
         # 容量余量硬约束
         if headroom < constraints.minimum_capacity_headroom and confidence > 0.5:
+            logger.debug(
+                "方案淘汰(容量余量不足): pool=%s tp=%d headroom=%.2f<%.2f",
+                plan.gpu_pool,
+                plan.tensor_parallel,
+                headroom,
+                constraints.minimum_capacity_headroom,
+            )
             continue
 
         # 综合评分（越高越好）
@@ -174,6 +201,12 @@ def score_and_rank(
 
     # 排序
     scored.sort(key=lambda p: p.score, reverse=True)
+    logger.info(
+        "评分完成: %d/%d 候选通过硬约束，最高分 %.4f",
+        len(scored),
+        len(candidates),
+        scored[0].score if scored else 0.0,
+    )
     return scored
 
 

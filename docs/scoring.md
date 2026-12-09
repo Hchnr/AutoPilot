@@ -12,6 +12,8 @@ GPU 池 × 后端 × 精度 × TP × PP × KV Cache 精度
 
 以示例输入为例（2 池 × 2 后端 × 2 精度 × 4 TP 值 × 2 PP 值 × 2 KV 精度），剪枝前最多产生 128 个原始组合。
 
+> 注：`max_num_seqs` / `max_num_batched_tokens` 是由 workload 与显存推导的**确定性函数**（见下节），不是搜索维度；TP/PP/精度/副本数等才构成搜索空间。
+
 ### 剪枝规则（硬约束）
 
 每个组合逐一检查，任一不满足即淘汰：
@@ -40,10 +42,11 @@ GPU 池 × 后端 × 精度 × TP × PP × KV Cache 精度
 ### 副本数估算
 
 ```
-needed_replicas = ceil(peak_rps × output_p50 / 单副本最大 decode 吞吐 × (1 + headroom))
+needed_capacity = estimated_concurrency × (1 + headroom) × burst_ratio
+needed_replicas = floor(needed_capacity / max_num_seqs) + 1
 ```
 
-限制在 `[1, pool.count / (TP × PP)]` 范围内，并受 `max_gpu_count` 进一步约束。
+即基于**并发 / 单副本容量**推导（而非吞吐），限制在 `[1, pool.count / (TP × PP)]` 范围内，并受 `max_gpu_count` 进一步约束。
 
 ## 评分
 

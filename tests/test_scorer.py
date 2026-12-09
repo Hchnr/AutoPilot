@@ -116,9 +116,8 @@ class TestScorer:
         ranked = score_and_rank(
             candidates, workload, strict_slo, profile_lookup, cluster
         )
-        # 极严格 SLO → 可能无法满足
-        # 这取决于估算，但至少验证不崩溃
-        assert isinstance(ranked, list)
+        # 极严格 SLO → 该方案应被淘汰
+        assert ranked == []
 
     def test_cost_ranking(self, profiles, cluster, workload):
         """验证: minimize_cost 时，低成本方案排名靠前."""

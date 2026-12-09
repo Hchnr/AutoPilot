@@ -30,7 +30,7 @@ class WorkloadSummary(BaseModel):
     burst_ratio: float  # peak / avg
 
     # Prefix 复用
-    prefix_reuse_rate: float  # unique prefix / total with prefix
+    prefix_reuse_rate: float  # 1 - unique_prefixes / requests_with_prefix（越高复用越多）
     total_requests: int
     requests_with_prefix: int
 

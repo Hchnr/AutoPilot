@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 71 个测试，93% 覆盖率
+# 78 个测试，主链路有 E2E 覆盖
 ```
 
 ## 覆盖矩阵
@@ -21,7 +21,8 @@ pytest tests/ -v --cov=autopilot
 | 方案排序 | test_scorer | 成本排序、不同目标权重差异 |
 | Profile 缺失降级 | test_profile_lookup | 精确/插值/缩放/默认四级 |
 | 连续窗口判断 | test_reconciler | 精确边界（2 窗口不触发、3 窗口触发） |
-| Cooldown 和防震荡 | test_safeguards | 冷却期阻断、单次单操作 |
+| Cooldown 和防震荡 | test_safeguards + test_e2e | 冷却期阻断、单次单操作、跨周期状态 |
+| 决策优先级与 SLO 同源 | test_reconciler | OOM 优先、自定义 SLO 阈值、风险分级单一来源 |
 | 高风险操作识别 | test_safeguards | 各类操作风险分级 |
 
 ---

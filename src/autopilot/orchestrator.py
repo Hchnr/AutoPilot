@@ -1,6 +1,8 @@
 """流程编排器 - 串联 plan 和 reconcile 的完整流程."""
 
 import json
+import logging
+import os
 from pathlib import Path
 
 import yaml
@@ -23,8 +25,23 @@ from autopilot.planner.candidate_generator import generate_candidates
 from autopilot.planner.scorer import score_and_rank
 from autopilot.reconciler.analyzer import analyze_telemetry
 from autopilot.reconciler.decision_engine import decide_actions
+from autopilot.reconciler.safeguards import SafeguardEngine
+from autopilot.reconciler.state import (
+    load_last_action_window,
+    save_last_action_window,
+    window_index,
+)
 from autopilot.reporter.plan_reporter import generate_plan_report
 from autopilot.reporter.reconcile_reporter import generate_reconcile_report
+
+logger = logging.getLogger(__name__)
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    """原子写入文本：先写临时文件再 replace，避免半截文件."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(content, encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def plan_workflow(
@@ -52,6 +69,9 @@ def plan_workflow(
     memory_estimator = MemoryEstimator(model=model)
     profile_lookup = ProfileLookup(profiles=profiles)
 
+    logger.info("开始 Plan: 模型=%s, GPU 池=%d, 后端=%d",
+                model.name, len(cluster.gpu_pools), len(backends.backends))
+
     # 4. 生成候选方案
     candidates = generate_candidates(
         model=model,
@@ -60,7 +80,9 @@ def plan_workflow(
         workload=workload,
         memory_estimator=memory_estimator,
         slo=slo,
+        profile_lookup=profile_lookup,
     )
+    logger.info("生成候选方案: %d 个", len(candidates))
 
     # 5. 评分排序
     ranked = score_and_rank(
@@ -96,20 +118,24 @@ def plan_workflow(
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)
 
-    # deployment_plan.yaml
+    # deployment_plan.yaml（附带 SLO 快照，供 reconcile 同源使用）
     plan_data = recommended.model_dump()
-    with open(output / "deployment_plan.yaml", "w") as f:
-        yaml.dump(plan_data, f, default_flow_style=False, allow_unicode=True)
+    plan_data["slo_snapshot"] = slo.model_dump()
+    _atomic_write_text(
+        output / "deployment_plan.yaml",
+        yaml.dump(plan_data, default_flow_style=False, allow_unicode=True),
+    )
 
     # alternatives.json
     alt_data = [a.model_dump() for a in alternatives]
-    with open(output / "alternatives.json", "w") as f:
-        json.dump(alt_data, f, indent=2, ensure_ascii=False)
+    _atomic_write_text(
+        output / "alternatives.json",
+        json.dumps(alt_data, indent=2, ensure_ascii=False),
+    )
 
     # decision_report.md
     report = generate_plan_report(result, workload, slo, model)
-    with open(output / "decision_report.md", "w") as f:
-        f.write(report)
+    _atomic_write_text(output / "decision_report.md", report)
 
     return result
 
@@ -118,20 +144,55 @@ def reconcile_workflow(
     plan_path: str,
     telemetry_path: str,
     output_dir: str,
+    slo_path: str | None = None,
 ) -> ReconcileResult:
-    """执行完整的 Reconcile 流程."""
+    """执行完整的 Reconcile 流程.
+
+    Args:
+        slo_path: 显式指定 SLO 文件；缺省时尝试从 plan 的 slo_snapshot 读取，
+            再退化为内置保守默认值。
+    """
     # 1. 加载输入
     current_plan = load_deployment_plan(plan_path)
     telemetry = load_telemetry(telemetry_path)
 
+    # SLO 阈值：显式文件 > plan 快照 > 默认
+    constraints = None
+    if slo_path:
+        constraints = load_slo(slo_path).constraints
+    else:
+        snapshot = _load_plan_slo_snapshot(plan_path)
+        if snapshot is not None:
+            constraints = snapshot.constraints
+
     # 2. 分析 Telemetry
     analysis = analyze_telemetry(telemetry)
 
-    # 3. 决策
+    # 3. 跨周期状态：回填上次操作窗口，实现 cooldown
+    output = Path(output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+
+    last_action_window = load_last_action_window(output)
+    current_window = window_index(telemetry[-1].timestamp) if telemetry else 0
+    safeguard = SafeguardEngine(
+        last_action_window=last_action_window,
+        current_window=current_window,
+    )
+
+    # 4. 决策
     actions = decide_actions(
         plan=current_plan,
         telemetry=telemetry,
         analysis=analysis,
+        constraints=constraints,
+        safeguard=safeguard,
+    )
+    logger.info(
+        "Reconcile 完成: 窗口=%d, 上次操作窗口=%s, 当前窗口=%d, 操作数=%d",
+        len(telemetry),
+        last_action_window,
+        current_window,
+        len(actions),
     )
 
     result = ReconcileResult(
@@ -140,18 +201,33 @@ def reconcile_workflow(
         current_plan=current_plan.model_dump(),
     )
 
-    # 4. 输出
-    output = Path(output_dir)
-    output.mkdir(parents=True, exist_ok=True)
-
-    # actions.json
+    # 5. 输出
     actions_data = [a.model_dump() for a in actions]
-    with open(output / "actions.json", "w") as f:
-        json.dump(actions_data, f, indent=2, ensure_ascii=False)
+    _atomic_write_text(
+        output / "actions.json",
+        json.dumps(actions_data, indent=2, ensure_ascii=False),
+    )
 
-    # decision_log.md
     report = generate_reconcile_report(result)
-    with open(output / "decision_log.md", "w") as f:
-        f.write(report)
+    _atomic_write_text(output / "decision_log.md", report)
+
+    # 若有操作，记录窗口序号供下个周期 cooldown 使用
+    if actions and telemetry:
+        save_last_action_window(output, current_window, telemetry[-1].timestamp)
 
     return result
+
+
+def _load_plan_slo_snapshot(plan_path: str):
+    """从 deployment_plan.yaml 读取 slo_snapshot（若存在）."""
+    from autopilot.models import SloConfig
+
+    with open(plan_path, encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    snapshot = data.get("slo_snapshot")
+    if not snapshot:
+        return None
+    try:
+        return SloConfig(**snapshot)
+    except Exception:
+        return None

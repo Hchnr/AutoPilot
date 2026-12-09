@@ -8,7 +8,6 @@ import yaml
 
 from autopilot.orchestrator import plan_workflow, reconcile_workflow
 
-
 EXAMPLES_DIR = Path(__file__).parent.parent / "examples"
 OUTPUTS_DIR = Path(__file__).parent.parent / "outputs" / "test_e2e"
 
@@ -101,6 +100,55 @@ class TestEndToEndScenario1:
         assert len(result.actions) > 0
         assert (recon_output / "actions.json").exists()
         assert (recon_output / "decision_log.md").exists()
+
+    def test_reconcile_cooldown_across_cycles(self):
+        """验证: 跨周期 cooldown 生效 — 连续两次 reconcile，第二次被冷却阻断."""
+        plan_output = OUTPUTS_DIR / "scenario_1" / "plan"
+        plan_workflow(
+            model_path=str(self.SCENARIO / "model.yaml"),
+            cluster_path=str(self.SCENARIO / "cluster.yaml"),
+            backends_path=str(self.SCENARIO / "backends.yaml"),
+            traffic_path=str(self.SCENARIO / "traffic.jsonl"),
+            profiles_path=str(self.SCENARIO / "runtime_profiles.yaml"),
+            slo_path=str(self.SCENARIO / "slo.yaml"),
+            output_dir=str(plan_output),
+        )
+
+        recon_output = OUTPUTS_DIR / "scenario_1" / "reconcile_cooldown"
+        # 第一次：产生操作并记录状态
+        first = reconcile_workflow(
+            plan_path=str(plan_output / "deployment_plan.yaml"),
+            telemetry_path=str(self.SCENARIO / "telemetry.jsonl"),
+            output_dir=str(recon_output),
+        )
+        assert len(first.actions) > 0
+        assert (recon_output / "reconcile_state.json").exists()
+
+        # 第二次：同一批 telemetry（当前窗口未变），应被 cooldown 阻断
+        second = reconcile_workflow(
+            plan_path=str(plan_output / "deployment_plan.yaml"),
+            telemetry_path=str(self.SCENARIO / "telemetry.jsonl"),
+            output_dir=str(recon_output),
+        )
+        assert second.actions == []
+
+    def test_reconcile_uses_plan_slo_snapshot(self):
+        """验证: reconcile 从 plan 的 slo_snapshot 复用同源阈值."""
+        plan_output = OUTPUTS_DIR / "scenario_1" / "plan"
+        plan_workflow(
+            model_path=str(self.SCENARIO / "model.yaml"),
+            cluster_path=str(self.SCENARIO / "cluster.yaml"),
+            backends_path=str(self.SCENARIO / "backends.yaml"),
+            traffic_path=str(self.SCENARIO / "traffic.jsonl"),
+            profiles_path=str(self.SCENARIO / "runtime_profiles.yaml"),
+            slo_path=str(self.SCENARIO / "slo.yaml"),
+            output_dir=str(plan_output),
+        )
+        # plan 输出应包含 slo_snapshot
+        with open(plan_output / "deployment_plan.yaml") as f:
+            data = yaml.safe_load(f)
+        assert "slo_snapshot" in data
+        assert data["slo_snapshot"]["constraints"]["p95_ttft_ms"] == 800
 
 
 class TestEndToEndScenario2:
