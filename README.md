@@ -33,6 +33,8 @@ autopilot plan \
 - `alternatives.json` — 排序后的备选方案及权衡说明
 - `decision_report.md` — 完整推理链
 
+> 加 `--dry-run` 可仅打印推荐方案、不写入任何文件。
+
 ### Reconcile — 闭环调整
 
 ```bash
@@ -144,7 +146,7 @@ TTFT/ITL 阈值优先从 `slo.yaml` 读取（`reconcile --slo`，或复用 plan 
 
 ## 已知限制
 
-- 延迟估算基于简化模型（线性缩放 + 通信惩罚），生产环境需要实际 profiling 校准
+- 延迟估算基于 profile 吞吐（prefill 时间 + 固定开销 + 通信惩罚），生产环境仍需实际 profiling 校准
 - 显存估算不考虑 PagedAttention 的块级节省和 Prefix Cache 共享内存
 - Profile 插值在跨 GPU 类型时置信度较低（0.5），标注为 medium confidence
 - Reconcile 阈值基于经验值，需要在实际部署中持续调优
@@ -203,7 +205,7 @@ backends:
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 78 个测试，主链路有 E2E 覆盖
+# 80 个测试，主链路有 E2E 覆盖
 ```
 
 覆盖范围：配置合法性、GPU 约束、显存估算、TP/PP/Replica 资源计算、SLO 判断、方案排序、Profile 降级、连续窗口判断、Cooldown 防震荡、高风险操作识别。

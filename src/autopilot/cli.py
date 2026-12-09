@@ -49,7 +49,13 @@ def main(verbose: int):
     "--slo", required=True, type=click.Path(exists=True), help="SLO 约束 YAML"
 )
 @click.option("--output", required=True, type=click.Path(), help="输出目录")
-def plan(model, cluster, backends, traffic, profiles, slo, output):
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="仅计算并打印推荐方案，不写入任何输出文件",
+)
+def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
     """生成最优推理部署方案."""
     result = plan_workflow(
         model_path=model,
@@ -59,6 +65,7 @@ def plan(model, cluster, backends, traffic, profiles, slo, output):
         profiles_path=profiles,
         slo_path=slo,
         output_dir=output,
+        write_output=not dry_run,
     )
     rec = result.recommended
     click.echo(
@@ -66,7 +73,10 @@ def plan(model, cluster, backends, traffic, profiles, slo, output):
         f"PP={rec.pipeline_parallel} precision={rec.precision} "
         f"replicas={rec.replicas} (score={rec.score:.3f})"
     )
-    click.echo(f"输出目录: {output}")
+    if dry_run:
+        click.echo("dry-run: 未写入任何文件")
+    else:
+        click.echo(f"输出目录: {output}")
 
 
 @main.command()

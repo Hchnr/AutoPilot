@@ -35,7 +35,12 @@ def _estimate_latency(
     gpu_pool,
     profile_result,
 ) -> tuple[float, float, float]:
-    """估算延迟 (p95_ttft_ms, p95_itl_ms, confidence)."""
+    """估算延迟 (p95_ttft_ms, p95_itl_ms, confidence).
+
+    与 profile 中的吞吐字段自洽：
+    - prefill 时间 = input_p90 / 最大 prefill 吞吐
+    - TTFT = base_ttft_ms（固定开销：排队 + 首 token）+ prefill 时间
+    """
     if gpu_pool is None or profile_result is None:
         return 999999.0, 999999.0, 0.0
 
@@ -46,17 +51,17 @@ def _estimate_latency(
     topology = gpu_pool.topology
     comm_penalty = profile.communication_penalty.get(topology, 1.2)
 
-    # TTFT 估算: base_ttft * (input_tokens_p95 / 1000) * comm_penalty * load_factor
-    # load_factor: 基于并发/replica
+    # 负载因子：基于每副本并发
     concurrency_per_replica = workload.estimated_concurrency / max(plan.replicas, 1)
     load_factor = 1.0 + 0.1 * max(0, concurrency_per_replica - 10)
 
-    estimated_ttft = (
-        profile.base_ttft_ms
-        * (workload.input_tokens_p90 / 1000.0)
-        * comm_penalty
-        * load_factor
+    # prefill 时间由 profile 吞吐反推（throughput 已含 TP 效率）
+    prefill_tps = profile.maximum_prefill_tokens_per_second
+    prefill_time_ms = (
+        workload.input_tokens_p90 / prefill_tps * 1000.0 if prefill_tps > 0 else 0.0
     )
+
+    estimated_ttft = (profile.base_ttft_ms + prefill_time_ms) * comm_penalty * load_factor
 
     # ITL 估算: base_itl * comm_penalty * load_factor
     estimated_itl = profile.base_itl_ms * comm_penalty * load_factor
@@ -80,20 +85,35 @@ def _compute_capacity_headroom(
     gpu_pool,
     profile_result,
 ) -> float:
-    """计算容量余量."""
+    """计算容量余量（同时计入 prefill 与 decode 两个瓶颈）.
+
+    需求侧：
+    - decode 负载 = peak_rps × output_tokens_p50
+    - prefill 负载 = peak_rps × input_tokens_p90
+    供给侧：
+    - decode 能力 = maximum_decode_tokens_per_second × replicas
+    - prefill 能力 = maximum_prefill_tokens_per_second × replicas
+
+    取两者中更紧的余量作为整体容量余量。
+    """
     if gpu_pool is None or profile_result is None:
         return 0.0
 
     profile = profile_result.profile
+    replicas = max(plan.replicas, 1)
 
-    # 最大吞吐 = decode_tokens/s * replicas
-    max_throughput = profile.maximum_decode_tokens_per_second * plan.replicas
-    # 需求 = peak_rps * avg_output_tokens
-    demand = workload.peak_rps * workload.output_tokens_p50
+    decode_capacity = profile.maximum_decode_tokens_per_second * replicas
+    prefill_capacity = profile.maximum_prefill_tokens_per_second * replicas
 
-    if max_throughput <= 0:
+    if decode_capacity <= 0 or prefill_capacity <= 0:
         return 0.0
-    return (max_throughput - demand) / max_throughput
+
+    decode_demand = workload.peak_rps * workload.output_tokens_p50
+    prefill_demand = workload.peak_rps * workload.input_tokens_p90
+
+    decode_headroom = (decode_capacity - decode_demand) / decode_capacity
+    prefill_headroom = (prefill_capacity - prefill_demand) / prefill_capacity
+    return min(decode_headroom, prefill_headroom)
 
 
 def score_and_rank(

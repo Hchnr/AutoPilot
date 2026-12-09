@@ -38,19 +38,19 @@
 
 ## Scoring Breakdown
 
-- Overall score: 0.8204
+- Overall score: 0.8524
 - Optimization objective: minimize_hourly_cost
 - Confidence: 1.00
 
 ## Memory Estimation
 
-- Estimated peak memory per GPU: 21.8 GB
+- Estimated peak memory per GPU: 20.7 GB
 - Model weight per GPU: 7.5 GB
 - KV cache per token: 65536 bytes
 
 ## Capacity & Headroom
 
-- Estimated capacity headroom: 96.51%
+- Estimated capacity headroom: 92.50%
 - Required minimum: 20%
 
 ## Cost Estimation
@@ -68,16 +68,16 @@
 
 ## Estimated Latency
 
-- P95 TTFT: 605ms (SLO: 800.0ms)
+- P95 TTFT: 285ms (SLO: 800.0ms)
 - P95 ITL: 16ms (SLO: 45.0ms)
 
 ## Alternatives
 
 | # | GPU Pool | Backend | TP | PP | Precision | Replicas | Cost/hr | Score | Trade-off |
 |---|----------|---------|----|----|-----------|----------|---------|-------|-----------|
-| 1 | h800-sxm | vllm | 4 | 1 | fp8 | 1 | $14.0 | 0.820 | similar profile |
-| 2 | h800-sxm | sglang | 4 | 1 | bf16 | 1 | $14.0 | 0.812 | higher latency |
-| 3 | h800-sxm | sglang | 4 | 1 | bf16 | 1 | $14.0 | 0.812 | higher latency |
+| 1 | h800-sxm | vllm | 4 | 1 | fp8 | 1 | $14.0 | 0.852 | similar profile |
+| 2 | h800-sxm | sglang | 4 | 1 | bf16 | 1 | $14.0 | 0.842 | higher latency |
+| 3 | h800-sxm | sglang | 4 | 1 | bf16 | 1 | $14.0 | 0.842 | higher latency |
 
 ## Confidence Assessment
 

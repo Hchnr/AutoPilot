@@ -2,11 +2,11 @@ backend: vllm
 confidence: 1.0
 enable_chunked_prefill: true
 enable_prefix_cache: true
-estimated_capacity_headroom: 0.9651309523809525
+estimated_capacity_headroom: 0.9250253333333333
 estimated_hourly_cost: 14.0
 estimated_p95_itl_ms: 16.0
-estimated_p95_ttft_ms: 604.968
-estimated_peak_memory_per_gpu_gb: 21.76624412536621
+estimated_p95_ttft_ms: 285.12
+estimated_peak_memory_per_gpu_gb: 20.666244125366212
 gpu_pool: h800-sxm
 gpu_type: H800-80GB
 kv_cache_dtype: auto
@@ -21,5 +21,16 @@ rationale:
   prefix_cache: 启用 Prefix Cache，流量 prefix 复用率 99%，可显著减少重复 prefill 计算
   tp: TP=4，将模型切分到 4 张 GPU，减少单卡显存压力；NVLink 互联支持大 TP 的高效通信
 replicas: 1
-score: 0.8204461261487052
+score: 0.8524060023391812
+slo_snapshot:
+  constraints:
+    maximum_gpu_count: 8
+    minimum_capacity_headroom: 0.2
+    minimum_quality_retention: 0.99
+    p95_itl_ms: 45.0
+    p95_ttft_ms: 800.0
+    p99_e2e_ms: 8000.0
+  objective:
+    primary: minimize_hourly_cost
+    secondary: maximize_goodput
 tensor_parallel: 4

@@ -61,13 +61,28 @@ needed_replicas = floor(needed_capacity / max_num_seqs) + 1
 
 延迟估算包含：
 ```
-TTFT = base_ttft × (input_p90 / 1000) × 通信惩罚 × 负载因子
+TTFT = (base_ttft + input_p90 / 最大 prefill 吞吐 × 1000) × 通信惩罚 × 负载因子
 ITL  = base_itl × 通信惩罚 × 负载因子
 ```
 
 其中：
 - `通信惩罚` = 1.0（NVLink）或 1.3-1.4（PCIe）
 - `负载因子` = 1 + 0.1 × max(0, 每副本并发 - 10)
+- `最大 prefill 吞吐` 取自 profile 的 `maximum_prefill_tokens_per_second`（已含 TP 效率），
+  使 TTFT 估算与 profile 的吞吐字段自洽，不再使用无物理依据的线性外推。
+
+### 容量余量
+
+容量余量同时考虑 prefill 与 decode 两个瓶颈，取两者中更紧的一侧：
+
+```
+decode_capacity  = maximum_decode_tokens_per_second × replicas
+prefill_capacity = maximum_prefill_tokens_per_second × replicas
+decode_demand    = peak_rps × output_tokens_p50
+prefill_demand   = peak_rps × input_tokens_p90
+headroom = min((decode_capacity-decode_demand)/decode_capacity,
+               (prefill_capacity-prefill_demand)/prefill_capacity)
+```
 
 ### 评分函数
 

@@ -75,13 +75,13 @@ kv_cache_memory = kv_per_token × max_num_seqs × context_length
 
 延迟估算公式：
 ```
-TTFT = base_ttft × (input_p90 / 1000) × communication_penalty × load_factor
-ITL = base_itl × communication_penalty × load_factor
+TTFT = (base_ttft + input_p90 / 最大 prefill 吞吐 × 1000) × communication_penalty × load_factor
+ITL  = base_itl × communication_penalty × load_factor
 ```
 
 **实际效果**：
-- 场景一 TTFT SLO=800ms，H800 NVLink 估算 605ms（满足）
-- 同配置 L40S PCIe 估算 ~787ms（逼近 SLO 边界，失去余量）
+- 场景一 TTFT SLO=800ms，H800 NVLink 估算 285ms（满足）
+- 同配置 L40S PCIe 估算 ~784ms（逼近 SLO 边界，失去余量）
 
 系统自动选择拓扑更优的方案，因为评分器中 latency_score 考虑了 SLO 余量。
 

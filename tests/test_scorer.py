@@ -105,6 +105,46 @@ def _make_plan(**kwargs) -> DeploymentPlan:
 class TestScorer:
     """评分器测试集."""
 
+    def test_ttft_uses_prefill_throughput(self, profiles, cluster, workload):
+        """验证: TTFT 随输入长度增加，且与 prefill 吞吐自洽."""
+        from autopilot.planner.scorer import _estimate_latency, _resolve_profile
+
+        profile_lookup = ProfileLookup(profiles=profiles)
+        plan = _make_plan(replicas=1)
+        gp, pr = _resolve_profile(plan, profile_lookup, cluster)
+
+        short = workload.model_copy(update={"input_tokens_p90": 1000})
+        long = workload.model_copy(update={"input_tokens_p90": 4000})
+        ttft_short, _, _ = _estimate_latency(plan, short, gp, pr)
+        ttft_long, _, _ = _estimate_latency(plan, long, gp, pr)
+
+        # 输入越长，TTFT 越大
+        assert ttft_long > ttft_short
+        # 差值应约等于 (4000-1000)/prefill_吞吐*1000
+        prefill_tps = pr.profile.maximum_prefill_tokens_per_second
+        expected_delta = (4000 - 1000) / prefill_tps * 1000.0
+        assert abs((ttft_long - ttft_short) - expected_delta) < 1.0
+
+    def test_capacity_headroom_considers_prefill(self, profiles, cluster, workload):
+        """验证: 容量余量受 prefill 瓶颈约束（高读入时余量下降）."""
+        from autopilot.planner.scorer import (
+            _compute_capacity_headroom,
+            _resolve_profile,
+        )
+        profile_lookup = ProfileLookup(profiles=profiles)
+        plan = _make_plan(replicas=1)
+        gp, pr = _resolve_profile(plan, profile_lookup, cluster)
+
+        low_read = workload.model_copy(
+            update={"peak_rps": 1.0, "input_tokens_p90": 1000}
+        )
+        high_read = workload.model_copy(
+            update={"peak_rps": 1.0, "input_tokens_p90": 20000}
+        )
+        head_low = _compute_capacity_headroom(plan, low_read, gp, pr)
+        head_high = _compute_capacity_headroom(plan, high_read, gp, pr)
+        assert head_high < head_low
+
     def test_slo_hard_constraint(self, profiles, cluster, workload):
         """验证: SLO 不满足的方案被淘汰."""
         strict_slo = SloConfig(

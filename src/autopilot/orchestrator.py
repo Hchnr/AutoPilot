@@ -52,8 +52,13 @@ def plan_workflow(
     profiles_path: str,
     slo_path: str,
     output_dir: str,
+    write_output: bool = True,
 ) -> PlanResult:
-    """执行完整的 Plan 流程."""
+    """执行完整的 Plan 流程.
+
+    Args:
+        write_output: 为 False 时仅计算并返回结果，不落盘（dry-run）。
+    """
     # 1. 加载输入
     model = load_model_spec(model_path)
     cluster = load_cluster(cluster_path)
@@ -115,6 +120,10 @@ def plan_workflow(
     )
 
     # 7. 输出
+    if not write_output:
+        logger.info("dry-run: 跳过落盘，仅返回计算结果")
+        return result
+
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)
 

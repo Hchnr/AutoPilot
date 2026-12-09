@@ -34,11 +34,11 @@
 | max_num_batched_tokens | 16384 | 6104 | 16384 |
 | max_num_seqs | 16 | 16 | 16 |
 | KV Cache Dtype | auto (bf16) | auto (bf16) | auto (bf16) |
-| 预估单卡显存 | 21.8 GB | 21.0 GB | 25.3 GB |
-| 预估 TTFT | 605ms | 99ms | 575ms |
+| 预估单卡显存 | 20.7 GB | 19.9 GB | 24.2 GB |
+| 预估 TTFT | 285ms | 155ms | 277ms |
 | 预估 ITL | 16ms | 16ms | 16ms |
 | 每小时成本 | $14.0 | $14.0 | $14.0 |
-| 容量余量 | 96.5% | 87.9% | 97.6% |
+| 容量余量 | 92.5% | 88.0% | 96.8% |
 
 ## Reconcile 操作对比
 
@@ -60,7 +60,7 @@
 3. **Prefill Chunk Size=2048** — 输入 P50=3568 > 2048，选择较大分块以平衡 prefill 吞吐和 decode 延迟
 4. **Reconcile 扩容** — Telemetry 显示 TTFT 连续违反 SLO（800ms），单副本在流量高峰时吞吐不足
 
-**为什么选 H800 而非 L40S**：TTFT SLO 仅 800ms，L40S PCIe 通信惩罚 1.3× 会使 TTFT 从 605ms 升至 ~787ms，逼近 SLO 边界且无余量。
+**为什么选 H800 而非 L40S**：TTFT SLO 仅 800ms，L40S PCIe 通信惩罚 1.4× + 更低 prefill 吞吐会使 TTFT 从 285ms 升至 ~784ms，逼近 SLO 边界且无余量。
 
 ### 场景二：长文本生成
 
@@ -70,10 +70,10 @@
 1. **Prefix Cache 关闭** — 覆盖率仅 9%，91% 的请求完全无法受益，启用只会浪费显存
 2. **Chunked Prefill 关闭** — 输入 P90=764 远低于 2048，单次 prefill 即可完成，无需分块
 3. **max_num_batched_tokens=6104** — 输出长序列占用大量 decode 时间，限制 batch token 数避免单请求被过度延迟
-4. **TTFT 极低（99ms）** — 输入短，prefill 几乎不耗时
+4. **TTFT 较低（155ms）** — 输入短，prefill 几乎不耗时
 5. **Reconcile 无操作** — ITL 16ms 远低于 35ms SLO，系统运行健康
 
-**为什么显存更低（21.0 GB）**：输入短导致 KV Cache 的 context_length 估算更小（P99 input + P99 output ≈ 4746 vs 场景一的 5465）。
+**为什么显存更低（19.9 GB）**：输入短导致 KV Cache 的 context_length 估算更小（P99 input + P99 output ≈ 4746 vs 场景一的 5465）。
 
 ### 场景三：混合流量
 
@@ -83,8 +83,8 @@
 1. **Prefix Cache 启用** — 覆盖率 51% + 复用率 99%，超过半数请求可受益且命中率极高
 2. **Chunked Prefill 启用** — 输入 P90=4487 > 2048，长尾请求需要分块
 3. **Prefill Chunk Size=1024** — 输入 P50=1281 接近 1024，选择较小分块以更好地交错 decode
-4. **显存最高（25.3 GB）** — 输入 P99=5751 + 输出 P99=2987，context_length 估算最大
-5. **Reconcile 无操作** — SLO 宽松（TTFT 1500ms），容量余量 97.6%
+4. **显存最高（24.2 GB）** — 输入 P99=5751 + 输出 P99=2987，context_length 估算最大
+5. **Reconcile 无操作** — SLO 宽松（TTFT 1500ms），容量余量 96.8%
 
 **为什么 max_gpu_count=16 但只用了 4**：FP8 TP=4 单副本已满足 SLO，无需更多资源。成本优先目标下不会过度配置。
 
