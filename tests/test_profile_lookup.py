@@ -208,3 +208,34 @@ class TestCommunicationPenalty:
 
         with pytest.raises(ValidationError):
             self._make({"nvlink": factor})
+
+
+class TestProfilePrecision:
+    """profile.precision 取值校验.
+
+    回归: ProfileLookup 按 precision 精确匹配，拼写偏差（如 ``FP8``）会让精确
+    匹配静默失败，降级为保守默认（置信度 1.0→0.3、吞吐被严重低估）。
+    """
+
+    def _make(self, precision):
+        return RuntimeProfile(
+            gpu_type="H800-80GB",
+            backend="vllm",
+            precision=precision,
+            tp=4,
+            maximum_prefill_tokens_per_second=24000,
+            maximum_decode_tokens_per_second=3600,
+            base_ttft_ms=150,
+            base_itl_ms=18,
+        )
+
+    @pytest.mark.parametrize("ok", ["bf16", "fp16", "fp8", "int8", "int4"])
+    def test_known_precision_accepted(self, ok):
+        assert self._make(ok).precision == ok
+
+    @pytest.mark.parametrize("bad", ["FP8", "bf-16", "fp8 ", "f16", ""])
+    def test_unknown_precision_rejected(self, bad):
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            self._make(bad)

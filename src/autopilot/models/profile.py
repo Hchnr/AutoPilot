@@ -4,6 +4,7 @@ from typing import get_args
 
 from pydantic import BaseModel, Field, field_validator
 
+from autopilot.models.backend import VALID_PRECISIONS
 from autopilot.models.cluster import Topology
 
 # 通信惩罚的合法拓扑键（单一来源：复用 cluster 的 Topology 枚举）。
@@ -31,6 +32,19 @@ class RuntimeProfile(BaseModel):
 
     # 通信惩罚
     communication_penalty: dict[str, float] = {"nvlink": 1.0, "pcie": 1.35}
+
+    @field_validator("precision")
+    @classmethod
+    def validate_precision(cls, v: str) -> str:
+        """精度必须为已知取值.
+
+        ProfileLookup 按 precision 精确匹配，拼写偏差（如 ``FP8``、``fp8 ``）
+        会让精确匹配失败并静默降级为插值/跨 GPU/保守默认，置信度从 1.0 掉到
+        0.3 且吞吐被严重低估，故在加载边界拒绝。
+        """
+        if v not in VALID_PRECISIONS:
+            raise ValueError(f"不支持的精度: {v}, 可选: {VALID_PRECISIONS}")
+        return v
 
     @field_validator("communication_penalty")
     @classmethod
