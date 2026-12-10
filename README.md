@@ -95,7 +95,7 @@ Workload 分析器从请求日志中提取流量特征：
 
 ```
 模型权重     = 参数量 × 精度字节数 / TP / PP
-KV Cache 总量 = 2 × 层数 × KV Head 数 × Head 维度 × KV 精度字节数 / TP
+KV Cache 总量 = 2 × 层数 × KV Head 数 × Head 维度 × KV 精度字节数 / TP / PP
                × max_num_seqs × 上下文长度
 运行时开销    = ~5-7 GB（激活、CUDA Graph、框架缓冲区）
 总计         = (模型权重 + KV Cache + 运行时开销) × 1.10
