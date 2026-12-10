@@ -105,12 +105,16 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
 @click.option("--output", required=True, type=click.Path(), help="输出目录")
 def reconcile(plan_path, telemetry, slo_path, output):
     """基于线上指标进行闭环调整."""
-    result = reconcile_workflow(
-        plan_path=plan_path,
-        telemetry_path=telemetry,
-        output_dir=output,
-        slo_path=slo_path,
-    )
+    try:
+        result = reconcile_workflow(
+            plan_path=plan_path,
+            telemetry_path=telemetry,
+            output_dir=output,
+            slo_path=slo_path,
+        )
+    except (RuntimeError, ValueError) as e:
+        # 输入非法（如 plan 字段缺失/越界）时给出清晰错误，而非 traceback
+        raise click.ClickException(str(e)) from e
     if not result.actions:
         click.echo("无需调整：当前部署在可接受范围内。")
     else:

@@ -117,3 +117,24 @@ class TestCliErrors:
         assert "无法生成任何可行部署方案" in result.output
         # 不应泄漏 traceback
         assert "Traceback" not in result.output
+
+    def test_reconcile_invalid_plan_reports_clean_error(self, tmp_path):
+        """验证: reconcile 输入非法时给出清晰错误，而非 traceback."""
+        bad_plan = tmp_path / "plan.yaml"
+        bad_plan.write_text("gpu_pool: p\nreplicas: -5\n")
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(bad_plan),
+                "--telemetry",
+                str(EXAMPLES / "telemetry.jsonl"),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code != 0
+        assert "Traceback" not in result.output
+        # Click 包装后的错误前缀
+        assert "Error" in result.output or "validation" in result.output.lower()
