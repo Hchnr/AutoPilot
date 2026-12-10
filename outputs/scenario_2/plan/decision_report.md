@@ -44,9 +44,9 @@
 
 ## Memory Estimation
 
-- Estimated peak memory per GPU: 19.9 GB
+- Estimated peak memory per GPU: 17.3 GB
 - Model weight per GPU: 7.5 GB
-- KV cache per token: 65536 bytes
+- KV cache per token: 32768 bytes
 
 ## Capacity & Headroom
 

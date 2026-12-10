@@ -114,7 +114,10 @@ def plan_workflow(
                 precision=recommended.precision, tp=recommended.tensor_parallel
             ),
             "kv_cache_per_token_bytes": memory_estimator.kv_cache_per_token(
-                kv_dtype=recommended.kv_cache_dtype, tp=recommended.tensor_parallel
+                kv_dtype=recommended.kv_cache_dtype,
+                tp=recommended.tensor_parallel,
+                pp=recommended.pipeline_parallel,
+                precision=recommended.precision,
             ),
         },
     )
@@ -238,5 +241,6 @@ def _load_plan_slo_snapshot(plan_path: str):
         return None
     try:
         return SloConfig(**snapshot)
-    except Exception:
+    except Exception as e:
+        logger.warning("解析 plan 中的 slo_snapshot 失败，回退到内置默认阈值: %s", e)
         return None

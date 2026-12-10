@@ -32,7 +32,7 @@ kv_cache_memory = kv_per_token × max_num_seqs × context_length
 ```
 
 其中：
-- `kv_per_token = 2 × layers × kv_heads × head_dim × dtype_bytes / TP`
+- `kv_per_token = 2 × layers × kv_heads × head_dim × dtype_bytes / TP / PP`
 - `context_length = min(input_p99 + output_p99, max_model_len)`
 
 **关键洞察**：
@@ -162,7 +162,7 @@ final_score = Σ(weight_i × score_i)
 | 精确匹配 | GPU + 后端 + 精度 + TP 完全匹配 | 1.0 | 直接使用 profile 数据 |
 | TP 插值 | 同 GPU/后端/精度，不同 TP | 0.7 | 线性插值 |
 | 跨 GPU 缩放 | 不同 GPU 类型 | 0.5 | 保守 0.8× 缩放 |
-| 默认值 | 无相关 profile | 0.3 | 保守假设（TTFT=500ms, ITL=30ms）|
+| 默认值 | 无相关 profile | 0.3 | 保守假设（TTFT=300ms, ITL=30ms）|
 
 **保守性原则**：
 - 跨 GPU 缩放使用 0.8× 而非 1.0×，假设未知 GPU 性能较差

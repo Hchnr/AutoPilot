@@ -108,8 +108,12 @@ class ProfileLookup:
             and p.backend == backend
             and p.precision == precision
         ]
-        if len(same_config) < 2:
+        if len(same_config) < 1:
             return None
+
+        # 只有单档 profile：按 TP 缩放（同 GPU/后端/精度，可信度高于跨 GPU 缩放）
+        if len(same_config) == 1:
+            return self._scale_tp(same_config[0], tp)
 
         # 找到最近的上下界
         sorted_profiles = sorted(same_config, key=lambda p: p.tp)

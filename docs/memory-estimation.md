@@ -43,10 +43,11 @@ weight_per_gpu = 参数量 × 每参数字节数 / TP / PP
 
 每个 Token 在 KV Cache 中占用：
 ```
-kv_per_token = 2 × num_layers × num_kv_heads × head_dim × kv_dtype_bytes / TP
+kv_per_token = 2 × num_layers × num_kv_heads × head_dim × kv_dtype_bytes / TP / PP
 ```
 
-因子 2 是因为 K 和 V 两个张量。
+因子 2 是因为 K 和 V 两个张量；PP 切分后每卡仅持有 `num_layers/PP` 层，故一并除以 PP。
+`kv_dtype=auto` 时 `kv_dtype_bytes` 跟随模型权重精度（fp8 权重 → 1 byte，bf16 → 2 bytes）。
 
 KV Cache 总量：
 ```

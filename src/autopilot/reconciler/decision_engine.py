@@ -93,16 +93,19 @@ def decide_actions(
 
     # 2. KV Cache 临界（预防 OOM）
     if avg_kv > KV_CACHE_CRITICAL_THRESHOLD:
-        candidates.append(
-            ReconcileAction(
-                action="adjust_max_num_seqs",
-                field="max_num_seqs",
-                from_value=plan.max_num_seqs,
-                to_value=max(int(plan.max_num_seqs * 0.75), 16),
-                reason=f"KV cache utilization critical ({avg_kv:.0%}), reducing max_num_seqs to prevent OOM",
-                confidence=0.90,
+        reduced = max(int(plan.max_num_seqs * 0.75), 16)
+        # 仅当确实能降低 max_num_seqs 时才产出操作，避免空操作独占冷却窗口
+        if reduced < plan.max_num_seqs:
+            candidates.append(
+                ReconcileAction(
+                    action="adjust_max_num_seqs",
+                    field="max_num_seqs",
+                    from_value=plan.max_num_seqs,
+                    to_value=reduced,
+                    reason=f"KV cache utilization critical ({avg_kv:.0%}), reducing max_num_seqs to prevent OOM",
+                    confidence=0.90,
+                )
             )
-        )
 
     # 3. SLO 违反（用户可感知影响）
     if ttft_violations >= CONSECUTIVE_WINDOWS_SCALE_UP:

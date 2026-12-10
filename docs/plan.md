@@ -96,9 +96,10 @@ model_weight_memory = parameter_count * bytes_per_param / tp
   - bf16: 2 bytes/param
   - fp8: 1 byte/param
 
-kv_cache_per_token = 2 * num_layers * num_kv_heads * head_dim * kv_dtype_bytes / tp
+kv_cache_per_token = 2 * num_layers * num_kv_heads * head_dim * kv_dtype_bytes / tp / pp
   - head_dim = hidden_size / num_attention_heads (从模型spec的num_attention_heads字段直接获取)
-  - kv_dtype_bytes: auto(同model精度) 或 fp8(1 byte)
+  - kv_dtype_bytes: auto(同 model 权重精度) 或 fp8(1 byte)
+  - pp: pipeline parallel 切分，每卡仅持有 num_layers/pp 层
 
 kv_cache_memory = kv_cache_per_token * max_num_seqs * max_context_length
   (保守取 max_model_len 或根据 P99 input+output 动态调整)
@@ -210,29 +211,24 @@ for gpu_pool in cluster.gpu_pools:
 #### 4.7.3 防震荡机制 (`safeguards.py`)
 
 ```python
-class ReconcilerSafeguards:
-    # 扩缩容使用不同阈值（Hysteresis）
-    scale_up_threshold = 0.85    # 利用率超过 85% 考虑扩容
-    scale_down_threshold = 0.30  # 利用率低于 30% 考虑缩容
+class SafeguardEngine:
+    # Cooldown: 上次操作后至少经过的窗口数（跨周期状态持久化在 reconcile_state.json）
+    cooldown_windows = 3
 
-    # Cooldown: 上次操作后最少等待时间
-    cooldown_after_scale_up = 300    # 5 分钟
-    cooldown_after_scale_down = 600  # 10 分钟
-    cooldown_after_config_change = 900  # 15 分钟
+    # 连续确认窗口（非对称：缩容比扩容更保守）
+    # —— 见 decision_engine.py
+    CONSECUTIVE_WINDOWS_SCALE_UP = 3    # 扩容/调参确认窗口
+    CONSECUTIVE_WINDOWS_SCALE_DOWN = 5  # 缩容确认窗口
 
-    # 连续确认窗口
-    min_windows_for_scale_up = 3
-    min_windows_for_scale_down = 5   # 缩容更保守
-
-    # 最小样本量
-    min_sample_count = 50  # 每个窗口至少50个请求才有统计意义
-
-    # 高风险变更需要人工确认
-    high_risk_actions = ["change_tp", "change_pp", "change_gpu_pool", "change_precision"]
-
-    # 回退策略：指标恢复后观察足够长时间再回退
-    recovery_observation_windows = 5
+    # 单次只允许一个操作
+    # 风险分级统一由 classify_risk 判定
+    HIGH_RISK_ACTIONS   = {change_tp, change_pp, change_gpu_pool, change_precision}
+    MEDIUM_RISK_ACTIONS = {change_kv_cache_dtype}
+    LOW_RISK_ACTIONS    = {scale_replicas, adjust_max_num_seqs}
 ```
+
+> 说明：当前实现以「窗口数」而非「分钟」表达冷却与确认（固定 5 分钟窗口粒度）；
+> `min_sample_count`、`recovery_observation_windows` 等尚未实现，暂不在代码中生效。
 
 ### 4.8 报告生成 (`src/autopilot/reporter/`)
 
@@ -539,7 +535,7 @@ class BackendAdapter(Protocol):
 | `test_scorer.py` | SLO 满足度、成本排序、吞吐余量、方案排序逻辑 | 四.3 方案评分排序 |
 | `test_profile_lookup.py` | 精确匹配、近似插值、跨 GPU 缩放、保守默认、置信度标注 | 四.4 不完整数据处理 |
 | `test_reconciler.py` | Telemetry 分析、操作生成（scale/adjust/switch）、reason 和 confidence | 四.5 线上闭环调节 |
-| `test_safeguards.py` | 连续窗口确认、Cooldown、Hysteresis、最小样本量、扩缩容不同阈值、高风险识别 | 四.6 防止配置震荡 |
+| `test_safeguards.py` | 连续窗口确认、Cooldown、扩缩容不同阈值（非对称窗口数）、高风险识别 | 四.6 防止配置震荡 |
 
 ### 10.2 关键断言设计
 

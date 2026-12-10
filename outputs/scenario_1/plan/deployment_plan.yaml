@@ -6,7 +6,7 @@ estimated_capacity_headroom: 0.9250253333333333
 estimated_hourly_cost: 14.0
 estimated_p95_itl_ms: 16.0
 estimated_p95_ttft_ms: 285.12
-estimated_peak_memory_per_gpu_gb: 20.666244125366212
+estimated_peak_memory_per_gpu_gb: 17.730941390991212
 gpu_pool: h800-sxm
 gpu_type: H800-80GB
 kv_cache_dtype: auto

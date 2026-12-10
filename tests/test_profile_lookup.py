@@ -85,3 +85,28 @@ class TestProfileLookup:
         assert result.source == "default"
         assert result.confidence <= 0.3
         assert result.profile is not None
+
+    def test_single_config_scales_tp_not_cross_gpu(self):
+        """验证: 同 GPU/后端/精度仅 1 档 profile 时，应按 TP 缩放（高可信）
+        而非落到跨 GPU 缩放（低可信 + 错误地乘 0.8）。"""
+        profiles = ProfilesConfig(
+            profiles=[
+                RuntimeProfile(
+                    gpu_type="H800-80GB",
+                    backend="vllm",
+                    precision="bf16",
+                    tp=2,
+                    maximum_prefill_tokens_per_second=13000,
+                    maximum_decode_tokens_per_second=2000,
+                    base_ttft_ms=200,
+                    base_itl_ms=22,
+                ),
+            ]
+        )
+        lookup = ProfileLookup(profiles=profiles)
+        result = lookup.lookup("H800-80GB", "vllm", "bf16", 4)
+        # 应为 TP 缩放（interpolated, conf=0.7），且 prefill 吞吐按 tp 比放大而非缩小
+        assert result.source == "interpolated"
+        assert result.confidence == 0.7
+        assert result.profile.tp == 4
+        assert result.profile.maximum_prefill_tokens_per_second > 13000

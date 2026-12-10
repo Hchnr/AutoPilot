@@ -222,7 +222,7 @@ class TestScorer:
 
     def test_low_confidence_still_pruned_by_slo(self, profiles, cluster, workload):
         """验证: 低置信度(scaled=0.5)方案也必须受 SLO 硬约束约束（不得免检）."""
-        # 仅提供 tp=4 exact profile；请求 tp=2 会走跨 GPU 缩放 → confidence=0.5
+        # profile 仅有 H800-80GB；簇使用未知 GPU 类型 A100-40GB → 跨 GPU 缩放 conf=0.5
         slo = SloConfig(
             objective=SloObjective(primary="minimize_hourly_cost"),
             constraints=SloConstraints(
@@ -230,9 +230,20 @@ class TestScorer:
             ),
         )
         profile_lookup = ProfileLookup(profiles=profiles)
-        # tp=2 无 exact/interpolated profile → scaled, conf=0.5；且 SLO 极严格
-        plan = _make_plan(tensor_parallel=2)
-        ranked = score_and_rank([plan], workload, slo, profile_lookup, cluster)
+        unknown_cluster = ClusterSpec(
+            gpu_pools=[
+                GpuPool(
+                    id="a100",
+                    gpu_type="A100-40GB",
+                    count=8,
+                    memory_gb=40,
+                    topology="pcie",
+                    hourly_cost_per_gpu=2.0,
+                ),
+            ]
+        )
+        plan = _make_plan(gpu_pool="a100", gpu_type="A100-40GB")
+        ranked = score_and_rank([plan], workload, slo, profile_lookup, unknown_cluster)
         assert plan.confidence == 0.5
         # 即便置信度低，超 SLO 也必须被淘汰
         assert ranked == []

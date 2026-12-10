@@ -82,6 +82,8 @@ def generate_plan_report(
     lines.append(
         f"- Chunked Prefill: {'enabled' if plan.enable_chunked_prefill else 'disabled'}"
     )
+    if plan.enable_chunked_prefill:
+        lines.append(f"- Prefill Chunk Size: {plan.prefill_chunk_size}")
     lines.append("")
 
     # Scoring Breakdown

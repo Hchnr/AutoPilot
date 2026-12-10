@@ -1,5 +1,7 @@
 """SLO 约束定义."""
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -20,7 +22,9 @@ class SloConstraints(BaseModel):
 class SloObjective(BaseModel):
     """优化目标."""
 
-    primary: str = "minimize_hourly_cost"  # minimize_hourly_cost | maximize_goodput
+    primary: Literal["minimize_hourly_cost", "maximize_goodput"] = (
+        "minimize_hourly_cost"
+    )
     # 保留字段：当前评分器仅使用 primary，secondary 尚未参与权重计算
     secondary: str = "maximize_goodput"
 

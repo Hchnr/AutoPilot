@@ -39,14 +39,17 @@ class MemoryEstimator:
         per_gpu_bytes = total_bytes / tp / pp
         return per_gpu_bytes / (1024**3)
 
-    def kv_cache_per_token(self, kv_dtype: str, tp: int) -> float:
-        """单个 token 的 KV cache 显存 (bytes).
+    def kv_cache_per_token(
+        self, kv_dtype: str, tp: int, pp: int = 1, precision: str = "bf16"
+    ) -> float:
+        """单个 token 的 KV cache 显存 (bytes per GPU).
 
-        公式: 2 * num_layers * num_kv_heads * head_dim * kv_dtype_bytes / tp
+        公式: 2 * num_layers * num_kv_heads * head_dim * kv_dtype_bytes / tp / pp
+        PP 切分后每卡仅持有 num_layers/pp 层的 KV。
         """
         if kv_dtype == "auto":
-            # auto 模式下跟随最小支持精度（通常 bf16 = 2 bytes）
-            kv_bytes = 2
+            # auto 模式下跟随模型权重精度
+            kv_bytes = PRECISION_BYTES.get(precision, 2)
         else:
             kv_bytes = KV_DTYPE_BYTES.get(kv_dtype, 2)
 
@@ -57,16 +60,23 @@ class MemoryEstimator:
             * self.model.head_dim
             * kv_bytes
             / tp
+            / pp
         )
 
     def kv_cache_memory(
-        self, kv_dtype: str, tp: int, max_num_seqs: int, context_length: int
+        self,
+        kv_dtype: str,
+        tp: int,
+        max_num_seqs: int,
+        context_length: int,
+        pp: int = 1,
+        precision: str = "bf16",
     ) -> float:
         """KV cache 总显存 (GB per GPU).
 
-        公式: kv_per_token * max_num_seqs * context_length / 1e9
+        公式: kv_per_token * max_num_seqs * context_length / 1024^3
         """
-        per_token = self.kv_cache_per_token(kv_dtype, tp)
+        per_token = self.kv_cache_per_token(kv_dtype, tp, pp, precision)
         total_bytes = per_token * max_num_seqs * context_length
         return total_bytes / (1024**3)
 
@@ -85,7 +95,9 @@ class MemoryEstimator:
         公式: model_weight + kv_cache + runtime_overhead + safety_margin
         """
         weight_mem = self.model_weight_memory(precision, tp, pp)
-        kv_mem = self.kv_cache_memory(kv_dtype, tp, max_num_seqs, context_length)
+        kv_mem = self.kv_cache_memory(
+            kv_dtype, tp, max_num_seqs, context_length, pp, precision
+        )
         subtotal = weight_mem + kv_mem + runtime_overhead_gb
         safety_margin = subtotal * 0.10  # 10% 安全余量
         return subtotal + safety_margin

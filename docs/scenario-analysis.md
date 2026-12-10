@@ -34,7 +34,7 @@
 | max_num_batched_tokens | 16384 | 6104 | 16384 |
 | max_num_seqs | 16 | 16 | 16 |
 | KV Cache Dtype | auto (bf16) | auto (bf16) | auto (bf16) |
-| 预估单卡显存 | 20.7 GB | 19.9 GB | 24.2 GB |
+| 预估单卡显存 | 17.7 GB | 17.3 GB | 19.5 GB |
 | 预估 TTFT | 285ms | 155ms | 277ms |
 | 预估 ITL | 16ms | 16ms | 16ms |
 | 每小时成本 | $14.0 | $14.0 | $14.0 |

@@ -35,6 +35,7 @@
 - Max Batched Tokens: 16384
 - Prefix Cache: enabled
 - Chunked Prefill: enabled
+- Prefill Chunk Size: 1024
 
 ## Scoring Breakdown
 
@@ -44,9 +45,9 @@
 
 ## Memory Estimation
 
-- Estimated peak memory per GPU: 20.7 GB
+- Estimated peak memory per GPU: 17.7 GB
 - Model weight per GPU: 7.5 GB
-- KV cache per token: 65536 bytes
+- KV cache per token: 32768 bytes
 
 ## Capacity & Headroom
 

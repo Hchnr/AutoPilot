@@ -281,3 +281,26 @@ class TestDecisionPriority:
         assert actions[0].action == "change_kv_cache_dtype"
         assert actions[0].risk_level == "medium"
         assert actions[0].requires_restart is True
+
+    def test_kv_critical_noop_not_emitted(self):
+        """验证: max_num_seqs 已很低时 KV 临界不产生空操作(不占用冷却窗口)."""
+        plan = DeploymentPlan(
+            gpu_pool="h800",
+            gpu_type="H800-80GB",
+            backend="vllm",
+            replicas=2,
+            tensor_parallel=4,
+            pipeline_parallel=1,
+            precision="bf16",
+            kv_cache_dtype="auto",
+            max_num_seqs=16,  # 0.75*16=12 -> 被下限抬回 16 = 无变化
+            max_num_batched_tokens=8192,
+            enable_prefix_cache=True,
+            enable_chunked_prefill=True,
+        )
+        telemetry = _make_telemetry(count=1, kv_util=0.98)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        # KV 临界本应产出 adjust_max_num_seqs，但无法真正降低 → 不应产生空操作
+        assert all(a.action != "adjust_max_num_seqs" or a.to_value < a.from_value
+                   for a in actions)

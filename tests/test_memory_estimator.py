@@ -66,6 +66,22 @@ class TestMemoryEstimator:
         fp8_kv = estimator.kv_cache_per_token(kv_dtype="fp8", tp=4)
         assert abs(fp8_kv - auto_kv / 2) < 1.0
 
+    def test_kv_cache_auto_follows_model_precision(self, estimator):
+        """验证: kv_dtype=auto 时跟随模型权重精度（fp8 权重 → 1 byte/token）."""
+        auto_bf16 = estimator.kv_cache_per_token(
+            kv_dtype="auto", tp=4, pp=1, precision="bf16"
+        )
+        auto_fp8 = estimator.kv_cache_per_token(
+            kv_dtype="auto", tp=4, pp=1, precision="fp8"
+        )
+        assert abs(auto_bf16 - 2 * auto_fp8) < 1.0
+
+    def test_kv_cache_pp_shards_layers(self, estimator):
+        """验证: PP 切分后每卡 KV 按 pp 均摊."""
+        pp1 = estimator.kv_cache_per_token(kv_dtype="auto", tp=4, pp=1)
+        pp2 = estimator.kv_cache_per_token(kv_dtype="auto", tp=4, pp=2)
+        assert abs(pp1 / pp2 - 2.0) < 0.01
+
     def test_total_memory(self, estimator):
         """验证总显存估算."""
         total = estimator.total_memory_per_gpu(

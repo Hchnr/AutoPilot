@@ -135,11 +135,11 @@ def generate_candidates(
                             continue
 
                         for kv_dtype in backend.supported_kv_cache_dtypes:
-                            # 质量约束: fp8 precision
+                            # 质量约束: fp8 权重 + fp8 KV 的精度损失累乘
                             quality_retention = 1.0
                             if precision == "fp8":
-                                quality_retention = 0.995
-                            if kv_dtype == "fp8" and precision != "fp8":
+                                quality_retention *= 0.995
+                            if kv_dtype == "fp8":
                                 quality_retention *= 0.998
                             if (
                                 quality_retention
