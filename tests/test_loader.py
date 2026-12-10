@@ -249,3 +249,101 @@ class TestBackendParallelismValidation:
         with pytest.raises(ValidationError):
             self._load([1, 2], bad_pp)
 
+
+class TestTrafficRecordBounds:
+    """流量记录数值边界（系统边界输入校验）."""
+
+    def test_negative_tokens_rejected(self, tmp_path):
+        """回归: 负数 token 会污染百分位/并发估算，应在加载期拒绝."""
+        p = tmp_path / "traffic.jsonl"
+        p.write_text('{"timestamp_ms": 1, "input_tokens": -1, "output_tokens": 5}\n')
+        from autopilot.loader import load_traffic
+
+        with pytest.raises(ValidationError):
+            load_traffic(p)
+
+    def test_zero_tokens_accepted(self, tmp_path):
+        from autopilot.loader import load_traffic
+
+        p = tmp_path / "traffic.jsonl"
+        p.write_text('{"timestamp_ms": 1, "input_tokens": 0, "output_tokens": 0}\n')
+        assert len(load_traffic(p)) == 1
+
+
+class TestTelemetryRecordBounds:
+    """Telemetry 记录数值边界."""
+
+    @pytest.mark.parametrize(
+        "over",
+        [
+            {"gpu_utilization": 1.5},
+            {"gpu_utilization": -0.1},
+            {"kv_cache_utilization": 2.0},
+            {"error_rate": 1.1},
+            {"oom_count": -1},
+            {"request_rate": -1},
+            {"queue_depth": -1},
+            {"p95_ttft_ms": -1},
+        ],
+    )
+    def test_out_of_range_rejected(self, tmp_path, over):
+        """回归: 越界遥测值会污染阈值判断，应在加载期拒绝."""
+        import json
+
+        base = {
+            "timestamp": "2026-01-01T00:00:00Z",
+            "request_rate": 1.0,
+            "p95_ttft_ms": 100,
+            "p95_itl_ms": 10,
+            "gpu_utilization": 0.5,
+            "kv_cache_utilization": 0.5,
+        }
+        base.update(over)
+        p = tmp_path / "telemetry.jsonl"
+        p.write_text(json.dumps(base) + "\n")
+        with pytest.raises(ValidationError):
+            load_telemetry(p)
+
+    def test_valid_record_accepted(self, tmp_path):
+        p = tmp_path / "telemetry.jsonl"
+        p.write_text(
+            '{"timestamp": "2026-01-01T00:00:00Z", "request_rate": 1, '
+            '"p95_ttft_ms": 100, "p95_itl_ms": 10, "gpu_utilization": 0.5, '
+            '"kv_cache_utilization": 0.5, "oom_count": 0, "error_rate": 0.0}\n'
+        )
+        assert len(load_telemetry(p)) == 1
+
+    def test_out_of_range_rejected_via_cli(self, tmp_path):
+        """回归: CLI 收到越界遥测时应给出清晰错误而非 traceback."""
+        from click.testing import CliRunner
+
+        from autopilot.cli import main
+
+        plan = tmp_path / "plan.yaml"
+        plan.write_text(
+            "gpu_pool: p\ngpu_type: H800-80GB\nbackend: vllm\nreplicas: 1\n"
+            "tensor_parallel: 1\npipeline_parallel: 1\nprecision: bf16\n"
+            "kv_cache_dtype: bf16\nmax_num_seqs: 64\nmax_num_batched_tokens: 8192\n"
+            "enable_prefix_cache: false\nenable_chunked_prefill: false\n"
+        )
+        tele = tmp_path / "telemetry.jsonl"
+        tele.write_text(
+            '{"timestamp": "2026-01-01T00:00:00Z", "request_rate": 1, '
+            '"p95_ttft_ms": 100, "p95_itl_ms": 10, "gpu_utilization": 9, '
+            '"kv_cache_utilization": 0.5}\n'
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan),
+                "--telemetry",
+                str(tele),
+                "--output",
+                str(tmp_path / "out"),
+            ],
+        )
+        assert result.exit_code != 0
+        assert "Traceback" not in result.output
+

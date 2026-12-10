@@ -1,14 +1,17 @@
 """流量数据结构."""
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class TrafficRecord(BaseModel):
-    """单条流量记录."""
+    """单条流量记录.
+
+    token 数为非负整数：负数会污染百分位/均值与并发估算，故在加载边界拒绝。
+    """
 
     timestamp_ms: int  # 绝对时间 Unix 毫秒
-    input_tokens: int
-    output_tokens: int
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
     prefix_id: str | None = None
     priority: str = "interactive"  # "interactive" | "batch" | "background"
 
