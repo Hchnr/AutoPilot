@@ -297,5 +297,6 @@ src/autopilot/
 ├── reconciler/analyzer.py        # Telemetry 趋势分析
 ├── reconciler/decision_engine.py # 调整决策
 ├── reconciler/safeguards.py      # 防震荡机制
+├── reconciler/state.py           # 跨周期状态（cooldown 窗口）
 └── reporter/                     # 报告生成
 ```

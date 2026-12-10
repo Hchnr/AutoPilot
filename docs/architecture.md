@@ -29,7 +29,8 @@ src/autopilot/
 ├── reconciler/
 │   ├── analyzer.py            # Telemetry → 趋势摘要
 │   ├── decision_engine.py     # 趋势 → 调整操作
-│   └── safeguards.py          # 防震荡控制
+│   ├── safeguards.py          # 防震荡控制
+│   └── state.py               # 跨周期状态持久化（cooldown 窗口）
 └── reporter/
     ├── plan_reporter.py       # PlanResult → decision_report.md
     └── reconcile_reporter.py  # ReconcileResult → decision_log.md
