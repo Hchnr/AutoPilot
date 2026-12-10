@@ -710,7 +710,7 @@ def test_high_risk_action_flagged():
 
 ```bash
 #!/bin/bash
-# test_e2e.sh - 端到端验证
+# 端到端手动验证脚本（等价于 tests/test_e2e.py 的串联流程）
 set -e
 
 echo "=== Scenario 1: 高 Prefix 复用客服 Chat ==="
@@ -845,8 +845,8 @@ pytest tests/test_profile_lookup.py -v
 pytest tests/test_reconciler.py -v
 pytest tests/test_safeguards.py -v
 
-# 端到端
-bash tests/test_e2e.sh
+# 端到端（pytest 集成测试，覆盖 3 个场景串联）
+pytest tests/test_e2e.py -v
 
 # 覆盖率
 pytest tests/ --cov=src/autopilot --cov-report=term-missing
