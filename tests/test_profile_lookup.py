@@ -197,10 +197,15 @@ class TestCommunicationPenalty:
 
     @pytest.mark.parametrize("bad_key", ["pci-e", "PCIe", "nvlnk", "ib", ""])
     def test_unknown_topology_key_rejected(self, bad_key):
+        """回归: 在覆盖全部已知拓扑的基础上额外含未知键，应由「未知键」分支拒绝.
+
+        注意必须同时给出 nvlink 与 pcie，否则会先命中「缺失键」分支，无法真正
+        验证未知键检测逻辑。
+        """
         from pydantic import ValidationError
 
-        with pytest.raises(ValidationError):
-            self._make({"nvlink": 1.0, bad_key: 1.35})
+        with pytest.raises(ValidationError, match="未知拓扑键"):
+            self._make({"nvlink": 1.0, "pcie": 1.35, bad_key: 1.0})
 
     @pytest.mark.parametrize("partial", [{"nvlink": 1.0}, {"pcie": 1.35}])
     def test_incomplete_topology_mapping_rejected(self, partial):
@@ -212,10 +217,14 @@ class TestCommunicationPenalty:
 
     @pytest.mark.parametrize("factor", [0.0, -1.0, -0.5])
     def test_non_positive_factor_rejected(self, factor):
+        """回归: 非正惩罚因子应被拒绝（物理上会算出非正 TTFT/ITL）.
+
+        同样需覆盖全部已知拓扑，确保命中「非正取值」分支而非缺失键分支。
+        """
         from pydantic import ValidationError
 
-        with pytest.raises(ValidationError):
-            self._make({"nvlink": factor})
+        with pytest.raises(ValidationError, match="必须为正"):
+            self._make({"nvlink": factor, "pcie": 1.35})
 
 
 class TestProfilePrecision:
