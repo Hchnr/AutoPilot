@@ -4,9 +4,11 @@ from typing import Any
 
 from pydantic import BaseModel, field_validator
 
-# KV cache dtype 的合法取值（须与 estimator.memory.KV_DTYPE_BYTES 的键保持一致）。
-# 未知取值（如拼写错误 "f8"）会让显存估算静默回退到 2 字节、且质量惩罚被跳过，
-# 使声明的量化实际不生效，因此在加载边界拒绝。
+# 权重精度与 KV cache dtype 的合法取值（单一来源，供模型/后端/部署方案共用）。
+# 未知取值（如拼写错误 "f8"、"int-4"）会让显存估算静默回退到 2 字节、质量惩罚
+# 与 KV 切换判断失真，因此统一在加载边界拒绝，避免各处重复定义导致漂移。
+VALID_PRECISIONS = {"bf16", "fp16", "fp8", "int8", "int4"}
+# auto 表示跟随权重精度，故比 precision 多一个取值
 VALID_KV_CACHE_DTYPES = {"auto", "bf16", "fp16", "fp8", "int8", "int4"}
 
 

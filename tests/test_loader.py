@@ -417,6 +417,65 @@ class TestProfilesUniqueKeys:
             ProfilesConfig(profiles=[self._profile(1000), self._profile(9999)])
 
 
+class TestDeploymentPlanDtypes:
+    """部署方案精度/KV dtype 取值校验（reconcile 的外部输入）."""
+
+    def _plan(self, **kw):
+        from autopilot.models import DeploymentPlan
+
+        base = dict(
+            gpu_pool="p",
+            gpu_type="H800-80GB",
+            backend="vllm",
+            replicas=2,
+            tensor_parallel=1,
+            pipeline_parallel=1,
+            precision="bf16",
+            kv_cache_dtype="auto",
+            max_num_seqs=64,
+            max_num_batched_tokens=8192,
+            enable_prefix_cache=False,
+            enable_chunked_prefill=False,
+        )
+        base.update(kw)
+        return DeploymentPlan(**base)
+
+    @pytest.mark.parametrize("ok", ["bf16", "fp16", "fp8", "int8", "int4"])
+    def test_known_precision_accepted(self, ok):
+        assert self._plan(precision=ok).precision == ok
+
+    @pytest.mark.parametrize("bad", ["bf-16", "Fp8", "q8", ""])
+    def test_unknown_precision_rejected(self, bad):
+        """回归: 精度拼写错误会让显存估算静默回退到 2 字节，应加载期拒绝."""
+        with pytest.raises(ValidationError):
+            self._plan(precision=bad)
+
+    @pytest.mark.parametrize("ok", ["auto", "bf16", "fp8", "int8", "int4"])
+    def test_known_kv_dtype_accepted(self, ok):
+        assert self._plan(kv_cache_dtype=ok).kv_cache_dtype == ok
+
+    @pytest.mark.parametrize("bad", ["f8", "int-4", "bfloat16", ""])
+    def test_unknown_kv_dtype_rejected(self, bad):
+        """回归: KV dtype 拼写错误（如 int-4）会被按 2 字节处理，
+        导致错误建议切换到 fp8，实际翻倍 KV 占用，应加载期拒绝."""
+        with pytest.raises(ValidationError):
+            self._plan(kv_cache_dtype=bad)
+
+    def test_reconcile_load_rejects_typo_kv_dtype(self, tmp_path):
+        """回归: reconcile 读取 plan 时的 KV dtype 拼写错误应给出清晰错误."""
+        from autopilot.loader import load_deployment_plan
+
+        p = tmp_path / "plan.yaml"
+        p.write_text(
+            "gpu_pool: p\ngpu_type: H800-80GB\nbackend: vllm\nreplicas: 2\n"
+            "tensor_parallel: 1\npipeline_parallel: 1\nprecision: bf16\n"
+            "kv_cache_dtype: int-4\nmax_num_seqs: 64\nmax_num_batched_tokens: 8192\n"
+            "enable_prefix_cache: false\nenable_chunked_prefill: false\n"
+        )
+        with pytest.raises(ValidationError):
+            load_deployment_plan(p)
+
+
 class TestTelemetryRecordBounds:
     """Telemetry 记录数值边界."""
 

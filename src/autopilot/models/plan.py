@@ -1,6 +1,8 @@
 """部署方案数据结构."""
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from autopilot.models.backend import VALID_KV_CACHE_DTYPES, VALID_PRECISIONS
 
 
 class DeploymentPlan(BaseModel):
@@ -39,6 +41,28 @@ class DeploymentPlan(BaseModel):
 
     # 决策理由
     rationale: dict[str, str] = {}
+
+    @field_validator("precision")
+    @classmethod
+    def validate_precision(cls, v: str) -> str:
+        """精度必须为已知取值：拼写错误会让显存估算静默回退到 2 字节."""
+        if v not in VALID_PRECISIONS:
+            raise ValueError(f"不支持的精度: {v}, 可选: {VALID_PRECISIONS}")
+        return v
+
+    @field_validator("kv_cache_dtype")
+    @classmethod
+    def validate_kv_cache_dtype(cls, v: str) -> str:
+        """KV dtype 必须为已知取值.
+
+        reconcile 读取的是外部提供的 plan，拼写错误（如 int4 写成 int-4）会被
+        决策引擎按 2 字节处理，从而错误地建议切换到 fp8，实际反而翻倍 KV 占用。
+        """
+        if v not in VALID_KV_CACHE_DTYPES:
+            raise ValueError(
+                f"不支持的 KV cache dtype: {v}, 可选: {VALID_KV_CACHE_DTYPES}"
+            )
+        return v
 
 
 class PlanResult(BaseModel):

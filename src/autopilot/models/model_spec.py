@@ -4,6 +4,8 @@ import re
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from autopilot.models.backend import VALID_PRECISIONS
+
 # 参数量字符串：可选小数 + 可选 B 后缀（大小写不敏感），如 "32B"、"0.5B"、"32"
 _PARAM_COUNT_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*[Bb]?\s*$")
 
@@ -63,10 +65,9 @@ class ModelSpec(BaseModel):
     @field_validator("supported_precisions")
     @classmethod
     def validate_precisions(cls, v: list[str]) -> list[str]:
-        valid = {"bf16", "fp16", "fp8", "int8", "int4"}
         for p in v:
-            if p not in valid:
-                raise ValueError(f"不支持的精度: {p}, 可选: {valid}")
+            if p not in VALID_PRECISIONS:
+                raise ValueError(f"不支持的精度: {p}, 可选: {VALID_PRECISIONS}")
         return v
 
     @model_validator(mode="after")
