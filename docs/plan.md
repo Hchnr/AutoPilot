@@ -267,8 +267,8 @@ class SafeguardEngine:
 - Why not a larger TP: ...
 
 ## Alternatives
-| # | Config | Score | Trade-off |
-|---|--------|-------|-----------|
+| # | GPU Pool | Backend | TP | PP | Precision | KV Dtype | Replicas | Cost/hr | Score | Trade-off |
+|---|----------|---------|----|----|-----------|----------|----------|---------|-------|-----------|
 
 ## Confidence Assessment
 - ...
