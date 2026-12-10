@@ -40,7 +40,8 @@ Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。�
 ### 操作映射
 
 ```
-TTFT 违反  → 降低 max_num_seqs（如可能）→ 否则扩容
+TTFT 违反  → 队列平稳且可降并发则降 max_num_seqs，否则扩容
+              （队列持续增长说明由到达率上升导致，扩容更能缓解积压）
 ITL 违反   → GPU util > 0.9 扩容，否则降 max_num_seqs
 KV 临界    → 激进降低 max_num_seqs（× 0.75）
 KV 偏高    → 切换 FP8 KV Cache（仅当生效 dtype 每元素占用比 fp8 更多时；
