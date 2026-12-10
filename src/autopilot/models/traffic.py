@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # 请求优先级：仅这三类参与 workload 分析（interactive 计入延迟敏感）
 Priority = Literal["interactive", "batch", "background"]
@@ -14,7 +14,12 @@ class TrafficRecord(BaseModel):
     token 数为非负整数：负数会污染百分位/均值与并发估算，故在加载边界拒绝。
     priority 限定为已知枚举：拼写错误（如 "interactiv"）会静默丢失延迟敏感
     计数，导致 workload 分类与 SLO 权重偏差，故在加载边界拒绝。
+
+    禁止未知字段：字段名拼写偏差（如 ``prority``）会被静默忽略并回退到默认
+    的 ``interactive``，悄悄把 batch 请求当作延迟敏感，抬高延迟权重。
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     timestamp_ms: int  # 绝对时间 Unix 毫秒
     input_tokens: int = Field(ge=0)

@@ -1,6 +1,6 @@
 """线上 Telemetry 数据."""
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class TelemetryRecord(BaseModel):
@@ -9,7 +9,12 @@ class TelemetryRecord(BaseModel):
     数值带有物理边界：利用率/错误率必须落在 [0,1]，计数与速率为非负。
     越界值会污染下游阈值判断（如 kv_cache_utilization=2.0 会恒过 0.95 临界），
     因此在加载边界即拒绝。
+
+    禁止未知字段：字段名拼写偏差（如 ``omm_count``）会被静默忽略并回退到
+    默认 0，悄悄丢弃真实存在的 OOM 信号，使决策引擎错过最高优先级的应急操作。
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     timestamp: str  # ISO format
     request_rate: float = Field(ge=0)

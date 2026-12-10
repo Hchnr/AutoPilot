@@ -387,6 +387,54 @@ class TestTrafficRecordBounds:
         )
         assert load_traffic(p)[0].priority == ok
 
+    def test_unknown_field_rejected(self, tmp_path):
+        """回归: 字段名拼写偏差（prority）会被静默忽略并回退默认 interactive，
+        把 batch 请求当作延迟敏感，应在加载期拒绝."""
+        from autopilot.loader import load_traffic
+
+        p = tmp_path / "traffic.jsonl"
+        p.write_text(
+            '{"timestamp_ms": 1, "input_tokens": 1, "output_tokens": 1, '
+            '"prority": "batch"}\n'
+        )
+        with pytest.raises(ValidationError):
+            load_traffic(p)
+
+
+class TestTelemetryRecordFields:
+    """Telemetry 记录字段校验."""
+
+    def _row(self, **kw):
+        base = {
+            "timestamp": "2026-01-01T00:00:00Z",
+            "request_rate": 1,
+            "p95_ttft_ms": 1,
+            "p95_itl_ms": 1,
+            "gpu_utilization": 0.5,
+            "kv_cache_utilization": 0.5,
+        }
+        base.update(kw)
+        import json
+
+        return json.dumps(base)
+
+    def test_unknown_field_rejected(self, tmp_path):
+        """回归: 拼错 oom_count（omm_count）会被静默忽略并回退 0，
+        悄悄丢弃真实 OOM 信号，应在加载期拒绝."""
+        from autopilot.loader import load_telemetry
+
+        p = tmp_path / "telemetry.jsonl"
+        p.write_text(self._row(omm_count=99) + "\n")
+        with pytest.raises(ValidationError):
+            load_telemetry(p)
+
+    def test_known_fields_accepted(self, tmp_path):
+        from autopilot.loader import load_telemetry
+
+        p = tmp_path / "telemetry.jsonl"
+        p.write_text(self._row(oom_count=3, error_rate=0.01) + "\n")
+        assert load_telemetry(p)[0].oom_count == 3
+
 
 class TestBackendKvCacheDtypes:
     """后端 KV cache dtype 取值校验."""
