@@ -7,6 +7,8 @@
 - ITL: avg=25ms, max=26ms, trend=stable
 - GPU utilization: avg=66%, max=68%
 - KV cache utilization: avg=71%, max=73%
+- Queue depth: avg=3.2, max=4, trend=stable
+- Request rate: avg=5.17, max=5.50
 - OOM events: 0, error rate: 0.0000
 
 ## Current Deployment

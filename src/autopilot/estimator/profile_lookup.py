@@ -61,7 +61,8 @@ class ProfileLookup:
                 interpolated, source="interpolated", confidence=0.7
             )
 
-        # 3. 同代 GPU 缩放（简化：取同后端+精度+tp 的任意 GPU profile，按算力比缩放）
+        # 3. 同代 GPU 缩放（简化：取同后端+精度+tp 的任意 GPU profile，
+        #    按保守系数缩放：吞吐 ×0.8、延迟 ×1.2）
         scaled = self._scale_gpu(gpu_type, backend, precision, tp)
         if scaled:
             logger.warning(

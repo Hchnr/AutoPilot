@@ -20,7 +20,7 @@ def analyze_telemetry(records: list[TelemetryRecord]) -> dict:
     gpu_util_values = [r.gpu_utilization for r in records]
     kv_util_values = [r.kv_cache_utilization for r in records]
     request_rates = [r.request_rate for r in records]
-    queue_depths = [r.queue_depth for r in records]
+    queue_depths = [float(r.queue_depth) for r in records]
     error_rates = [r.error_rate for r in records]
     oom_counts = [r.oom_count for r in records]
 
@@ -59,8 +59,10 @@ def analyze_telemetry(records: list[TelemetryRecord]) -> dict:
             "max": max(request_rates),
         },
         "queue_depth": {
+            "values": queue_depths,
             "avg": sum(queue_depths) / n,
             "max": max(queue_depths),
+            "trend": _trend(queue_depths),
         },
         "errors": {
             "total_oom": sum(oom_counts),

@@ -309,6 +309,57 @@ class TestScorer:
         goodput_gap = ranked_goodput[0].score - ranked_goodput[1].score
         assert goodput_gap < cost_gap
 
+    def test_dedup_equivalent_kv_dtype(self, profiles, cluster, workload):
+        """验证: 仅 kv_cache_dtype 不同但实际等价的候选被去重（保留最高分）."""
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                p95_ttft_ms=3000, p95_itl_ms=200, minimum_capacity_headroom=0.0
+            ),
+        )
+        profile_lookup = ProfileLookup(profiles=profiles)
+        # bf16 权重下 auto 与 fp8 的 KV dtype 实际不同；但 fp8 权重下 auto≡fp8
+        candidates = [
+            _make_plan(precision="fp8", kv_cache_dtype="auto", replicas=4),
+            _make_plan(precision="fp8", kv_cache_dtype="fp8", replicas=4),
+            _make_plan(precision="bf16", kv_cache_dtype="auto", replicas=4),
+            _make_plan(precision="bf16", kv_cache_dtype="fp8", replicas=4),
+        ]
+        ranked = score_and_rank(candidates, workload, slo, profile_lookup, cluster)
+        # fp8: auto≡fp8 合并为 1；bf16: auto≠fp8 保留 2 → 共 3
+        assert len(ranked) == 3
+        precisions_kv = {(p.precision, p.kv_cache_dtype) for p in ranked}
+        assert ("fp8", "auto") in precisions_kv or ("fp8", "fp8") in precisions_kv
+        # bf16 的两种 KV dtype 行为不同，应都保留
+        assert ("bf16", "auto") in precisions_kv
+        assert ("bf16", "fp8") in precisions_kv
+
+    def test_memory_headroom_computed(self, profiles, cluster, workload):
+        """验证: 显存余量随峰值显存升高而下降，并被写入方案."""
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                p95_ttft_ms=3000, p95_itl_ms=200, minimum_capacity_headroom=0.0
+            ),
+        )
+        profile_lookup = ProfileLookup(profiles=profiles)
+        light = _make_plan(
+            precision="fp8", kv_cache_dtype="fp8", replicas=4,
+            estimated_peak_memory_per_gpu_gb=20.0,
+        )
+        heavy = _make_plan(
+            precision="bf16", kv_cache_dtype="auto", replicas=4,
+            estimated_peak_memory_per_gpu_gb=60.0,
+        )
+        ranked = score_and_rank(
+            [light, heavy], workload, slo, profile_lookup, cluster
+        )
+        by_prec = {p.precision: p for p in ranked}
+        assert by_prec["fp8"].estimated_memory_headroom > (
+            by_prec["bf16"].estimated_memory_headroom
+        )
+        assert 0.0 <= by_prec["fp8"].estimated_memory_headroom <= 1.0
+
 
 class TestObjectiveWeights:
     """优化目标权重与 secondary 语义."""

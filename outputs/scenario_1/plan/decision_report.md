@@ -53,6 +53,7 @@
 
 - Estimated capacity headroom: 92.50%
 - Required minimum: 20%
+- Estimated memory headroom: 77.84%
 
 ## Cost Estimation
 
@@ -76,9 +77,9 @@
 
 | # | GPU Pool | Backend | TP | PP | Precision | Replicas | Cost/hr | Score | Trade-off |
 |---|----------|---------|----|----|-----------|----------|---------|-------|-----------|
-| 1 | h800-sxm | vllm | 4 | 1 | fp8 | 1 | $14.0 | 0.841 | similar profile |
+| 1 | h800-sxm | sglang | 4 | 1 | bf16 | 1 | $14.0 | 0.829 | higher latency |
 | 2 | h800-sxm | sglang | 4 | 1 | bf16 | 1 | $14.0 | 0.829 | higher latency |
-| 3 | h800-sxm | sglang | 4 | 1 | bf16 | 1 | $14.0 | 0.829 | higher latency |
+| 3 | h800-sxm | vllm | 4 | 1 | bf16 | 1 | $14.0 | 0.822 | higher latency |
 
 ## Confidence Assessment
 

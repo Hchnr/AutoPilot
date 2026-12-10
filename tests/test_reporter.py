@@ -112,6 +112,10 @@ class TestPlanReporter:
         ]:
             assert section in report
 
+    def test_memory_headroom_line_shown(self):
+        report = self._render(_plan(estimated_memory_headroom=0.42))
+        assert "Estimated memory headroom: 42.00%" in report
+
     def test_prefill_chunk_size_shown_when_chunked(self):
         report = self._render(_plan(enable_chunked_prefill=True))
         assert "Prefill Chunk Size: 2048" in report

@@ -35,6 +35,15 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
             lines.append(
                 f"- KV cache utilization: avg={kv['avg']:.0%}, max={kv['max']:.0%}"
             )
+        if "queue_depth" in analysis:
+            qd = analysis["queue_depth"]
+            lines.append(
+                f"- Queue depth: avg={qd['avg']:.1f}, max={qd['max']:.0f}, "
+                f"trend={qd.get('trend', 'stable')}"
+            )
+        if "request_rate" in analysis:
+            rr = analysis["request_rate"]
+            lines.append(f"- Request rate: avg={rr['avg']:.2f}, max={rr['max']:.2f}")
         if "errors" in analysis:
             err = analysis["errors"]
             lines.append(

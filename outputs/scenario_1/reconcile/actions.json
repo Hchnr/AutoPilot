@@ -4,7 +4,7 @@
     "field": "replicas",
     "from_value": 1,
     "to_value": 2,
-    "reason": "TTFT SLO violated for 4 consecutive windows, scaling up to handle load",
+    "reason": "TTFT SLO violated for 4 consecutive windows with growing queue depth, scaling up to handle load",
     "confidence": 0.87,
     "risk_level": "low",
     "requires_restart": false

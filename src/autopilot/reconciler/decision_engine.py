@@ -65,6 +65,8 @@ def decide_actions(
     gpu_utils = [r.gpu_utilization for r in telemetry]
     consecutive_low = _count_consecutive_below(gpu_utils, GPU_UTIL_LOW_THRESHOLD)
     total_oom = sum(r.oom_count for r in telemetry)
+    # 队列深度趋势：持续增长佐证拥塞，用于提升扩容置信度
+    queue_trend = analysis.get("queue_depth", {}).get("trend", "stable")
 
     # --- 按优先级生成候选操作（文档约定的优先级顺序）---
     candidates: list[ReconcileAction] = []
@@ -112,7 +114,9 @@ def decide_actions(
 
     # 3. SLO 违反（用户可感知影响）
     if ttft_violations >= CONSECUTIVE_WINDOWS_SCALE_UP:
-        if _can_adjust_batch(plan):
+        # 队列持续增长说明积压由到达率上升造成，扩容比降并发更能真正缓解
+        queue_growing = queue_trend == "increasing"
+        if _can_adjust_batch(plan) and not queue_growing:
             candidates.append(
                 ReconcileAction(
                     action="adjust_max_num_seqs",
@@ -133,7 +137,14 @@ def decide_actions(
                     field="replicas",
                     from_value=plan.replicas,
                     to_value=plan.replicas + 1,
-                    reason=f"TTFT SLO violated for {ttft_violations} consecutive windows, scaling up to handle load",
+                    reason=(
+                        f"TTFT SLO violated for {ttft_violations} consecutive windows"
+                        + (
+                            " with growing queue depth, scaling up to handle load"
+                            if queue_growing
+                            else ", scaling up to handle load"
+                        )
+                    ),
                     confidence=0.87,
                 )
             )

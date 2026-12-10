@@ -113,6 +113,7 @@ def generate_plan_report(
         f"- Estimated capacity headroom: {plan.estimated_capacity_headroom:.2%}"
     )
     lines.append(f"- Required minimum: {slo.constraints.minimum_capacity_headroom:.0%}")
+    lines.append(f"- Estimated memory headroom: {plan.estimated_memory_headroom:.2%}")
     lines.append("")
 
     # Cost Estimation

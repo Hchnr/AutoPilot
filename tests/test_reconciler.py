@@ -221,6 +221,40 @@ class TestReconciler:
         assert len(actions) == 0
 
 
+class TestQueueDepthTrend:
+    """队列深度趋势对决策的影响."""
+
+    def test_ttft_violation_with_growing_queue_scales_up(self, current_plan):
+        """验证: TTFT 违反且队列持续增长时，优先扩容而非降并发."""
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                request_rate=10.0,
+                queue_depth=qd,
+                p95_ttft_ms=920,
+                p95_itl_ms=30,
+                gpu_utilization=0.85,
+                kv_cache_utilization=0.7,
+            )
+            for i, qd in enumerate([4, 10, 18, 26, 34])
+        ]
+        analysis = analyze_telemetry(telemetry)
+        assert analysis["queue_depth"]["trend"] == "increasing"
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+        assert actions[0].to_value == current_plan.replicas + 1
+
+    def test_ttft_violation_flat_queue_reduces_concurrency(self, current_plan):
+        """验证: 队列平稳时 TTFT 违反走降并发分支."""
+        telemetry = _make_telemetry(count=5, ttft=920)
+        analysis = analyze_telemetry(telemetry)
+        assert analysis["queue_depth"]["trend"] == "stable"
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "adjust_max_num_seqs"
+
+
 class TestDecisionPriority:
     """决策优先级与 SLO 同源测试集."""
 

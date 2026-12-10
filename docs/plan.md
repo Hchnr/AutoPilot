@@ -161,13 +161,13 @@ for gpu_pool in cluster.gpu_pools:
 | SLO 满足度 | 硬约束，不满足则淘汰 | 基于 profile 估算 TTFT/ITL，与 SLO 比较 |
 | 成本效率 | objective.primary | hourly_cost = gpu_count * replicas * hourly_cost_per_gpu |
 | 吞吐余量 | capacity_headroom 约束 | (max_throughput - estimated_demand) / max_throughput |
-| 显存余量 | 安全性 | (available - used) / total |
-| Profile 置信度 | 数据完整性 | 有精确 profile = 1.0, 插值 = 0.7, 估算 = 0.4 |
+| 显存余量 | 同分排序（不加权） | (gpu_memory - peak_memory) / gpu_memory，同分时更安全者优先 |
+| Profile 置信度 | 数据完整性 | 有精确 profile = 1.0, 插值 = 0.7, 缩放 = 0.5, 默认 = 0.3 |
 
 **排序逻辑**:
 1. 过滤掉不满足硬约束的候选
-2. 根据 primary objective 排序（minimize_cost → 成本升序）
-3. 同等成本下按 secondary objective 排序
+2. 按综合分降序 → 显存余量降序 → secondary objective（打破残余平局）
+3. 去除实际行为等价的重复候选（如 fp8 权重下 `kv_cache_dtype` auto≡fp8）
 4. 输出 top-1 为推荐方案，top-2/3 为备选
 
 ### 4.6 Profile 查询与缺失处理 (`src/autopilot/estimator/profile_lookup.py`)
@@ -175,7 +175,7 @@ for gpu_pool in cluster.gpu_pools:
 **查找策略**:
 1. 精确匹配：gpu_type + backend + precision + tp
 2. 近似匹配：同 gpu_type 不同 tp → 线性插值吞吐，非线性调整延迟
-3. 同代 GPU 缩放：H800 无数据但 A100 有 → 按算力比缩放
+3. 同代 GPU 缩放：H800 无数据但 A100 有 → 按保守系数缩放（吞吐 ×0.8、延迟 ×1.2）
 4. 保守默认：完全无数据 → 使用悲观估计，标注低置信度
 
 **置信度标注**:
@@ -200,11 +200,11 @@ for gpu_pool in cluster.gpu_pools:
 
 | 信号 | 持续窗口 | 动作 | 风险等级 |
 |------|----------|------|----------|
-| TTFT > SLO, queue_depth 增长 | ≥3 | scale_replicas +1 | medium |
+| TTFT > SLO（queue_depth 增长则优先扩容，否则降并发） | ≥3 | adjust_max_num_seqs 或 scale_replicas +1 | low/medium |
 | ITL > SLO, GPU util > 0.9 | ≥3 | scale_replicas +1 或 reduce max_num_seqs | medium |
 | KV Cache util > 0.95 | ≥2 | reduce max_num_seqs 或 reduce max_model_len | medium |
 | OOM count > 0 | ≥1 | reduce max_num_seqs, 紧急 | high |
-| GPU util < 0.3, 无 SLO 违规 | ≥5 | scale_replicas -1 | low |
+| GPU util < 0.25（连续）, 无 SLO 违规 | ≥5 | scale_replicas -1 | low |
 | All metrics healthy, over-provisioned | ≥10 | scale_replicas -1 | low |
 | 持续 SLO 违规, scale 已到上限 | ≥5 | 建议切换 TP/GPU Pool | high (需重启) |
 

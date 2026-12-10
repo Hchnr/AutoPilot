@@ -32,7 +32,7 @@ Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。�
 | ITL SLO 违反 | p95_itl > SLO 阈值（默认 45ms） | 3 |
 | KV Cache 临界 | 平均 > 95% | 1（立即）|
 | KV Cache 偏高 | 平均 > 90% | 1 |
-| GPU 低利用率 | 平均 < 25% | 5 |
+| GPU 低利用率 | 连续 < 25% | 5 |
 | OOM 事件 | count > 0 | 1（立即）|
 
 > TTFT/ITL 阈值优先从 `slo.yaml` 读取（`reconcile --slo` 显式指定，或从 `deployment_plan.yaml` 的 `slo_snapshot` 复用 plan 阶段的同源配置）；两者都缺失时才退化为内置默认 800/45。

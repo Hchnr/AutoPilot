@@ -141,6 +141,9 @@ def score_and_rank(
     2. 成本效率
     3. 吞吐余量
     4. 置信度
+
+    排序: 综合分降序 → 显存余量降序（同分时更安全者优先）
+    → secondary objective 打破残余平局。实际行为等价的候选会被去重。
     """
     scored: list[DeploymentPlan] = []
     constraints = slo.constraints
@@ -186,6 +189,16 @@ def score_and_rank(
         )
         plan.estimated_capacity_headroom = headroom
 
+        # 显存余量（越高越安全，用于同分/近分排序打破平局）
+        gpu_memory_gb = gpu_pool.memory_gb if gpu_pool is not None else 0.0
+        if gpu_memory_gb > 0:
+            plan.estimated_memory_headroom = max(
+                0.0,
+                (gpu_memory_gb - plan.estimated_peak_memory_per_gpu_gb) / gpu_memory_gb,
+            )
+        else:
+            plan.estimated_memory_headroom = 0.0
+
         # 容量余量硬约束
         if headroom < constraints.minimum_capacity_headroom:
             logger.debug(
@@ -207,11 +220,11 @@ def score_and_rank(
         itl_margin = max(0, 1.0 - est_itl / constraints.p95_itl_ms)
         latency_score = (ttft_margin + itl_margin) / 2.0
 
-        # 权重取决于优化目标（primary 主导，secondary 次要混入）
+        # 权重仅由 primary objective 决定；secondary 不参与权重，仅用于同分排序
         w_cost, w_head, w_lat, w_conf = _weights_for(slo)
 
         if workload.is_latency_sensitive:
-            # 从成本里让渡 0.05 给延迟
+            # 延迟敏感负载：从成本权重里让渡 0.05 给延迟
             shift = min(0.05, w_cost)
             w_cost -= shift
             w_lat += shift
@@ -230,20 +243,65 @@ def score_and_rank(
 
         scored.append(plan)
 
-    # 排序: 先按 primary 综合分降序，同分再用 secondary objective 打破平局
-    if slo.objective.secondary == "minimize_hourly_cost":
-        scored.sort(key=lambda p: (p.score, -p.estimated_hourly_cost), reverse=True)
-    else:  # maximize_goodput
-        scored.sort(
-            key=lambda p: (p.score, p.estimated_capacity_headroom), reverse=True
-        )
+    # 排序: 综合分降序 → 显存余量降序（同分时更安全者优先）
+    # → secondary objective 打破残余平局。
+    minimize_cost_secondary = slo.objective.secondary == "minimize_hourly_cost"
+
+    def _sort_key(p: DeploymentPlan) -> tuple[float, float, float]:
+        if minimize_cost_secondary:
+            secondary = -p.estimated_hourly_cost
+        else:  # maximize_goodput：余量更大者优先
+            secondary = p.estimated_capacity_headroom
+        return (p.score, p.estimated_memory_headroom, secondary)
+
+    scored.sort(key=_sort_key, reverse=True)
+
+    # 去重：仅 kv_cache_dtype 不同但实际行为等价的候选（如 fp8 权重下 auto≡fp8）
+    passed = len(scored)
+    scored = _dedup_equivalent(scored)
+
     logger.info(
-        "评分完成: %d/%d 候选通过硬约束，最高分 %.4f",
-        len(scored),
+        "评分完成: %d/%d 候选通过硬约束（去重后 %d 个），最高分 %.4f",
+        passed,
         len(candidates),
+        len(scored),
         scored[0].score if scored else 0.0,
     )
     return scored
+
+
+def _effective_kv_dtype(plan: DeploymentPlan) -> str:
+    """将 auto 解析为实际生效的 KV dtype（auto 跟随模型权重精度）."""
+    return plan.precision if plan.kv_cache_dtype == "auto" else plan.kv_cache_dtype
+
+
+def _config_key(plan: DeploymentPlan) -> tuple:
+    """行为等价判定键：决定实际部署资源/性能的字段组合."""
+    return (
+        plan.gpu_pool,
+        plan.backend,
+        plan.precision,
+        _effective_kv_dtype(plan),
+        plan.replicas,
+        plan.tensor_parallel,
+        plan.pipeline_parallel,
+        plan.max_num_seqs,
+        plan.enable_prefix_cache,
+        plan.enable_chunked_prefill,
+    )
+
+
+def _dedup_equivalent(plans: list[DeploymentPlan]) -> list[DeploymentPlan]:
+    """去除实际行为等价的重复候选，保留排名最高者（列表已按分数降序）."""
+    seen: set[tuple] = set()
+    unique: list[DeploymentPlan] = []
+    for plan in plans:
+        key = _config_key(plan)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(plan)
+    return unique
 
 
 def _generate_rationale(

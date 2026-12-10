@@ -28,6 +28,8 @@ class DeploymentPlan(BaseModel):
     estimated_hourly_cost: float = 0.0
     estimated_peak_memory_per_gpu_gb: float = 0.0
     estimated_capacity_headroom: float = 0.0
+    # 显存余量 = (gpu_memory - peak_memory) / gpu_memory，越高越安全
+    estimated_memory_headroom: float = 0.0
     estimated_p95_ttft_ms: float = 0.0
     estimated_p95_itl_ms: float = 0.0
 

@@ -4,6 +4,7 @@ enable_chunked_prefill: true
 enable_prefix_cache: true
 estimated_capacity_headroom: 0.9680618888888889
 estimated_hourly_cost: 14.0
+estimated_memory_headroom: 0.7565095949172973
 estimated_p95_itl_ms: 16.0
 estimated_p95_ttft_ms: 277.40666666666675
 estimated_peak_memory_per_gpu_gb: 19.479232406616212

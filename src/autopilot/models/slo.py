@@ -23,8 +23,8 @@ class SloConstraints(BaseModel):
 class SloObjective(BaseModel):
     """优化目标.
 
-    primary 决定主权重；secondary 作为同分/近分时的次要偏好，
-    以较小比例混入权重向量（primary 主导）。
+    primary 决定评分权重向量；secondary 不参与加权，
+    仅在两方案综合分相同时作为次要排序偏好（打破平局）。
     """
 
     primary: Literal["minimize_hourly_cost", "maximize_goodput"] = (

@@ -105,6 +105,20 @@ latency_score  = (ttft_margin + itl_margin) / 2    # SLO 余量越大 → 分越
 当两方案综合分相同时，`secondary=minimize_hourly_cost` 偏好成本更低者，
 `secondary=maximize_goodput` 偏好余量更大者。
 
+> 延迟敏感负载（`is_latency_sensitive`）会从 cost 权重中让渡 0.05 给 latency
+> （仅当 cost 权重 > 0 时），因此实际生效权重可能与该表略有差异。
+
+### 排序与去重
+
+候选按以下优先级排序（全部降序）：
+
+1. 综合分 `score`
+2. 显存余量 `memory_headroom = (gpu_memory - peak_memory) / gpu_memory`（同分时更安全者优先）
+3. secondary objective（打破残余平局）
+
+排序后去除**实际行为等价**的重复候选：`kv_cache_dtype=auto` 在 fp8 权重下等价于 `fp8`，
+这类仅 KV dtype 写法不同、其余配置与估算完全一致的候选只保留排名最高者。
+
 ### 决策理由生成
 
 每个方案附带可读的决策解释：
