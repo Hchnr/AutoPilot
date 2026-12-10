@@ -31,7 +31,8 @@ GPU 池 × 后端 × 精度 × TP × PP × KV Cache 精度
 
 通过剪枝的候选方案，根据 workload 计算 batch 参数：
 
-- **max_num_seqs**：`min(estimated_concurrency × 1.5, 显存限制上限)`
+- **max_num_seqs**：`min(max(estimated_concurrency × 1.5, 16), 显存限制上限)`
+  - 下限 16：并发估算偏低时给出保守的最小批处理容量
   - 上限取决于 GPU 显存：256（≥80GB）、128（≥48GB）、64（其他）
 - **max_num_batched_tokens**：`min(input_p90 × max_num_seqs × 0.5, 16384)`
   - 限制在 2048 到 16384 之间

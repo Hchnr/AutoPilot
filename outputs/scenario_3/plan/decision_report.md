@@ -11,7 +11,7 @@
 - Estimated concurrency: 1.8
 - Workload type: decode-heavy
 - Latency sensitivity: high
-- Time pattern: yes (peak/valley detected)
+- Time pattern: yes (peak=0.14 RPS, valley=0.07 RPS)
 
 ## Resource Constraints
 

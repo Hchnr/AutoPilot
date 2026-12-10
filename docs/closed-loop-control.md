@@ -46,6 +46,7 @@ KV 临界    → 激进降低 max_num_seqs（× 0.75）
 KV 偏高    → 切换 FP8 KV Cache（如未启用）
 GPU 低     → 缩容（最小 1 副本）
 OOM        → 激进降低 max_num_seqs（× 0.6）
+扩容至上限 → 达 maximum_gpu_count 时升级为 change_tp 建议（高风险，人工确认）
 ```
 
 ### 优先级

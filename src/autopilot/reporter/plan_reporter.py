@@ -42,9 +42,13 @@ def generate_plan_report(
     lines.append(
         f"- Latency sensitivity: {'high' if workload.is_latency_sensitive else 'throughput-oriented'}"
     )
-    lines.append(
-        f"- Time pattern: {'yes (peak/valley detected)' if workload.has_time_pattern else 'no significant pattern'}"
-    )
+    if workload.has_time_pattern:
+        lines.append(
+            f"- Time pattern: yes (peak={workload.peak_window_rps:.2f} RPS, "
+            f"valley={workload.valley_window_rps:.2f} RPS)"
+        )
+    else:
+        lines.append("- Time pattern: no significant pattern")
     lines.append("")
 
     # Resource Constraints

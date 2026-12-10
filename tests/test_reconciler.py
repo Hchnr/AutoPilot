@@ -53,6 +53,25 @@ def _make_telemetry(
     ]
 
 
+def _make_growing_queue_telemetry(
+    ttft: float = 920, count: int = 5
+) -> list[TelemetryRecord]:
+    """生成队列深度持续增长且 TTFT 违反的 telemetry（触发扩容分支）."""
+    return [
+        TelemetryRecord(
+            timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+            request_rate=10.0,
+            queue_depth=qd,
+            p95_ttft_ms=ttft,
+            p95_itl_ms=30,
+            gpu_utilization=0.85,
+            kv_cache_utilization=0.7,
+            error_rate=0.001,
+        )
+        for i, qd in enumerate(range(2, 2 + count * 6, 6))
+    ]
+
+
 class TestReconciler:
     """Reconcile 决策引擎测试集."""
 
@@ -391,3 +410,32 @@ class TestDecisionPriority:
         assert actions[0].action == "adjust_max_num_seqs"
         assert actions[0].to_value < actions[0].from_value
         assert actions[0].to_value == max(int(current_plan.max_num_seqs * 0.6), 8)
+
+    def test_scale_up_within_gpu_budget(self, current_plan):
+        """验证: GPU 预算充足时 SLO 违反走 scale_replicas 扩容."""
+        telemetry = _make_growing_queue_telemetry(ttft=920)
+        analysis = analyze_telemetry(telemetry)
+        # current_plan: replicas=2, tp=4 → 8 GPU；上限 16 仍有空间
+        constraints = SloConstraints(p95_ttft_ms=800, p95_itl_ms=45,
+                                     maximum_gpu_count=16)
+        actions = decide_actions(
+            current_plan, telemetry, analysis, constraints=constraints
+        )
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+        assert actions[0].to_value == current_plan.replicas + 1
+
+    def test_scale_up_at_gpu_budget_escalates(self, current_plan):
+        """验证: 已达 maximum_gpu_count 上限时不扩容，升级为高风险重配置建议."""
+        telemetry = _make_growing_queue_telemetry(ttft=920)
+        analysis = analyze_telemetry(telemetry)
+        # current_plan: replicas=2, tp=4 → 已用 8 GPU；上限 8 无空间
+        constraints = SloConstraints(p95_ttft_ms=800, p95_itl_ms=45,
+                                     maximum_gpu_count=8)
+        actions = decide_actions(
+            current_plan, telemetry, analysis, constraints=constraints
+        )
+        assert len(actions) == 1
+        assert actions[0].action == "change_tp"
+        assert actions[0].risk_level == "high"
+        assert actions[0].requires_restart is True

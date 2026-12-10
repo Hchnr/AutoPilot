@@ -105,7 +105,7 @@ kv_cache_memory = kv_cache_per_token * max_num_seqs * max_context_length
   (保守取 max_model_len 或根据 P99 input+output 动态调整)
 
 runtime_overhead = from profile (runtime_memory_overhead_gb) or default 5-8 GB
-safety_margin = 10% of GPU memory
+safety_margin = 10% of subtotal (权重 + KV + 运行时开销)
 ```
 
 **可行性判断**:
@@ -206,7 +206,7 @@ for gpu_pool in cluster.gpu_pools:
 | OOM count > 0 | ≥1 | reduce max_num_seqs, 紧急 | high |
 | GPU util < 0.25（连续）, 无 SLO 违规 | ≥5 | scale_replicas -1 | low |
 | All metrics healthy, over-provisioned | ≥10 | scale_replicas -1 | low |
-| 持续 SLO 违规, scale 已到上限 | ≥5 | 建议切换 TP/GPU Pool | high (需重启) |
+| 持续 SLO 违规, scale 已到 GPU 上限 | ≥5 | change_tp（建议更小 TP/更高算力池） | high (需重启) |
 
 #### 4.7.3 防震荡机制 (`safeguards.py`)
 
@@ -695,7 +695,7 @@ def test_high_risk_action_flagged():
 |----------|----------|
 | 关注 ITL 而非 TTFT | 方案选择偏向 decode 吞吐而非 prefill 速度 |
 | KV Cache 占用大 → 可能用 fp8 kv_cache_dtype | 断言当显存紧张时选择 fp8 kv cache |
-| max_num_seqs 较低（长序列占用大） | 断言 `plan.max_num_seqs < 场景一的 max_num_seqs` |
+| max_num_seqs 受下限 16 约束（低 RPS 场景三例均取 16） | 断言 `plan.max_num_seqs >= 16` 且输入更长时 KV 显存更大 |
 | prefix_cache 关闭（复用率低） | 断言 `plan.enable_prefix_cache == False` |
 
 #### 场景三：成本敏感的混合流量

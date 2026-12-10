@@ -132,22 +132,19 @@ def decide_actions(
                 )
             )
         else:
-            candidates.append(
-                ReconcileAction(
-                    action="scale_replicas",
-                    field="replicas",
-                    from_value=plan.replicas,
-                    to_value=plan.replicas + 1,
-                    reason=(
-                        f"TTFT SLO violated for {ttft_violations} consecutive windows"
-                        + (
-                            " with growing queue depth, scaling up to handle load"
-                            if queue_growing
-                            else ", scaling up to handle load"
-                        )
-                    ),
-                    confidence=0.87,
-                )
+            _append_scale_up(
+                candidates,
+                plan,
+                constraints,
+                reason=(
+                    f"TTFT SLO violated for {ttft_violations} consecutive windows"
+                    + (
+                        " with growing queue depth, scaling up to handle load"
+                        if queue_growing
+                        else ", scaling up to handle load"
+                    )
+                ),
+                confidence=0.87,
             )
     elif itl_violations >= CONSECUTIVE_WINDOWS_SCALE_UP:
         # GPU 接近饱和 → 算力瓶颈，扩容；否则是单副本批处理过大拖慢 per-token
@@ -168,15 +165,12 @@ def decide_actions(
                 )
             )
         else:
-            candidates.append(
-                ReconcileAction(
-                    action="scale_replicas",
-                    field="replicas",
-                    from_value=plan.replicas,
-                    to_value=plan.replicas + 1,
-                    reason=f"ITL SLO violated for {itl_violations} consecutive windows",
-                    confidence=0.82,
-                )
+            _append_scale_up(
+                candidates,
+                plan,
+                constraints,
+                reason=f"ITL SLO violated for {itl_violations} consecutive windows",
+                confidence=0.82,
             )
 
     # 4. KV Cache 偏高（优化，切换 FP8）
@@ -249,3 +243,48 @@ def _count_consecutive_below(values: list[float], threshold: float) -> int:
 def _can_adjust_batch(plan: DeploymentPlan) -> bool:
     """是否还有调整 batch 参数的空间."""
     return plan.max_num_seqs > 32
+
+
+def _append_scale_up(
+    candidates: list[ReconcileAction],
+    plan: DeploymentPlan,
+    constraints: SloConstraints | None,
+    reason: str,
+    confidence: float,
+) -> None:
+    """追加扩容候选，尊重 maximum_gpu_count 硬约束.
+
+    - 仍在 GPU 预算内 → scale_replicas +1
+    - 已达上限 → 建议切换到更小的 TP/更高算力 GPU 池（高风险，需人工确认）
+    """
+    gpus_per_replica = max(plan.tensor_parallel * plan.pipeline_parallel, 1)
+    next_total = (plan.replicas + 1) * gpus_per_replica
+    max_gpus = constraints.maximum_gpu_count if constraints else None
+
+    if max_gpus is None or next_total <= max_gpus:
+        candidates.append(
+            ReconcileAction(
+                action="scale_replicas",
+                field="replicas",
+                from_value=plan.replicas,
+                to_value=plan.replicas + 1,
+                reason=reason,
+                confidence=confidence,
+            )
+        )
+        return
+
+    # 已达 GPU 上限：扩容不可行，升级为高风险重配置建议
+    candidates.append(
+        ReconcileAction(
+            action="change_tp",
+            field="tensor_parallel",
+            from_value=plan.tensor_parallel,
+            to_value=max(plan.tensor_parallel // 2, 1),
+            reason=(
+                f"{reason}; scaled to GPU budget ({plan.replicas * gpus_per_replica}"
+                f"/{max_gpus}), suggesting smaller TP / higher-compute pool instead"
+            ),
+            confidence=min(confidence, 0.7),
+        )
+    )

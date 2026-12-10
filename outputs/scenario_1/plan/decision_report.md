@@ -11,7 +11,7 @@
 - Estimated concurrency: 1.1
 - Workload type: prefill-heavy
 - Latency sensitivity: high
-- Time pattern: yes (peak/valley detected)
+- Time pattern: yes (peak=0.35 RPS, valley=0.06 RPS)
 
 ## Resource Constraints
 
