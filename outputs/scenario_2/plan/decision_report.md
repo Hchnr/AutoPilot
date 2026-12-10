@@ -8,6 +8,7 @@
 - Average RPS: 0.08, Peak RPS: 0.18
 - Burst ratio: 2.18
 - Prefix reuse rate: 50.00%
+- Prefix coverage: 9.33%
 - Estimated concurrency: 4.7
 - Workload type: decode-heavy
 - Latency sensitivity: high

@@ -86,7 +86,7 @@ def _model() -> ModelSpec:
 class TestPlanReporter:
     """Plan 报告生成."""
 
-    def _render(self, plan: DeploymentPlan, alts=None) -> str:
+    def _render(self, plan: DeploymentPlan, alts=None, workload=None) -> str:
         result = PlanResult(
             recommended=plan,
             alternatives=alts or [],
@@ -95,7 +95,9 @@ class TestPlanReporter:
                 "kv_cache_per_token_bytes": 65536,
             },
         )
-        return generate_plan_report(result, _workload(), _slo(), _model())
+        return generate_plan_report(
+            result, workload or _workload(), _slo(), _model()
+        )
 
     def test_required_sections_present(self):
         report = self._render(_plan())
@@ -115,6 +117,31 @@ class TestPlanReporter:
     def test_memory_headroom_line_shown(self):
         report = self._render(_plan(estimated_memory_headroom=0.42))
         assert "Estimated memory headroom: 42.00%" in report
+
+    def test_prefix_coverage_shown(self):
+        """回归: 报告须同时给出 prefix 覆盖率，否则「复用率 50% 却关闭
+        Prefix Cache」会让读者困惑（真正瓶颈是覆盖率）。
+        """
+        workload = WorkloadSummary(
+            input_tokens_p50=1000,
+            input_tokens_p90=2000,
+            input_tokens_p99=3000,
+            output_tokens_p50=200,
+            output_tokens_p90=400,
+            output_tokens_p99=600,
+            avg_rps=1.0,
+            peak_rps=2.0,
+            burst_ratio=2.0,
+            prefix_reuse_rate=0.5,
+            total_requests=1000,
+            requests_with_prefix=93,
+            estimated_concurrency=2.0,
+            is_prefill_heavy=False,
+            is_latency_sensitive=True,
+            has_time_pattern=False,
+        )
+        report = self._render(_plan(), workload=workload)
+        assert "Prefix coverage: 9.30%" in report
 
     def test_prefill_chunk_size_shown_when_chunked(self):
         report = self._render(_plan(enable_chunked_prefill=True))

@@ -35,6 +35,9 @@ def generate_plan_report(
     )
     lines.append(f"- Burst ratio: {workload.burst_ratio:.2f}")
     lines.append(f"- Prefix reuse rate: {workload.prefix_reuse_rate:.2%}")
+    lines.append(
+        f"- Prefix coverage: {workload.requests_with_prefix / max(workload.total_requests, 1):.2%}"
+    )
     lines.append(f"- Estimated concurrency: {workload.estimated_concurrency:.1f}")
     lines.append(
         f"- Workload type: {'prefill-heavy' if workload.is_prefill_heavy else 'decode-heavy'}"
