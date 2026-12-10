@@ -174,7 +174,8 @@ def decide_actions(
             )
 
     # 4. KV Cache 偏高（优化，切换 FP8）
-    if avg_kv > KV_CACHE_HIGH_THRESHOLD and plan.kv_cache_dtype != "fp8":
+    # 注意 auto 跟随模型权重精度：fp8 权重下 auto 已等价于 fp8，切换是空操作
+    if avg_kv > KV_CACHE_HIGH_THRESHOLD and _effective_kv_dtype(plan) != "fp8":
         candidates.append(
             ReconcileAction(
                 action="change_kv_cache_dtype",
@@ -275,16 +276,34 @@ def _append_scale_up(
         return
 
     # 已达 GPU 上限：扩容不可行，升级为高风险重配置建议
-    candidates.append(
-        ReconcileAction(
+    # TP 已最小(1)时无法再降 TP，改建议切换更高算力/更大显存的 GPU 池
+    budget_note = (
+        f"scaled to GPU budget ({plan.replicas * gpus_per_replica}/{max_gpus})"
+    )
+    if plan.tensor_parallel > 1:
+        action = ReconcileAction(
             action="change_tp",
             field="tensor_parallel",
             from_value=plan.tensor_parallel,
-            to_value=max(plan.tensor_parallel // 2, 1),
-            reason=(
-                f"{reason}; scaled to GPU budget ({plan.replicas * gpus_per_replica}"
-                f"/{max_gpus}), suggesting smaller TP / higher-compute pool instead"
-            ),
+            to_value=plan.tensor_parallel // 2,
+            reason=f"{reason}; {budget_note}, suggesting smaller TP instead",
             confidence=min(confidence, 0.7),
         )
-    )
+    else:
+        action = ReconcileAction(
+            action="change_gpu_pool",
+            field="gpu_pool",
+            from_value=plan.gpu_pool,
+            to_value="",
+            reason=(
+                f"{reason}; {budget_note}, TP already minimal, "
+                "suggesting a higher-compute GPU pool instead"
+            ),
+            confidence=min(confidence, 0.65),
+        )
+    candidates.append(action)
+
+
+def _effective_kv_dtype(plan: DeploymentPlan) -> str:
+    """将 auto 解析为实际生效的 KV dtype（auto 跟随模型权重精度）."""
+    return plan.precision if plan.kv_cache_dtype == "auto" else plan.kv_cache_dtype

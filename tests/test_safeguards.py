@@ -116,3 +116,10 @@ class TestSafeguards:
         SafeguardEngine.classify_risk(action)
         assert action.risk_level == "medium"
         assert action.requires_restart is True
+
+    def test_classify_risk_unknown_action_conservative(self):
+        """验证: 未知操作按最保守处理（中风险且需重启），不误判为可无损回滚."""
+        action = _make_action(action="some_future_action")
+        SafeguardEngine.classify_risk(action)
+        assert action.risk_level == "medium"
+        assert action.requires_restart is True

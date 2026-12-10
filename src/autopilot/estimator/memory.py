@@ -16,6 +16,8 @@ KV_DTYPE_BYTES: dict[str, float] = {
     "bf16": 2,
     "fp16": 2,
     "fp8": 1,
+    "int8": 1,
+    "int4": 0.5,
 }
 
 # 运行时开销默认值 (GB)：H 系列 vLLM 经验值

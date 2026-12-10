@@ -439,3 +439,49 @@ class TestDecisionPriority:
         assert actions[0].action == "change_tp"
         assert actions[0].risk_level == "high"
         assert actions[0].requires_restart is True
+
+    def test_scale_up_at_budget_with_tp1_suggests_pool(self):
+        """验证: TP 已为 1 且达 GPU 上限时，不产出 change_tp 空操作，改建议换池."""
+        plan = DeploymentPlan(
+            gpu_pool="h800",
+            gpu_type="H800-80GB",
+            backend="vllm",
+            replicas=2,
+            tensor_parallel=1,
+            pipeline_parallel=1,
+            precision="bf16",
+            kv_cache_dtype="auto",
+            max_num_seqs=64,
+            max_num_batched_tokens=8192,
+            enable_prefix_cache=True,
+            enable_chunked_prefill=True,
+        )
+        telemetry = _make_growing_queue_telemetry(ttft=920)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(p95_ttft_ms=800, p95_itl_ms=45,
+                                     maximum_gpu_count=2)
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert len(actions) == 1
+        assert actions[0].action == "change_gpu_pool"
+        assert actions[0].from_value != actions[0].to_value
+
+    def test_fp8_weights_auto_kv_is_noop(self):
+        """验证: fp8 权重下 auto KV 已等价 fp8，KV 偏高不再产出空操作切换."""
+        plan = DeploymentPlan(
+            gpu_pool="h800",
+            gpu_type="H800-80GB",
+            backend="vllm",
+            replicas=1,
+            tensor_parallel=4,
+            pipeline_parallel=1,
+            precision="fp8",
+            kv_cache_dtype="auto",
+            max_num_seqs=64,
+            max_num_batched_tokens=8192,
+            enable_prefix_cache=True,
+            enable_chunked_prefill=True,
+        )
+        telemetry = _make_telemetry(count=1, kv_util=0.92)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert all(a.action != "change_kv_cache_dtype" for a in actions)

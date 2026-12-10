@@ -43,10 +43,11 @@ Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。�
 TTFT 违反  → 降低 max_num_seqs（如可能）→ 否则扩容
 ITL 违反   → GPU util > 0.9 扩容，否则降 max_num_seqs
 KV 临界    → 激进降低 max_num_seqs（× 0.75）
-KV 偏高    → 切换 FP8 KV Cache（如未启用）
+KV 偏高    → 切换 FP8 KV Cache（若生效 dtype 仍非 fp8；auto 在 fp8 权重下已等价）
 GPU 低     → 缩容（最小 1 副本）
 OOM        → 激进降低 max_num_seqs（× 0.6）
-扩容至上限 → 达 maximum_gpu_count 时升级为 change_tp 建议（高风险，人工确认）
+扩容至上限 → 达 maximum_gpu_count 时升级为高风险建议（人工确认）：
+              TP>1 建议 change_tp；TP=1 建议 change_gpu_pool
 ```
 
 ### 优先级

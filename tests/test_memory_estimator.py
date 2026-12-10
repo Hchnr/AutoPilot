@@ -66,6 +66,20 @@ class TestMemoryEstimator:
         fp8_kv = estimator.kv_cache_per_token(kv_dtype="fp8", tp=4)
         assert abs(fp8_kv - auto_kv / 2) < 1.0
 
+    def test_kv_cache_int8_bytes(self, estimator):
+        """验证: int8 KV dtype 使用 1 byte（此前缺失键会静默回退到 2 bytes）."""
+        auto_kv = estimator.kv_cache_per_token(kv_dtype="auto", tp=4)
+        int8_kv = estimator.kv_cache_per_token(kv_dtype="int8", tp=4)
+        fp8_kv = estimator.kv_cache_per_token(kv_dtype="fp8", tp=4)
+        assert abs(int8_kv - auto_kv / 2) < 1.0
+        assert abs(int8_kv - fp8_kv) < 1.0
+
+    def test_kv_cache_int4_bytes(self, estimator):
+        """验证: int4 KV dtype 使用 0.5 byte."""
+        auto_kv = estimator.kv_cache_per_token(kv_dtype="auto", tp=4)
+        int4_kv = estimator.kv_cache_per_token(kv_dtype="int4", tp=4)
+        assert abs(int4_kv - auto_kv / 4) < 1.0
+
     def test_kv_cache_auto_follows_model_precision(self, estimator):
         """验证: kv_dtype=auto 时跟随模型权重精度（fp8 权重 → 1 byte/token）."""
         auto_bf16 = estimator.kv_cache_per_token(

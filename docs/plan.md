@@ -206,7 +206,7 @@ for gpu_pool in cluster.gpu_pools:
 | OOM count > 0 | ≥1 | reduce max_num_seqs, 紧急 | high |
 | GPU util < 0.25（连续）, 无 SLO 违规 | ≥5 | scale_replicas -1 | low |
 | All metrics healthy, over-provisioned | ≥10 | scale_replicas -1 | low |
-| 持续 SLO 违规, scale 已到 GPU 上限 | ≥5 | change_tp（建议更小 TP/更高算力池） | high (需重启) |
+| 持续 SLO 违规, scale 已到 GPU 上限 | ≥5 | change_tp（TP>1）或 change_gpu_pool（TP=1） | high (需重启) |
 
 #### 4.7.3 防震荡机制 (`safeguards.py`)
 

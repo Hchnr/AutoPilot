@@ -83,6 +83,7 @@ class SafeguardEngine:
             action.risk_level = "low"
             action.requires_restart = False
         else:
+            # 未知操作按最保守处理：中风险且需重启，避免误判为可无损回滚
             action.risk_level = "medium"
-            action.requires_restart = False
+            action.requires_restart = True
         return action
