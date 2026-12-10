@@ -359,10 +359,17 @@ def _prefix_coverage(workload: WorkloadSummary) -> float:
 
 
 def _disabled_prefix_cache_reason(workload: WorkloadSummary) -> str:
-    """说明关闭 Prefix Cache 的实际瓶颈（覆盖率与复用率中未达标者）."""
+    """说明关闭 Prefix Cache 的实际瓶颈.
+
+    优先归因到 workload 侧未达标的指标（覆盖率/复用率）；若 workload 两项均
+    达标却仍关闭，说明是后端能力不足（未声明支持 prefix_cache），此时不能
+    再输出「复用率仅 X%」这类与实际数值矛盾的说明。
+    """
     coverage = _prefix_coverage(workload)
     low_coverage = coverage <= PREFIX_CACHE_MIN_COVERAGE
     low_reuse = workload.prefix_reuse_rate <= PREFIX_CACHE_MIN_REUSE
+    if not low_coverage and not low_reuse:
+        return "当前后端未声明支持 Prefix Cache"
     if low_coverage and low_reuse:
         return (
             f"流量 prefix 覆盖率仅 {coverage:.0%}(需 >{PREFIX_CACHE_MIN_COVERAGE:.0%})、"

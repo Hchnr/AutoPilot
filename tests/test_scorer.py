@@ -418,6 +418,19 @@ class TestPrefixCacheRationale:
         assert "覆盖率" in reason
         assert "复用率" in reason
 
+    def test_backend_unsupported_not_attributed_to_workload(self):
+        """回归: workload 两指标均达标但后端不支持 prefix_cache 时关闭，
+        理由不应输出与实际数值矛盾的「覆盖率/复用率仅 X%」。
+        """
+        from autopilot.planner.scorer import _disabled_prefix_cache_reason
+
+        reason = _disabled_prefix_cache_reason(
+            self._workload(requests_with_prefix=900, prefix_reuse_rate=0.9)
+        )
+        assert "后端" in reason
+        assert "复用率" not in reason
+        assert "覆盖率" not in reason
+
     def test_enabled_rationale_mentions_coverage_and_reuse(self, profiles, cluster):
         """验证: 启用时理由同时给出覆盖率与复用率，便于用户核对."""
         slo = SloConfig(
