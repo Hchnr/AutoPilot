@@ -530,10 +530,11 @@ class TestBackendKvCacheDtypes:
 class TestBackendsConfigStructure:
     """backends.yaml 结构非法时应给出清晰 ValueError 而非裸 TypeError/AttributeError.
 
-    回归: ``BackendsConfig.from_dict`` 假设 ``backends`` 是「名称 -> 映射」，
+    回归: ``BackendsConfig.from_dict`` 此前假设 ``backends`` 是「名称 -> 映射」，
     遇到 ``vllm:``（值为 null）、``backends:`` 为列表或 null 时会以
     裸 ``TypeError``/``AttributeError`` 崩溃；CLI 只捕获 ``ValueError``，
-    导致真实使用打印 traceback 而非友好错误。
+    导致真实使用打印 traceback 而非友好错误。此外顶层键拼写偏差
+    （``backend``）会被静默忽略成空后端集合，报出与原因无关的错误。
     """
 
     def test_null_backend_spec_rejected(self, tmp_path):
@@ -566,6 +567,36 @@ class TestBackendsConfigStructure:
         p = tmp_path / "backends.yaml"
         p.write_text("backends: null\n")
         with pytest.raises(ValueError):
+            load_backends(p)
+
+    def test_missing_backends_key_rejected(self, tmp_path):
+        from autopilot.loader import load_backends
+
+        p = tmp_path / "backends.yaml"
+        p.write_text("foo: 1\n")
+        with pytest.raises(ValueError):
+            load_backends(p)
+
+    def test_top_level_key_typo_rejected(self, tmp_path):
+        """回归: 把 backends 拼成 backend 会被静默忽略并得到空后端集合，
+        最终报出「无法生成任何可行方案」这类与原因无关的错误，应加载期拒绝."""
+        from autopilot.loader import load_backends
+
+        p = tmp_path / "backends.yaml"
+        p.write_text(
+            "backend:\n  vllm:\n    supported_precisions: [bf16]\n"
+            "    tp_values: [1]\n    pp_values: [1]\n"
+        )
+        with pytest.raises(ValueError, match="未知顶层字段"):
+            load_backends(p)
+
+    def test_empty_backends_rejected(self, tmp_path):
+        """回归: 空后端集合下游必然无法生成方案，应在加载期给出明确错误."""
+        from autopilot.loader import load_backends
+
+        p = tmp_path / "backends.yaml"
+        p.write_text("backends: {}\n")
+        with pytest.raises(ValueError, match="至少需要声明一个"):
             load_backends(p)
 
     def test_malformed_backends_via_cli_no_traceback(self, tmp_path):

@@ -79,7 +79,14 @@ class BackendSpec(BaseModel):
 
 
 class BackendsConfig(BaseModel):
-    """所有后端配置."""
+    """所有后端配置.
+
+    禁止未知顶层字段：顶层键拼写偏差（如把 ``backends`` 写成 ``backend``）会让
+    配置被静默忽略、得到空后端集合，最终报出「无法生成任何可行部署方案」这类
+    与实际原因无关的错误。这里在加载边界直接拒绝。
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     backends: dict[str, BackendSpec]
 
@@ -87,17 +94,31 @@ class BackendsConfig(BaseModel):
     def from_dict(cls, data: dict) -> "BackendsConfig":
         """从 YAML dict 构建，自动为每个 backend 注入 name 字段.
 
-        结构非法（``backends`` 非映射，或某个后端配置非映射，如 ``vllm:`` 留空）
-        时抛出清晰的 ``ValueError``：此前会以裸 ``AttributeError``/``TypeError``
-        崩溃，而 CLI 只捕获 ``ValueError``，导致真实使用时打印 traceback 而非
-        友好错误。
+        结构非法时抛出清晰的 ``ValueError``：
+
+        - 顶层含未知键（如 ``backend`` 拼写偏差）或缺少 ``backends``
+        - ``backends`` 非映射，或某个后端配置非映射（如 ``vllm:`` 留空）
+        - ``backends`` 为空（无后端可选，下游必然无法生成方案）
+
+        此前这些情况会以裸 ``AttributeError``/``TypeError`` 崩溃或静默产生空
+        后端集合，导致真实使用打印 traceback 或与原因无关的错误。
         """
-        raw = data.get("backends", {})
+        unknown = sorted(set(data) - {"backends"})
+        if unknown:
+            raise ValueError(
+                f"backends.yaml 含未知顶层字段: {unknown}，仅支持 ['backends']"
+                "（请检查是否把 backends 拼写错误）"
+            )
+        raw = data.get("backends")
+        if raw is None:
+            raise ValueError("backends.yaml 缺少 'backends' 字段")
         if not isinstance(raw, dict):
             raise ValueError(
                 f"backends 应为「名称 -> 后端配置」的映射(dict)，"
                 f"实际 {type(raw).__name__}"
             )
+        if not raw:
+            raise ValueError("backends 为空，至少需要声明一个推理后端")
         backends = {}
         for name, spec in raw.items():
             if not isinstance(spec, dict):
