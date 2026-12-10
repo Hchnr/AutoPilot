@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 310 个测试，主链路有 E2E 覆盖，覆盖率 97%
+# 314 个测试，主链路有 E2E 覆盖，覆盖率 97%
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -31,6 +31,7 @@ python -m mypy  # 类型检查门禁
 | 高风险操作识别 | test_safeguards | 各类操作风险分级 |
 | CLI 入口 | test_cli | version/plan(dry-run)/reconcile/错误输入/输出路径为文件 |
 | 报告生成 | test_reporter | plan 报告各分支、reconcile 报告 |
+| 扩展性（新后端/新 GPU） | test_backend_extensibility | 仅改配置即可进入搜索空间，无硬编码后端名单 |
 
 ---
 
