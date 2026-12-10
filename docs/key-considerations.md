@@ -13,7 +13,7 @@
 ```
 
 - **模型权重**：`param_count × bytes_per_param / TP / PP`
-- **KV Cache**：`2 × layers × kv_heads × head_dim × kv_bytes / TP × max_num_seqs × context_length`
+- **KV Cache**：`2 × layers × kv_heads × head_dim × kv_bytes / TP / PP × max_num_seqs × context_length`
 - **运行时开销**：固定 7 GB（覆盖激活、CUDA Graph、框架缓冲区）
 - **安全余量**：小计 × 10%
 
