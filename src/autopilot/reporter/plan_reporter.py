@@ -147,16 +147,17 @@ def generate_plan_report(
     # Alternatives
     lines.append("## Alternatives\n")
     lines.append(
-        "| # | GPU Pool | Backend | TP | PP | Precision | Replicas | Cost/hr | Score | Trade-off |"
+        "| # | GPU Pool | Backend | TP | PP | Precision | KV Dtype | Replicas | Cost/hr | Score | Trade-off |"
     )
     lines.append(
-        "|---|----------|---------|----|----|-----------|----------|---------|-------|-----------|"
+        "|---|----------|---------|----|----|-----------|----------|----------|---------|-------|-----------|"
     )
     for i, alt in enumerate(result.alternatives, 1):
         tradeoff = _describe_tradeoff(plan, alt)
         lines.append(
             f"| {i} | {alt.gpu_pool} | {alt.backend} | {alt.tensor_parallel} | "
-            f"{alt.pipeline_parallel} | {alt.precision} | {alt.replicas} | "
+            f"{alt.pipeline_parallel} | {alt.precision} | {alt.kv_cache_dtype} | "
+            f"{alt.replicas} | "
             f"${alt.estimated_hourly_cost:.1f} | {alt.score:.3f} | {tradeoff} |"
         )
     lines.append("")

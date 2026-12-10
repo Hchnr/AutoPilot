@@ -144,6 +144,17 @@ class TestPlanReporter:
         assert "| 1 |" in report
         assert "lower cost" in report
 
+    def test_alternatives_table_distinguishes_kv_dtype(self):
+        """回归: 两个备选仅 kv_cache_dtype 不同（fp8 vs auto）时，表格须能区分，
+        否则两行渲染完全一致，用户无法分辨差异。
+        """
+        fp8 = _plan(kv_cache_dtype="fp8")
+        auto = _plan(kv_cache_dtype="auto")
+        report = self._render(_plan(), alts=[fp8, auto])
+        assert "KV Dtype" in report
+        assert "| fp8 |" in report
+        assert "| auto |" in report
+
     def test_describe_tradeoff_variants(self):
         rec = _plan(replicas=2, estimated_p95_ttft_ms=300.0)
         higher = _plan(
