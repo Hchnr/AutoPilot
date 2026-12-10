@@ -80,16 +80,20 @@ def decide_actions(
 
     # 1. OOM（安全关键，最高优先级）
     if total_oom > 0:
-        candidates.append(
-            ReconcileAction(
-                action="adjust_max_num_seqs",
-                field="max_num_seqs",
-                from_value=plan.max_num_seqs,
-                to_value=max(int(plan.max_num_seqs * 0.6), 8),
-                reason=f"OOM detected ({total_oom} events), aggressively reducing max_num_seqs",
-                confidence=0.95,
+        reduced = max(int(plan.max_num_seqs * 0.6), 8)
+        # 仅当确实能降低 max_num_seqs 时才产出操作；否则会产出无效甚至
+        # 提高并发的操作，反而加剧 OOM
+        if reduced < plan.max_num_seqs:
+            candidates.append(
+                ReconcileAction(
+                    action="adjust_max_num_seqs",
+                    field="max_num_seqs",
+                    from_value=plan.max_num_seqs,
+                    to_value=reduced,
+                    reason=f"OOM detected ({total_oom} events), aggressively reducing max_num_seqs",
+                    confidence=0.95,
+                )
             )
-        )
 
     # 2. KV Cache 临界（预防 OOM）
     if avg_kv > KV_CACHE_CRITICAL_THRESHOLD:

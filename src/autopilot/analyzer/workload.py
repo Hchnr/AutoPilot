@@ -69,6 +69,7 @@ def _compute_time_pattern(
 
     timestamps = [r.timestamp_ms for r in records]
     min_ts = min(timestamps)
+    max_ts = max(timestamps)
 
     buckets: defaultdict[int, int] = defaultdict(int)
     for ts in timestamps:
@@ -82,8 +83,13 @@ def _compute_time_pattern(
             "valley_window_rps": 0.0,
         }
 
-    window_s = window_ms / 1000.0
-    rps_values = [count / window_s for count in buckets.values()]
+    # 首/末桶按真实跨度归一化，与 _compute_rps 口径一致，避免系统性低估
+    rps_values = []
+    for bucket_id, count in buckets.items():
+        bucket_start_ms = min_ts + bucket_id * window_ms
+        bucket_end_ms = min(bucket_start_ms + window_ms, max_ts)
+        span_s = max((bucket_end_ms - bucket_start_ms) / 1000.0, 1e-6)
+        rps_values.append(count / span_s)
     peak_rps = max(rps_values)
     valley_rps = min(rps_values)
     mean_rps = statistics.mean(rps_values)

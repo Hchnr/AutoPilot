@@ -304,3 +304,38 @@ class TestDecisionPriority:
         # KV 临界本应产出 adjust_max_num_seqs，但无法真正降低 → 不应产生空操作
         assert all(a.action != "adjust_max_num_seqs" or a.to_value < a.from_value
                    for a in actions)
+
+    def test_oom_noop_not_emitted(self):
+        """验证: max_num_seqs 已很低时 OOM 不产生空操作/反增并发的操作."""
+        plan = DeploymentPlan(
+            gpu_pool="h800",
+            gpu_type="H800-80GB",
+            backend="vllm",
+            replicas=2,
+            tensor_parallel=4,
+            pipeline_parallel=1,
+            precision="bf16",
+            kv_cache_dtype="auto",
+            max_num_seqs=8,  # 0.6*8=4 -> 被下限抬回 8 = 无变化
+            max_num_batched_tokens=8192,
+            enable_prefix_cache=True,
+            enable_chunked_prefill=True,
+        )
+        telemetry = _make_telemetry(count=1, oom=3)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        # OOM 本应降低 max_num_seqs，但无法真正降低 → 不得产出无效/反增操作
+        assert all(
+            a.action != "adjust_max_num_seqs" or a.to_value < a.from_value
+            for a in actions
+        )
+
+    def test_oom_reduces_when_room(self, current_plan):
+        """验证: 并发仍有下调空间时 OOM 产出激进降并发操作."""
+        telemetry = _make_telemetry(count=1, oom=3)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "adjust_max_num_seqs"
+        assert actions[0].to_value < actions[0].from_value
+        assert actions[0].to_value == max(int(current_plan.max_num_seqs * 0.6), 8)
