@@ -306,6 +306,44 @@ class TestBackendParallelismValidation:
             self._load([1, 2], bad_pp)
 
 
+class TestBackendPrecisions:
+    """后端 supported_precisions 取值校验.
+
+    回归: 候选生成器取「模型精度 ∩ 后端精度」，后端精度拼写偏差（如 ``FP8``）
+    会让交集为空，静默丢弃所有对应候选，故应在加载边界拒绝未知取值。
+    """
+
+    def _load(self, precisions):
+        from autopilot.models import BackendsConfig
+
+        return BackendsConfig.from_dict(
+            {
+                "backends": {
+                    "vllm": {
+                        "supported_precisions": precisions,
+                        "tp_values": [1],
+                        "pp_values": [1],
+                    }
+                }
+            }
+        )
+
+    @pytest.mark.parametrize(
+        "ok", [["bf16"], ["bf16", "fp8"], ["fp16", "int8", "int4"]]
+    )
+    def test_known_precisions_accepted(self, ok):
+        assert self._load(ok).backends["vllm"].supported_precisions == ok
+
+    @pytest.mark.parametrize("bad", [["FP8"], ["bf-16"], ["f8"], ["bf16", "fp8 "], [""]])
+    def test_unknown_precisions_rejected(self, bad):
+        with pytest.raises(ValidationError):
+            self._load(bad)
+
+    def test_empty_rejected(self):
+        with pytest.raises(ValidationError):
+            self._load([])
+
+
 class TestTrafficRecordBounds:
     """流量记录数值边界（系统边界输入校验）."""
 
@@ -352,7 +390,6 @@ class TestTrafficRecordBounds:
 
 class TestBackendKvCacheDtypes:
     """后端 KV cache dtype 取值校验."""
-
     def _load(self, dtypes):
         from autopilot.models import BackendsConfig
 

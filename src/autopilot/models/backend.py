@@ -42,8 +42,19 @@ class BackendSpec(BaseModel):
     @field_validator("supported_precisions")
     @classmethod
     def validate_non_empty_precisions(cls, v: list[str]) -> list[str]:
+        """精度必须为已知取值.
+
+        候选生成器取「模型精度 ∩ 后端精度」：后端精度拼写偏差（如 ``FP8``）
+        会让交集为空，从而静默丢弃所有对应候选（甚至完全无方案），
+        故在加载边界拒绝未知取值。
+        """
         if not v:
             raise ValueError("supported_precisions 不能为空")
+        for p in v:
+            if p not in VALID_PRECISIONS:
+                raise ValueError(
+                    f"不支持的精度: {p}, 可选: {VALID_PRECISIONS}"
+                )
         return v
 
     @field_validator("supported_kv_cache_dtypes")
