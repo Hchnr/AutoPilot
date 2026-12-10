@@ -34,7 +34,7 @@ GPU 池 × 后端 × 精度 × TP × PP × KV Cache 精度
 - **max_num_seqs**：`min(max(estimated_concurrency × 1.5, 16), 显存限制上限)`
   - 下限 16：并发估算偏低时给出保守的最小批处理容量
   - 上限取决于 GPU 显存：256（≥80GB）、128（≥48GB）、64（其他）
-- **max_num_batched_tokens**：`min(input_p90 × max_num_seqs × 0.5, 16384)`
+- **max_num_batched_tokens**：`max(min(input_p90 × max_num_seqs × 0.5, 16384), 2048)`
   - 限制在 2048 到 16384 之间
 - **enable_prefix_cache**：仅当 prefix 覆盖率 > 30% 且复用率 > 30%
 - **enable_chunked_prefill**：当输入 P90 > 2048 tokens
