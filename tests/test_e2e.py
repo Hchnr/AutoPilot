@@ -150,6 +150,81 @@ class TestEndToEndScenario1:
         assert "slo_snapshot" in data
         assert data["slo_snapshot"]["constraints"]["p95_ttft_ms"] == 800
 
+    def test_reconcile_explicit_slo_overrides_snapshot(self):
+        """验证: 显式 --slo 优先于 plan 快照（文档承诺的阈值优先级）.
+
+        README/closed-loop-control 承诺「显式文件 > plan 快照 > 默认」。用一个
+        极宽松的显式 SLO（阈值远高于 telemetry）应抑制快照下会触发的扩容，
+        从而证明显式文件确实覆盖了快照阈值。
+        """
+        plan_output = OUTPUTS_DIR / "scenario_1" / "plan_ovr"
+        plan_workflow(
+            model_path=str(self.SCENARIO / "model.yaml"),
+            cluster_path=str(self.SCENARIO / "cluster.yaml"),
+            backends_path=str(self.SCENARIO / "backends.yaml"),
+            traffic_path=str(self.SCENARIO / "traffic.jsonl"),
+            profiles_path=str(self.SCENARIO / "runtime_profiles.yaml"),
+            slo_path=str(self.SCENARIO / "slo.yaml"),
+            output_dir=str(plan_output),
+        )
+        telemetry = str(self.SCENARIO / "telemetry.jsonl")
+
+        # 快照阈值下：telemetry 存在 SLO 违反 → 产生操作
+        baseline = reconcile_workflow(
+            plan_path=str(plan_output / "deployment_plan.yaml"),
+            telemetry_path=telemetry,
+            output_dir=str(OUTPUTS_DIR / "scenario_1" / "recon_snap"),
+        )
+        assert len(baseline.actions) > 0
+
+        # 显式极宽松 SLO：覆盖快照 → 无操作
+        loose = OUTPUTS_DIR / "scenario_1" / "loose_slo.yaml"
+        loose.parent.mkdir(parents=True, exist_ok=True)
+        loose.write_text(
+            "objective: {primary: minimize_hourly_cost}\n"
+            "constraints: {p95_ttft_ms: 100000, p95_itl_ms: 100000}\n"
+        )
+        overridden = reconcile_workflow(
+            plan_path=str(plan_output / "deployment_plan.yaml"),
+            telemetry_path=telemetry,
+            output_dir=str(OUTPUTS_DIR / "scenario_1" / "recon_ovr"),
+            slo_path=str(loose),
+        )
+        assert overridden.actions == []
+
+    def test_reconcile_corrupt_snapshot_falls_back_gracefully(self):
+        """验证: plan 中 slo_snapshot 损坏时回退到内置默认，而非崩溃.
+
+        回归: 外部编辑/旧版本产生的 deployment_plan.yaml 可能带非法快照，
+        reconcile 应记录告警并退化为默认阈值，不能以 traceback 失败。
+        """
+        plan_output = OUTPUTS_DIR / "scenario_1" / "plan_corrupt"
+        plan_workflow(
+            model_path=str(self.SCENARIO / "model.yaml"),
+            cluster_path=str(self.SCENARIO / "cluster.yaml"),
+            backends_path=str(self.SCENARIO / "backends.yaml"),
+            traffic_path=str(self.SCENARIO / "traffic.jsonl"),
+            profiles_path=str(self.SCENARIO / "runtime_profiles.yaml"),
+            slo_path=str(self.SCENARIO / "slo.yaml"),
+            output_dir=str(plan_output),
+        )
+        # 注入非法快照（objective.primary 取值非法）
+        plan_file = plan_output / "deployment_plan.yaml"
+        data = yaml.safe_load(plan_file.read_text())
+        data["slo_snapshot"] = {
+            "objective": {"primary": "NONSENSE"},
+            "constraints": {"p95_ttft_ms": -5},
+        }
+        plan_file.write_text(yaml.safe_dump(data, allow_unicode=True))
+
+        # 不应崩溃；退化为内置默认阈值后仍可产出结果
+        result = reconcile_workflow(
+            plan_path=str(plan_file),
+            telemetry_path=str(self.SCENARIO / "telemetry.jsonl"),
+            output_dir=str(OUTPUTS_DIR / "scenario_1" / "recon_corrupt"),
+        )
+        assert result is not None
+
 
 class TestEndToEndScenario2:
     """场景二: 长文本生成."""
