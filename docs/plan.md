@@ -148,9 +148,9 @@ for gpu_pool in cluster.gpu_pools:
 - `max_num_batched_tokens`: 基于 prefill chunk 需求和显存
 
 **Cache 参数决策**:
-- prefix 复用率 > 30% → enable_prefix_cache = true
-- chunked_prefill: 当输入长度 P90 > prefill_chunk_size 时启用
-- prefill_chunk_size: 根据 input token P50 和延迟要求调整
+- enable_prefix_cache: prefix 覆盖率 > 30% 且复用率 > 30% 且后端声明支持时启用
+- chunked_prefill: 当输入长度 P90 > 2048 时启用（后端需支持 chunked_prefill）
+- prefill_chunk_size: 根据 input token P50 与是否 prefill-heavy 选择 4096 / 2048 / 1024
 
 ### 4.5 方案评分与排序 (`src/autopilot/planner/scorer.py`)
 
