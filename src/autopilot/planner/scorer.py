@@ -309,19 +309,20 @@ def _explain_larger_tp(
         return ""
 
     best = alternatives[0]  # scored 已按分数降序，首个即最优的更大 TP 方案
-    cost_ratio = (
-        best.estimated_hourly_cost / recommended.estimated_hourly_cost
-        if recommended.estimated_hourly_cost > 0
-        else float("inf")
-    )
+    # 成本为 0（如免费池）时比值无意义，退化为只说明延迟未获益
+    if recommended.estimated_hourly_cost > 0:
+        cost_ratio = best.estimated_hourly_cost / recommended.estimated_hourly_cost
+        cost_note = f"其成本约为推荐的 {cost_ratio:.1f} 倍，"
+    else:
+        cost_note = ""
     ttft_delta = recommended.estimated_p95_ttft_ms - best.estimated_p95_ttft_ms
     if ttft_delta > 0:
-        latency_note = f"而 P95 TTFT 仅改善约 {ttft_delta:.0f}ms"
+        latency_note = f"P95 TTFT 仅改善约 {ttft_delta:.0f}ms"
     else:
-        latency_note = "而 P95 TTFT 未见改善"
+        latency_note = "P95 TTFT 未见改善"
     return (
-        f"未选择更大 TP（如 TP={best.tensor_parallel}）：其成本约为推荐的 "
-        f"{cost_ratio:.1f} 倍，{latency_note}，性价比不足"
+        f"未选择更大 TP（如 TP={best.tensor_parallel}）：{cost_note}"
+        f"{latency_note}，性价比不足"
     )
 
 

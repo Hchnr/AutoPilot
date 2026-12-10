@@ -375,6 +375,21 @@ class TestLargerTpRationale:
         assert "未选择更大 TP" in note
         assert "TP=8" in note
         assert "2.0 倍" in note
+        assert "inf" not in note
+
+    def test_zero_cost_pool_omits_ratio(self, profiles, cluster, workload):
+        """回归: 推荐方案成本为 0（免费池）时不应输出 "inf 倍" 这种无效比值."""
+        from autopilot.planner.scorer import _explain_larger_tp
+
+        recommended = _make_plan(tensor_parallel=4, estimated_hourly_cost=0.0)
+        recommended.estimated_p95_ttft_ms = 285.0
+        larger = _make_plan(tensor_parallel=8, estimated_hourly_cost=0.0)
+        larger.estimated_p95_ttft_ms = 234.0
+        note = _explain_larger_tp(recommended, [recommended, larger])
+        assert "未选择更大 TP" in note
+        assert "inf" not in note
+        assert "倍" not in note
+        assert "P95 TTFT 仅改善约 51ms" in note
 
     def test_no_note_when_no_larger_tp(self, profiles, cluster, workload):
         from autopilot.planner.scorer import _explain_larger_tp
