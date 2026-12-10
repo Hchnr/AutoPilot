@@ -1,6 +1,6 @@
 """Reconcile 报告生成器."""
 
-from autopilot.models.telemetry import ReconcileResult
+from autopilot.models.telemetry import ReconcileAction, ReconcileResult
 
 
 def generate_reconcile_report(result: ReconcileResult) -> str:
@@ -81,9 +81,7 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
     else:
         for i, action in enumerate(result.actions, 1):
             lines.append(f"### Action {i}: {action.action}\n")
-            lines.append(
-                f"- **Change**: `{action.field}` from `{action.from_value}` to `{action.to_value}`"
-            )
+            lines.append(_format_change(action))
             lines.append(f"- **Reason**: {action.reason}")
             lines.append(f"- **Confidence**: {action.confidence:.2f}")
             lines.append(f"- **Risk level**: {action.risk_level}")
@@ -106,3 +104,19 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
     lines.append("")
 
     return "\n".join(lines)
+
+
+def _format_change(action: ReconcileAction) -> str:
+    """格式化操作的变更描述.
+
+    ``change_gpu_pool`` 因需要人工选定目标池，to_value 为空；此时直接写
+    ``to `` `` 会显示成「从 A 到 空」这种看似损坏的输出，改为说明需人工指定。
+    """
+    if action.to_value == "" and action.from_value != "":
+        return (
+            f"- **Change**: `{action.field}` move away from `{action.from_value}` "
+            "(target requires manual selection)"
+        )
+    return (
+        f"- **Change**: `{action.field}` from `{action.from_value}` to `{action.to_value}`"
+    )

@@ -247,3 +247,26 @@ class TestReconcileReporter:
         report = generate_reconcile_report(result)
         assert "Windows analyzed: 3" in report
         assert "OOM events: 0" in report
+
+    def test_change_gpu_pool_empty_target(self):
+        """回归: change_gpu_pool 的 to_value 为空（需人工选池）时，
+        报告不应输出「from A to 空」这种看似损坏的变更描述。
+        """
+        action = ReconcileAction(
+            action="change_gpu_pool",
+            field="gpu_pool",
+            from_value="h800-sxm",
+            to_value="",
+            reason="TP already minimal, suggesting a higher-compute GPU pool instead",
+            confidence=0.65,
+            risk_level="high",
+            requires_restart=True,
+        )
+        result = ReconcileResult(
+            actions=[action],
+            analysis_summary={"status": "analyzed", "windows": 5},
+        )
+        report = generate_reconcile_report(result)
+        assert "to ``" not in report
+        assert "manual selection" in report
+        assert "h800-sxm" in report
