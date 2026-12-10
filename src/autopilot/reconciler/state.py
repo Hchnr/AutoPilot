@@ -25,7 +25,12 @@ def window_index(timestamp: str) -> int:
 
 
 def load_last_action_window(output_dir: str | Path) -> int | None:
-    """读取上次操作所在窗口序号；无状态文件时返回 None."""
+    """读取上次操作所在窗口序号；无状态文件或内容非法时返回 None.
+
+    状态文件可能被外部编辑/损坏（非 dict、字段非数值等），
+    任何无法解析的情况都应视为「无历史状态」而优雅降级，
+    而不是让 reconcile 以 traceback 崩溃。
+    """
     path = Path(output_dir) / STATE_FILENAME
     if not path.exists():
         return None
@@ -33,8 +38,15 @@ def load_last_action_window(output_dir: str | Path) -> int | None:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return None
+    if not isinstance(data, dict):
+        return None
     value = data.get("last_action_window")
-    return int(value) if value is not None else None
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def save_last_action_window(

@@ -1,5 +1,7 @@
 """Reconciler 决策引擎测试."""
 
+import json
+
 import pytest
 
 from autopilot.models import DeploymentPlan
@@ -8,6 +10,10 @@ from autopilot.models.telemetry import TelemetryRecord
 from autopilot.reconciler.analyzer import analyze_telemetry
 from autopilot.reconciler.decision_engine import decide_actions
 from autopilot.reconciler.safeguards import SafeguardEngine
+from autopilot.reconciler.state import (
+    load_last_action_window,
+    save_last_action_window,
+)
 
 
 @pytest.fixture
@@ -562,3 +568,39 @@ class TestDecisionPriority:
         assert len(actions) == 1
         assert actions[0].action == "change_kv_cache_dtype"
         assert actions[0].to_value == "fp8"
+
+
+class TestReconcileStateLoading:
+    """跨周期状态文件读取的健壮性（损坏文件不应让 reconcile 崩溃）."""
+
+    def test_no_state_file_returns_none(self, tmp_path):
+        assert load_last_action_window(tmp_path) is None
+
+    def test_valid_state_roundtrip(self, tmp_path):
+        save_last_action_window(tmp_path, 12345, "2026-06-20T10:00:00Z")
+        assert load_last_action_window(tmp_path) == 12345
+
+    def test_corrupt_json_returns_none(self, tmp_path):
+        (tmp_path / "reconcile_state.json").write_text("{not json", encoding="utf-8")
+        assert load_last_action_window(tmp_path) is None
+
+    def test_non_numeric_value_returns_none(self, tmp_path):
+        """回归: last_action_window 为字符串时不应抛 ValueError 崩溃."""
+        (tmp_path / "reconcile_state.json").write_text(
+            json.dumps({"last_action_window": "abc"}), encoding="utf-8"
+        )
+        assert load_last_action_window(tmp_path) is None
+
+    def test_non_dict_payload_returns_none(self, tmp_path):
+        """回归: 顶层为 list/str 时不应抛 AttributeError 崩溃."""
+        for payload in ([1, 2, 3], "hello"):
+            (tmp_path / "reconcile_state.json").write_text(
+                json.dumps(payload), encoding="utf-8"
+            )
+            assert load_last_action_window(tmp_path) is None
+
+    def test_null_value_returns_none(self, tmp_path):
+        (tmp_path / "reconcile_state.json").write_text(
+            json.dumps({"last_action_window": None}), encoding="utf-8"
+        )
+        assert load_last_action_window(tmp_path) is None
