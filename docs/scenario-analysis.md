@@ -73,7 +73,7 @@
 4. **TTFT 较低（155ms）** — 输入短，prefill 几乎不耗时
 5. **Reconcile 无操作** — ITL 16ms 远低于 35ms SLO，系统运行健康
 
-**为什么显存更低（19.9 GB）**：输入短导致 KV Cache 的 context_length 估算更小（P99 input + P99 output ≈ 4746 vs 场景一的 5465）。
+**为什么显存更低（17.3 GB）**：输入短导致 KV Cache 的 context_length 估算更小（P99 input + P99 output ≈ 4746 vs 场景一的 5465）。
 
 ### 场景三：混合流量
 
@@ -83,7 +83,7 @@
 1. **Prefix Cache 启用** — 覆盖率 51% + 复用率 99%，超过半数请求可受益且命中率极高
 2. **Chunked Prefill 启用** — 输入 P90=4487 > 2048，长尾请求需要分块
 3. **Prefill Chunk Size=1024** — prefill-heavy 场景选用较小分块以更好地交错 decode
-4. **显存最高（24.2 GB）** — 输入 P99=5751 + 输出 P99=2987，context_length 估算最大
+4. **显存最高（19.5 GB）** — 输入 P99=5751 + 输出 P99=2987，context_length 估算最大
 5. **Reconcile 无操作** — SLO 宽松（TTFT 1500ms），容量余量 96.8%
 
 **为什么 max_gpu_count=16 但只用了 4**：FP8 TP=4 单副本已满足 SLO，无需更多资源。成本优先目标下不会过度配置。
