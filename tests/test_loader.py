@@ -72,6 +72,40 @@ class TestTelemetryOrdering:
         telemetry = load_telemetry(p)
         assert telemetry[0].timestamp < telemetry[1].timestamp
 
+    def test_mixed_timezone_offsets_ordered_chronologically(self, tmp_path):
+        """验证: 混用不同时区偏移时按真实时刻排序，而非 ISO 字符串字典序.
+
+        回归: 早期按字符串排序，'10:00+08:00'(=02:00Z) 会被排在 '03:00Z' 之后，
+        导致窗口序号倒序，破坏「连续窗口」判定与 cooldown 回填。
+        """
+        p = tmp_path / "telem.jsonl"
+        rows = [
+            # 真实时刻 03:00Z（更晚）
+            '{"timestamp": "2026-06-20T03:00:00Z", "request_rate": 1, '
+            '"p95_ttft_ms": 100, "p95_itl_ms": 10, "gpu_utilization": 0.5, '
+            '"kv_cache_utilization": 0.5}',
+            # 真实时刻 02:00Z（更早），但字符串更大
+            '{"timestamp": "2026-06-20T10:00:00+08:00", "request_rate": 1, '
+            '"p95_ttft_ms": 100, "p95_itl_ms": 10, "gpu_utilization": 0.5, '
+            '"kv_cache_utilization": 0.5}',
+        ]
+        p.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        telemetry = load_telemetry(p)
+        # 首个应为真实更早的 +08:00 记录
+        assert telemetry[0].timestamp.endswith("+08:00")
+        assert telemetry[1].timestamp.endswith("Z")
+
+    def test_invalid_timestamp_reports_error(self, tmp_path):
+        """验证: 非法时间戳给出带文件名的清晰错误，而非裸 ValueError."""
+        p = tmp_path / "telem.jsonl"
+        p.write_text(
+            '{"timestamp": "not-a-date", "request_rate": 1, "p95_ttft_ms": 100, '
+            '"p95_itl_ms": 10, "gpu_utilization": 0.5, "kv_cache_utilization": 0.5}\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(InputLoadError, match="时间戳格式非法"):
+            load_telemetry(p)
+
 
 class TestSloValidation:
     """SLO 约束边界校验."""

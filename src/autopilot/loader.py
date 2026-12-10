@@ -1,6 +1,7 @@
 """数据加载工具."""
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
@@ -19,6 +20,20 @@ from autopilot.models import (
 
 class InputLoadError(ValueError):
     """输入文件解析错误，携带文件与行号上下文."""
+
+
+def _parse_iso_epoch(timestamp: str) -> float:
+    """把 ISO 时间戳解析为 Unix 秒（用于可靠的时序排序）.
+
+    兼容末尾 'Z'、显式时区偏移与无时区（按 UTC 处理）。
+    直接对 ISO 字符串做字典序排序在混用不同时区偏移时会得到错误顺序，
+    因此这里统一按真实时刻排序。
+    """
+    ts = timestamp.replace("Z", "+00:00")
+    dt = datetime.fromisoformat(ts)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.timestamp()
 
 
 def load_yaml(path: str | Path) -> dict:
@@ -93,14 +108,18 @@ def load_slo(path: str | Path) -> SloConfig:
 
 
 def load_telemetry(path: str | Path) -> list[TelemetryRecord]:
-    """加载 Telemetry 数据，按时间戳升序排序.
+    """加载 Telemetry 数据，按真实时刻升序排序.
 
     决策引擎的「连续窗口」与窗口序号推算都依赖时间顺序，
-    这里统一排序，避免输入乱序导致误判。
+    这里统一按解析后的真实时刻排序（而非 ISO 字符串字典序），
+    避免混用不同时区偏移时排序错误。
     """
     records = load_jsonl(path)
     telemetry = [TelemetryRecord(**r) for r in records]
-    telemetry.sort(key=lambda t: t.timestamp)
+    try:
+        telemetry.sort(key=lambda t: _parse_iso_epoch(t.timestamp))
+    except ValueError as e:
+        raise InputLoadError(f"Telemetry 时间戳格式非法: {path}: {e}") from e
     return telemetry
 
 
