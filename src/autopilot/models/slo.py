@@ -25,7 +25,12 @@ class SloObjective(BaseModel):
 
     primary 决定评分权重向量；secondary 不参与加权，
     仅在两方案综合分相同时作为次要排序偏好（打破平局）。
+
+    禁止未知字段：拼写错误（如 ``primry``）否则会被静默忽略并回退到默认的
+    ``minimize_hourly_cost``，悄悄反转用户的优化目标。
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     primary: Literal["minimize_hourly_cost", "maximize_goodput"] = (
         "minimize_hourly_cost"
@@ -37,6 +42,8 @@ class SloObjective(BaseModel):
 
 class SloConfig(BaseModel):
     """完整 SLO 配置."""
+
+    model_config = ConfigDict(extra="forbid")
 
     objective: SloObjective
     constraints: SloConstraints

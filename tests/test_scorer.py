@@ -601,6 +601,26 @@ class TestObjectiveWeights:
         with _pytest.raises(ValidationError):
             SloObjective(secondary="balanced")
 
+    def test_objective_rejects_unknown_field(self):
+        """回归: primary 拼错(primry)不应被静默忽略而回退默认目标."""
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            SloObjective(**{"primry": "maximize_goodput"})
+
+    def test_slo_config_rejects_unknown_field(self):
+        """回归: SLO 顶层未知键应被拒绝，避免配置被静默忽略."""
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            SloConfig(
+                **{
+                    "objective": {"primary": "maximize_goodput"},
+                    "constraints": {"p95_ttft_ms": 800},
+                    "foobar": 1,
+                }
+            )
+
 
 class TestPrecisionRationale:
     """精度理由应按实际精度表述（回归: 非 fp8 一律误述为 BF16 全精度）."""
