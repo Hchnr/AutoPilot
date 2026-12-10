@@ -44,6 +44,19 @@ def _atomic_write_text(path: Path, content: str) -> None:
     os.replace(tmp, path)
 
 
+def _prepare_output_dir(output_dir: str | Path) -> Path:
+    """准备输出目录，返回 Path.
+
+    若 output 指向一个已存在的文件，mkdir 会抛 FileExistsError 并以 traceback
+    崩溃；这里提前给出清晰的 ValueError（CLI 会转成友好错误）。
+    """
+    output = Path(output_dir)
+    if output.exists() and not output.is_dir():
+        raise ValueError(f"输出路径已存在且不是目录: {output}")
+    output.mkdir(parents=True, exist_ok=True)
+    return output
+
+
 def plan_workflow(
     model_path: str,
     cluster_path: str,
@@ -129,8 +142,7 @@ def plan_workflow(
         logger.info("dry-run: 跳过落盘，仅返回计算结果")
         return result
 
-    output = Path(output_dir)
-    output.mkdir(parents=True, exist_ok=True)
+    output = _prepare_output_dir(output_dir)
 
     # deployment_plan.yaml（附带 SLO 快照，供 reconcile 同源使用）
     plan_data = recommended.model_dump()
@@ -183,8 +195,7 @@ def reconcile_workflow(
     analysis = analyze_telemetry(telemetry)
 
     # 3. 跨周期状态：回填上次操作窗口，实现 cooldown
-    output = Path(output_dir)
-    output.mkdir(parents=True, exist_ok=True)
+    output = _prepare_output_dir(output_dir)
 
     last_action_window = load_last_action_window(output)
     current_window = window_index(telemetry[-1].timestamp) if telemetry else 0

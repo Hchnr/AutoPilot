@@ -139,6 +139,37 @@ class TestCliErrors:
         # Click 包装后的错误前缀
         assert "Error" in result.output or "validation" in result.output.lower()
 
+    def test_plan_output_path_is_file_reports_clean_error(self, tmp_path):
+        """回归: --output 指向已存在的文件时不应以 FileExistsError traceback 崩溃."""
+        target = tmp_path / "afile"
+        target.write_text("x")
+        result = CliRunner().invoke(main, _plan_args(str(target)))
+        assert result.exit_code != 0
+        assert "Traceback" not in result.output
+        assert "不是目录" in result.output
+
+    def test_reconcile_output_path_is_file_reports_clean_error(self, tmp_path):
+        """回归: reconcile 的 --output 指向文件时同样给出清晰错误."""
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        target = tmp_path / "afile"
+        target.write_text("x")
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(EXAMPLES / "telemetry.jsonl"),
+                "--output",
+                str(target),
+            ],
+        )
+        assert result.exit_code != 0
+        assert "Traceback" not in result.output
+        assert "不是目录" in result.output
+
 
 class TestCliReconcileOutput:
     """reconcile CLI 输出格式."""
