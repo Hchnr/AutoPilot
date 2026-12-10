@@ -15,6 +15,10 @@ from autopilot.models import (
 
 logger = logging.getLogger(__name__)
 
+# Prefix Cache 启用阈值（单一来源，供决策与报告理由共用）
+PREFIX_CACHE_MIN_COVERAGE = 0.3
+PREFIX_CACHE_MIN_REUSE = 0.3
+
 
 def _resolve_runtime_overhead(
     profile_lookup: ProfileLookup | None,
@@ -60,7 +64,10 @@ def _decide_prefix_cache(workload: WorkloadSummary) -> bool:
     - prefix 本身有较好的复用率 (>0.3)
     """
     prefix_coverage = workload.requests_with_prefix / max(workload.total_requests, 1)
-    return prefix_coverage > 0.3 and workload.prefix_reuse_rate > 0.3
+    return (
+        prefix_coverage > PREFIX_CACHE_MIN_COVERAGE
+        and workload.prefix_reuse_rate > PREFIX_CACHE_MIN_REUSE
+    )
 
 
 def _decide_chunked_prefill(workload: WorkloadSummary) -> bool:

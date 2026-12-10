@@ -9,6 +9,10 @@ from autopilot.models import (
     SloConfig,
     WorkloadSummary,
 )
+from autopilot.planner.candidate_generator import (
+    PREFIX_CACHE_MIN_COVERAGE,
+    PREFIX_CACHE_MIN_REUSE,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -336,13 +340,39 @@ def _generate_rationale(
     # Prefix cache
     if plan.enable_prefix_cache:
         rationale["prefix_cache"] = (
-            f"启用 Prefix Cache，流量 prefix 复用率 {workload.prefix_reuse_rate:.0%}，"
-            "可显著减少重复 prefill 计算"
+            f"启用 Prefix Cache，流量 prefix 覆盖率 {_prefix_coverage(workload):.0%}、"
+            f"复用率 {workload.prefix_reuse_rate:.0%}，可显著减少重复 prefill 计算"
         )
     else:
         rationale["prefix_cache"] = (
-            f"关闭 Prefix Cache，流量 prefix 复用率仅 {workload.prefix_reuse_rate:.0%}，"
-            "收益有限且增加显存开销"
+            "关闭 Prefix Cache，"
+            + _disabled_prefix_cache_reason(workload)
+            + "，收益有限且增加显存开销"
         )
 
     return rationale
+
+
+def _prefix_coverage(workload: WorkloadSummary) -> float:
+    """携带 prefix 的请求占比."""
+    return workload.requests_with_prefix / max(workload.total_requests, 1)
+
+
+def _disabled_prefix_cache_reason(workload: WorkloadSummary) -> str:
+    """说明关闭 Prefix Cache 的实际瓶颈（覆盖率与复用率中未达标者）."""
+    coverage = _prefix_coverage(workload)
+    low_coverage = coverage <= PREFIX_CACHE_MIN_COVERAGE
+    low_reuse = workload.prefix_reuse_rate <= PREFIX_CACHE_MIN_REUSE
+    if low_coverage and low_reuse:
+        return (
+            f"流量 prefix 覆盖率仅 {coverage:.0%}(需 >{PREFIX_CACHE_MIN_COVERAGE:.0%})、"
+            f"复用率仅 {workload.prefix_reuse_rate:.0%}(需 >{PREFIX_CACHE_MIN_REUSE:.0%})"
+        )
+    if low_coverage:
+        return (
+            f"流量 prefix 覆盖率仅 {coverage:.0%}(需 >{PREFIX_CACHE_MIN_COVERAGE:.0%})"
+        )
+    return (
+        f"流量 prefix 复用率仅 {workload.prefix_reuse_rate:.0%}"
+        f"(需 >{PREFIX_CACHE_MIN_REUSE:.0%})"
+    )

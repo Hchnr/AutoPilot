@@ -25,7 +25,7 @@
       "tp": "TP=4，将模型切分到 4 张 GPU，减少单卡显存压力；NVLink 互联支持大 TP 的高效通信",
       "pp": "PP=1，模型规模在 TP 切分后单卡可容纳，无需流水线",
       "precision": "使用 BF16 全精度，保证最高推理质量",
-      "prefix_cache": "关闭 Prefix Cache，流量 prefix 复用率仅 50%，收益有限且增加显存开销"
+      "prefix_cache": "关闭 Prefix Cache，流量 prefix 覆盖率仅 9%(需 >30%)，收益有限且增加显存开销"
     }
   },
   {
@@ -54,7 +54,7 @@
       "tp": "TP=4，将模型切分到 4 张 GPU，减少单卡显存压力；NVLink 互联支持大 TP 的高效通信",
       "pp": "PP=1，模型规模在 TP 切分后单卡可容纳，无需流水线",
       "precision": "使用 BF16 全精度，保证最高推理质量",
-      "prefix_cache": "关闭 Prefix Cache，流量 prefix 复用率仅 50%，收益有限且增加显存开销"
+      "prefix_cache": "关闭 Prefix Cache，流量 prefix 覆盖率仅 9%(需 >30%)，收益有限且增加显存开销"
     }
   },
   {
@@ -83,7 +83,7 @@
       "tp": "TP=4，将模型切分到 4 张 GPU，减少单卡显存压力；NVLink 互联支持大 TP 的高效通信",
       "pp": "PP=1，模型规模在 TP 切分后单卡可容纳，无需流水线",
       "precision": "使用 BF16 全精度，保证最高推理质量",
-      "prefix_cache": "关闭 Prefix Cache，流量 prefix 复用率仅 50%，收益有限且增加显存开销"
+      "prefix_cache": "关闭 Prefix Cache，流量 prefix 覆盖率仅 9%(需 >30%)，收益有限且增加显存开销"
     }
   }
 ]

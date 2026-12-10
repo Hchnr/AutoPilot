@@ -361,6 +361,86 @@ class TestScorer:
         assert 0.0 <= by_prec["fp8"].estimated_memory_headroom <= 1.0
 
 
+class TestPrefixCacheRationale:
+    """关闭 Prefix Cache 时理由应指向真正的瓶颈（覆盖率或复用率）."""
+
+    def _workload(self, **kw) -> WorkloadSummary:
+        base = dict(
+            input_tokens_p50=2000,
+            input_tokens_p90=3000,
+            input_tokens_p99=5000,
+            output_tokens_p50=300,
+            output_tokens_p90=500,
+            output_tokens_p99=800,
+            avg_rps=10.0,
+            peak_rps=15.0,
+            burst_ratio=1.5,
+            prefix_reuse_rate=0.5,
+            total_requests=1000,
+            requests_with_prefix=400,
+            estimated_concurrency=6.0,
+            is_prefill_heavy=True,
+            is_latency_sensitive=True,
+            has_time_pattern=False,
+        )
+        base.update(kw)
+        return WorkloadSummary(**base)
+
+    def test_low_coverage_cited_when_reuse_ok(self):
+        """验证: 复用率达标但覆盖率不足时，理由指向覆盖率而非复用率。
+
+        回归: 此前无论何种原因统一写「复用率仅 X%」，当复用率其实达标（如 50%）
+        时正确性反转，误导用户以为复用率是瓶颈。
+        """
+        from autopilot.planner.scorer import _disabled_prefix_cache_reason
+
+        reason = _disabled_prefix_cache_reason(
+            self._workload(requests_with_prefix=93, prefix_reuse_rate=0.5)
+        )
+        assert "覆盖率" in reason
+        assert "复用率" not in reason
+
+    def test_low_reuse_cited_when_coverage_ok(self):
+        from autopilot.planner.scorer import _disabled_prefix_cache_reason
+
+        reason = _disabled_prefix_cache_reason(
+            self._workload(requests_with_prefix=800, prefix_reuse_rate=0.0)
+        )
+        assert "复用率" in reason
+        assert "覆盖率" not in reason
+
+    def test_both_low_cited(self):
+        from autopilot.planner.scorer import _disabled_prefix_cache_reason
+
+        reason = _disabled_prefix_cache_reason(
+            self._workload(requests_with_prefix=100, prefix_reuse_rate=0.1)
+        )
+        assert "覆盖率" in reason
+        assert "复用率" in reason
+
+    def test_enabled_rationale_mentions_coverage_and_reuse(self, profiles, cluster):
+        """验证: 启用时理由同时给出覆盖率与复用率，便于用户核对."""
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                p95_ttft_ms=3000, p95_itl_ms=200, minimum_capacity_headroom=0.0
+            ),
+        )
+        profile_lookup = ProfileLookup(profiles=profiles)
+        plan = _make_plan(replicas=4, enable_prefix_cache=True)
+        ranked = score_and_rank(
+            [plan],
+            self._workload(requests_with_prefix=900, prefix_reuse_rate=0.9),
+            slo,
+            profile_lookup,
+            cluster,
+        )
+        assert len(ranked) == 1
+        rationale = ranked[0].rationale["prefix_cache"]
+        assert "覆盖率" in rationale
+        assert "复用率" in rationale
+
+
 class TestObjectiveWeights:
     """优化目标权重与 secondary 语义."""
 
