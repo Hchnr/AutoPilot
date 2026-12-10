@@ -273,6 +273,36 @@ class TestQueueDepthTrend:
         assert len(actions) == 1
         assert actions[0].action == "adjust_max_num_seqs"
 
+    def test_queue_rising_from_zero_is_increasing(self, current_plan):
+        """验证: 队列从 0 基线开始增长也应判为上升（而非误判 stable）.
+
+        回归: 此前 first_half==0 时比值被强制为 1.0，把「从零积压」误判为
+        stable，导致 TTFT 违反时错误地走降并发而非扩容。
+        """
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                request_rate=10.0,
+                queue_depth=qd,
+                p95_ttft_ms=920,
+                p95_itl_ms=30,
+                gpu_utilization=0.85,
+                kv_cache_utilization=0.7,
+            )
+            for i, qd in enumerate([0, 0, 6, 18, 30])
+        ]
+        analysis = analyze_telemetry(telemetry)
+        assert analysis["queue_depth"]["trend"] == "increasing"
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+
+    def test_trend_all_zero_is_stable(self):
+        """验证: 全零序列（无积压）判为 stable."""
+        from autopilot.reconciler.analyzer import _trend
+
+        assert _trend([0.0, 0.0, 0.0, 0.0, 0.0]) == "stable"
+
 
 class TestDecisionPriority:
     """决策优先级与 SLO 同源测试集."""

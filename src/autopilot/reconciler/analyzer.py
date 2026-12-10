@@ -78,7 +78,11 @@ def _trend(values: list[float]) -> str:
         return "stable"
     first_half = sum(values[: len(values) // 2]) / (len(values) // 2)
     second_half = sum(values[len(values) // 2 :]) / (len(values) - len(values) // 2)
-    ratio = second_half / first_half if first_half > 0 else 1.0
+    # 基线为 0 时比值无意义：只要后段开始出现非零值即视为上升
+    # （例如队列深度从 0 增长到正数，此前会被误判为 stable）
+    if first_half <= 0:
+        return "increasing" if second_half > 0 else "stable"
+    ratio = second_half / first_half
     if ratio > 1.15:
         return "increasing"
     elif ratio < 0.85:
