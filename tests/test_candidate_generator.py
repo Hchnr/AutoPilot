@@ -279,3 +279,102 @@ class TestCandidateGenerator:
             max(c.replicas for c in candidates_high) if candidates_high else 1
         )
         assert max_replicas_high >= max_replicas_low
+
+
+class TestQualityRetentionPruning:
+    """质量保持率约束应覆盖 int8/int4 等量化精度.
+
+    回归: 此前仅对 fp8 计质量惩罚，int8/int4 被当作无损，导致质量约束形同虚设。
+    """
+
+    def _model(self, precisions):
+        return ModelSpec(
+            name="qwen3-32b",
+            parameter_count="32B",
+            num_layers=64,
+            hidden_size=5120,
+            num_attention_heads=40,
+            num_kv_heads=8,
+            supported_precisions=precisions,
+            max_model_len=8192,
+        )
+
+    def _backends(self, precisions):
+        return BackendsConfig.from_dict(
+            {
+                "backends": {
+                    "vllm": {
+                        "supported_precisions": precisions,
+                        "supported_kv_cache_dtypes": ["auto"],
+                        "tp_values": [4],
+                        "pp_values": [1],
+                    }
+                }
+            }
+        )
+
+    def _cluster(self):
+        return ClusterSpec(
+            gpu_pools=[
+                GpuPool(
+                    id="h800",
+                    gpu_type="H800-80GB",
+                    count=8,
+                    memory_gb=80,
+                    topology="nvlink",
+                    hourly_cost_per_gpu=3.5,
+                )
+            ]
+        )
+
+    def _wl(self):
+        return WorkloadSummary(
+            input_tokens_p50=1000,
+            input_tokens_p90=2000,
+            input_tokens_p99=3000,
+            output_tokens_p50=200,
+            output_tokens_p90=300,
+            output_tokens_p99=400,
+            avg_rps=5.0,
+            peak_rps=8.0,
+            burst_ratio=1.6,
+            prefix_reuse_rate=0.0,
+            total_requests=100,
+            requests_with_prefix=0,
+            estimated_concurrency=4.0,
+            is_prefill_heavy=False,
+            is_latency_sensitive=False,
+            has_time_pattern=False,
+        )
+
+    def _precisions_for(self, precisions, min_retention):
+        model = self._model(precisions)
+        backends = self._backends(precisions)
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                maximum_gpu_count=8,
+                minimum_capacity_headroom=0.0,
+                minimum_quality_retention=min_retention,
+            ),
+        )
+        cands = generate_candidates(
+            model,
+            self._cluster(),
+            backends,
+            self._wl(),
+            MemoryEstimator(model),
+            slo,
+        )
+        return sorted({c.precision for c in cands})
+
+    def test_int4_rejected_when_quality_too_strict(self):
+        """int4 质量保持率约 0.96，在 0.99 阈值下应被剔除."""
+        assert "int4" not in self._precisions_for(["bf16", "int4"], 0.99)
+
+    def test_int8_rejected_when_quality_too_strict(self):
+        """int8 质量保持率约 0.99，>0.995 阈值下应被剔除."""
+        assert "int8" not in self._precisions_for(["bf16", "int8"], 0.995)
+
+    def test_bf16_always_kept(self):
+        assert self._precisions_for(["bf16"], 0.99) == ["bf16"]

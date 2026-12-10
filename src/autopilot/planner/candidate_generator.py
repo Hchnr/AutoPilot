@@ -19,6 +19,23 @@ logger = logging.getLogger(__name__)
 PREFIX_CACHE_MIN_COVERAGE = 0.3
 PREFIX_CACHE_MIN_REUSE = 0.3
 
+# 权重精度对质量保持率的影响（单一来源；bf16/fp16 视为无损）。
+# 此前仅对 fp8 计惩罚，导致 int8/int4 被当作无损，质量约束形同虚设。
+PRECISION_QUALITY_RETENTION: dict[str, float] = {
+    "bf16": 1.0,
+    "fp16": 1.0,
+    "fp8": 0.995,
+    "int8": 0.99,
+    "int4": 0.96,
+}
+
+# KV Cache dtype 额外带来的质量损失（auto 跟随权重精度，不在此表内）
+KV_DTYPE_QUALITY_RETENTION: dict[str, float] = {
+    "fp8": 0.998,
+    "int8": 0.998,
+    "int4": 0.995,
+}
+
 
 def _resolve_runtime_overhead(
     profile_lookup: ProfileLookup | None,
@@ -142,12 +159,15 @@ def generate_candidates(
                             continue
 
                         for kv_dtype in backend.supported_kv_cache_dtypes:
-                            # 质量约束: fp8 权重 + fp8 KV 的精度损失累乘
-                            quality_retention = 1.0
-                            if precision == "fp8":
-                                quality_retention *= 0.995
-                            if kv_dtype == "fp8":
-                                quality_retention *= 0.998
+                            # 质量约束: 权重精度 + KV dtype 的损失累乘
+                            quality_retention = PRECISION_QUALITY_RETENTION.get(
+                                precision, 1.0
+                            )
+                            # auto 跟随权重精度，仅对显式指定的量化 KV dtype 叠加惩罚
+                            if kv_dtype != "auto":
+                                quality_retention *= KV_DTYPE_QUALITY_RETENTION.get(
+                                    kv_dtype, 1.0
+                                )
                             if (
                                 quality_retention
                                 < constraints.minimum_quality_retention

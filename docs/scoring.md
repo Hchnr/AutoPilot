@@ -24,7 +24,7 @@ GPU 池 × 后端 × 精度 × TP × PP × KV Cache 精度
 | `num_layers % PP == 0` | Pipeline 各阶段必须等层数 |
 | `TP × PP ≤ pool.count` | 不能超过可用 GPU 数 |
 | `总显存 ≤ GPU 显存 × 0.95` | 必须装得下 |
-| `质量保持率 ≥ 阈值` | FP8 约 ~0.5% 质量损失；FP8 KV 再加 ~0.2% |
+| `质量保持率 ≥ 阈值` | bf16/fp16 视为无损；fp8 ≈0.995、int8 ≈0.99、int4 ≈0.96；量化 KV dtype 再叠加 `kv_dtype != auto` 时的额外损失 |
 | `总 GPU 数 ≤ max_gpu_count` | SLO 定义的资源预算 |
 
 ### Batch 参数选择
