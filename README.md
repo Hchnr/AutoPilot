@@ -126,10 +126,10 @@ Reconciler 监控运行时 Telemetry 并决定是否调整：
 
 | 信号 | 条件 | 操作 |
 |------|------|------|
-| TTFT SLO 违反 | ≥3 个连续窗口超阈值 | 降低 `max_num_seqs` 或扩容 |
-| ITL SLO 违反 | ≥3 个连续窗口 | 扩容 |
+| TTFT SLO 违反 | ≥3 个连续窗口超阈值 | 队列平稳且可降并发则降 `max_num_seqs`，队列持续增长则扩容 |
+| ITL SLO 违反 | ≥3 个连续窗口 | GPU 接近饱和（util > 90%）则扩容，否则降低 `max_num_seqs` |
 | KV Cache 临界 | 平均利用率 > 95% | 降低 `max_num_seqs` |
-| KV Cache 偏高 | 平均利用率 > 90% | 切换 FP8 KV Cache |
+| KV Cache 偏高 | 平均利用率 > 90% | 切换 FP8 KV Cache（仅当现有 KV dtype 占用更多字节时）|
 | GPU 低利用率 | ≥5 个连续窗口 < 25% | 缩容 |
 | OOM 事件 | 任何 OOM | 激进降低 `max_num_seqs` |
 
@@ -205,7 +205,7 @@ backends:
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 119 个测试，主链路有 E2E 覆盖，覆盖率 97%
+# 170 个测试，主链路有 E2E 覆盖，覆盖率 97%
 ```
 
 静态检查（CI 门禁）：
