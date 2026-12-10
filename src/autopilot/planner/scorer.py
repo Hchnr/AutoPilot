@@ -124,7 +124,7 @@ def _compute_capacity_headroom(
 
     decode_headroom = (decode_capacity - decode_demand) / decode_capacity
     prefill_headroom = (prefill_capacity - prefill_demand) / prefill_capacity
-    return min(decode_headroom, prefill_headroom)
+    return float(min(decode_headroom, prefill_headroom))
 
 
 def score_and_rank(

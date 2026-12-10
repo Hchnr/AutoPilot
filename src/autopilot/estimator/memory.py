@@ -3,7 +3,7 @@
 from autopilot.models.model_spec import ModelSpec
 
 # 精度对应的 bytes per parameter
-PRECISION_BYTES = {
+PRECISION_BYTES: dict[str, float] = {
     "bf16": 2,
     "fp16": 2,
     "fp8": 1,
@@ -11,9 +11,8 @@ PRECISION_BYTES = {
     "int4": 0.5,
 }
 
-# KV cache dtype 对应的 bytes
-KV_DTYPE_BYTES = {
-    "auto": None,  # 取决于 model precision
+# KV cache dtype 对应的 bytes（auto 跟随模型精度，在调用处单独处理）
+KV_DTYPE_BYTES: dict[str, float] = {
     "bf16": 2,
     "fp16": 2,
     "fp8": 1,

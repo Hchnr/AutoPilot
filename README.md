@@ -205,7 +205,14 @@ backends:
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 113 个测试，主链路有 E2E 覆盖，覆盖率 96%
+# 116 个测试，主链路有 E2E 覆盖，覆盖率 96%
+```
+
+静态检查（CI 门禁）：
+
+```bash
+ruff check .   # lint
+python -m mypy # 类型检查
 ```
 
 覆盖范围：配置合法性、GPU 约束、显存估算、TP/PP/Replica 资源计算、SLO 判断、方案排序、Profile 降级、连续窗口判断、Cooldown 防震荡、高风险操作识别。

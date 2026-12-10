@@ -6,7 +6,10 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 113 个测试，主链路有 E2E 覆盖，覆盖率 96%
+# 116 个测试，主链路有 E2E 覆盖，覆盖率 96%
+
+ruff check .    # lint 门禁
+python -m mypy  # 类型检查门禁
 ```
 
 ## 覆盖矩阵

@@ -2,11 +2,12 @@
 
 import statistics
 from collections import defaultdict
+from collections.abc import Sequence
 
 from autopilot.models.traffic import TrafficRecord, WorkloadSummary
 
 
-def _percentile(data: list[float], p: float) -> float:
+def _percentile(data: Sequence[float], p: float) -> float:
     """计算百分位数."""
     if not data:
         return 0.0
