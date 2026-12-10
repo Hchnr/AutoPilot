@@ -154,6 +154,42 @@ class TestModelSpecParameterCount:
             self._make(parameter_count=bad)
 
 
+class TestModelHeadDivisibility:
+    """attention head / KV head 整除约束的加载期校验.
+
+    回归: 若 head 关系不整除，head_dim 会静默向下取整，导致 KV 显存与 flash
+    attention 假设被低估，且不会报错。这里验证加载期即拒绝。
+    """
+
+    def _make(self, **kw):
+        from autopilot.models.model_spec import ModelSpec
+
+        defaults = dict(
+            name="qwen3-32b",
+            parameter_count="32B",
+            num_layers=64,
+            hidden_size=5120,
+            num_attention_heads=40,
+            num_kv_heads=8,
+            supported_precisions=["bf16"],
+            max_model_len=32768,
+        )
+        defaults.update(kw)
+        return ModelSpec(**defaults)
+
+    def test_head_dim_computed(self):
+        assert self._make().head_dim == 128
+
+    def test_hidden_size_not_divisible_by_heads_rejected(self):
+        with pytest.raises(ValidationError):
+            self._make(hidden_size=5130)  # 5130 / 40 不整除
+
+    def test_attention_heads_not_divisible_by_kv_heads_rejected(self):
+        # 40 不能被 7 整除，但 hidden_size 仍能被 40 整除
+        with pytest.raises(ValidationError):
+            self._make(num_kv_heads=7)
+
+
 class TestBackendParallelismValidation:
     """后端 TP/PP 取值的加载期校验."""
 
