@@ -51,10 +51,10 @@ class TestEndToEndScenario1:
         assert plan["enable_prefix_cache"] is True  # 高 prefix 复用
         assert plan["tensor_parallel"] >= 2  # 需要多卡
 
-        # 验证 alternatives
+        # 验证 alternatives：background.md §4.3 要求「输出至少两个备选方案」
         with open(output / "alternatives.json") as f:
             alts = json.load(f)
-        assert len(alts) >= 1
+        assert len(alts) >= 2, "应至少给出两个备选方案供比较权衡"
 
         # 验证 report 包含关键章节
         report = (output / "decision_report.md").read_text()
@@ -207,8 +207,8 @@ class TestEndToEndScenario3:
             slo_path=str(self.SCENARIO / "slo.yaml"),
             output_dir=str(output),
         )
-        # 应有备选方案可供比较
-        assert len(result.alternatives) >= 1
+        # 应有备选方案可供比较（至少两个，见 background.md §4.3）
+        assert len(result.alternatives) >= 2
         # 成本估算应有值
         assert result.recommended.estimated_hourly_cost > 0
 
