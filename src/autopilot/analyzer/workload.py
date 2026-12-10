@@ -19,6 +19,33 @@ def _percentile(data: Sequence[float], p: float) -> float:
     return sorted_data[lower] * (1 - frac) + sorted_data[upper] * frac
 
 
+def _max_window_rps(timestamps: list[int], window_ms: int) -> float:
+    """固定时长滑动窗口内的最大 RPS（窗口内请求数 / 窗口时长）.
+
+    实现为双指针滑窗：对每个起点 i，统计落在 [ts_i, ts_i + window_ms) 内的
+    请求数，除以固定窗口时长。始终除以整窗口时长，因此对「窗口边界上的孤立
+    记录」不敏感——既不会像按部分跨度归一化那样高估峰值，也不会系统性低估。
+    复杂度 O(n log n)（排序）。
+    """
+    if not timestamps:
+        return 0.0
+    ts = sorted(timestamps)
+    n = len(ts)
+    window_s = window_ms / 1000.0
+    right = 0
+    peak = 0.0
+    for left in range(n):
+        if right < left:
+            right = left
+        while right < n and ts[right] < ts[left] + window_ms:
+            right += 1
+        count = right - left
+        rps = count / window_s
+        if rps > peak:
+            peak = rps
+    return peak
+
+
 def _compute_rps(records: list[TrafficRecord], window_ms: int = 60_000) -> dict:
     """按时间窗口计算 RPS."""
     if not records:
@@ -38,24 +65,8 @@ def _compute_rps(records: list[TrafficRecord], window_ms: int = 60_000) -> dict:
 
     avg_rps = len(records) / duration_s
 
-    # 按窗口分桶计算峰值；首/末桶按真实跨度归一化，避免系统性低估
-    buckets: defaultdict[int, int] = defaultdict(int)
-    for ts in timestamps:
-        bucket_id = (ts - min_ts) // window_ms
-        buckets[bucket_id] += 1
-
-    window_rps_values = []
-    for bucket_id, count in buckets.items():
-        bucket_start_ms = min_ts + bucket_id * window_ms
-        bucket_end_ms = min(bucket_start_ms + window_ms, max_ts)
-        span_ms = bucket_end_ms - bucket_start_ms
-        # 末桶可能恰好落在窗口边界（span=0），此时按整窗口计算，避免除以
-        # 近零时长导致 peak_rps 爆炸
-        if span_ms <= 0:
-            span_ms = window_ms
-        span_s = span_ms / 1000.0
-        window_rps_values.append(count / span_s)
-    peak_rps = max(window_rps_values) if window_rps_values else avg_rps
+    # 固定时长滑动窗口峰值，口径与文档一致（窗口内请求数 / 窗口时长）
+    peak_rps = max(_max_window_rps(timestamps, window_ms), avg_rps)
     burst_ratio = peak_rps / avg_rps if avg_rps > 0 else 1.0
 
     return {"avg_rps": avg_rps, "peak_rps": peak_rps, "burst_ratio": burst_ratio}
@@ -76,10 +87,10 @@ def _compute_time_pattern(
     min_ts = min(timestamps)
     max_ts = max(timestamps)
 
+    # 绝对时间对齐分桶（与滑动窗口口径一致：窗口内请求数 / 固定窗口时长）
     buckets: defaultdict[int, int] = defaultdict(int)
     for ts in timestamps:
-        bucket_id = (ts - min_ts) // window_ms
-        buckets[bucket_id] += 1
+        buckets[ts // window_ms] += 1
 
     if len(buckets) < 3:
         return {
@@ -88,17 +99,17 @@ def _compute_time_pattern(
             "valley_window_rps": 0.0,
         }
 
-    # 首/末桶按真实跨度归一化，与 _compute_rps 口径一致，避免系统性低估
-    rps_values = []
-    for bucket_id, count in buckets.items():
-        bucket_start_ms = min_ts + bucket_id * window_ms
-        bucket_end_ms = min(bucket_start_ms + window_ms, max_ts)
-        span_ms = bucket_end_ms - bucket_start_ms
-        # 末桶恰好落在窗口边界时按整窗口计算，避免近零时长导致数值爆炸
-        if span_ms <= 0:
-            span_ms = window_ms
-        span_s = span_ms / 1000.0
-        rps_values.append(count / span_s)
+    window_s = window_ms / 1000.0
+    # 仅使用被 [min_ts, max_ts] 完整覆盖的桶，避免首/末部分桶被低估为“谷值”
+    rps_values = [
+        count / window_s
+        for bucket_id, count in buckets.items()
+        if bucket_id * window_ms >= min_ts
+        and (bucket_id + 1) * window_ms <= max_ts
+    ]
+    if len(rps_values) < 3:
+        # 完整桶不足时回退到全部桶（仍按固定窗口时长归一化）
+        rps_values = [count / window_s for count in buckets.values()]
     peak_rps = max(rps_values)
     valley_rps = min(rps_values)
     mean_rps = statistics.mean(rps_values)

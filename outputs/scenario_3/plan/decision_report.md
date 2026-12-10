@@ -5,13 +5,13 @@
 - Total requests: 400
 - Input tokens: P50=1280, P90=4422, P99=5743
 - Output tokens: P50=458, P90=2105, P99=2977
-- Average RPS: 0.11, Peak RPS: 0.22
-- Burst ratio: 1.94
+- Average RPS: 0.11, Peak RPS: 0.25
+- Burst ratio: 2.24
 - Prefix reuse rate: 98.52%
 - Estimated concurrency: 1.8
 - Workload type: decode-heavy
 - Latency sensitivity: high
-- Time pattern: yes (peak=0.14 RPS, valley=0.07 RPS)
+- Time pattern: yes (peak=0.13 RPS, valley=0.07 RPS)
 
 ## Resource Constraints
 
@@ -39,7 +39,7 @@
 
 ## Scoring Breakdown
 
-- Overall score: 0.8752
+- Overall score: 0.8742
 - Optimization objective: minimize_hourly_cost
 - Confidence: 1.00
 
@@ -51,7 +51,7 @@
 
 ## Capacity & Headroom
 
-- Estimated capacity headroom: 96.81%
+- Estimated capacity headroom: 96.31%
 - Required minimum: 15%
 - Estimated memory headroom: 75.65%
 
@@ -77,9 +77,9 @@
 
 | # | GPU Pool | Backend | TP | PP | Precision | Replicas | Cost/hr | Score | Trade-off |
 |---|----------|---------|----|----|-----------|----------|---------|-------|-----------|
-| 1 | h800-sxm | sglang | 4 | 1 | bf16 | 1 | $14.0 | 0.868 | higher latency |
-| 2 | h800-sxm | sglang | 4 | 1 | bf16 | 1 | $14.0 | 0.868 | higher latency |
-| 3 | h800-sxm | vllm | 4 | 1 | bf16 | 1 | $14.0 | 0.864 | higher latency |
+| 1 | h800-sxm | sglang | 4 | 1 | bf16 | 1 | $14.0 | 0.867 | higher latency |
+| 2 | h800-sxm | sglang | 4 | 1 | bf16 | 1 | $14.0 | 0.867 | higher latency |
+| 3 | h800-sxm | vllm | 4 | 1 | bf16 | 1 | $14.0 | 0.863 | higher latency |
 
 ## Confidence Assessment
 

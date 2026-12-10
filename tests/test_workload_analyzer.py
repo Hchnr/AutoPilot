@@ -89,6 +89,36 @@ class TestWorkloadAnalyzer:
         assert result.peak_rps < 1.0
         assert result.burst_ratio < 100.0
 
+    def test_stray_trailing_record_no_peak_explosion(self):
+        """验证: 窗口边界上的孤立尾随记录不使 peak_rps 爆炸.
+
+        回归: 早期实现用「桶内真实跨度」归一化，末尾只有一个孤立记录时跨度
+        仅 1ms，peak_rps 会被抬到约 1000、burst_ratio 达数百，进而错误拉高
+        下游容量需求。改用固定窗口时长口径后应彻底消除该敏感性。
+        """
+        records = [
+            TrafficRecord(
+                timestamp_ms=i * 100,
+                input_tokens=100,
+                output_tokens=50,
+                priority="interactive",
+            )
+            for i in range(100)
+        ]
+        # 追加 1 条落在 60s 边界刚过 1ms 的孤立记录
+        records.append(
+            TrafficRecord(
+                timestamp_ms=60_001,
+                input_tokens=100,
+                output_tokens=50,
+                priority="interactive",
+            )
+        )
+        result = analyze_workload(records)
+        # 100 条集中在 10s（≈10 RPS）+ 1 条孤立记录，峰值不应因孤立记录失控
+        assert result.peak_rps < 20.0
+        assert result.burst_ratio < 20.0
+
     def test_prefix_reuse_high(self):
         """验证高 prefix 复用率."""
         # 所有请求都用同一个 prefix

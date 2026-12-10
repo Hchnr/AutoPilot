@@ -2,7 +2,7 @@ backend: vllm
 confidence: 1.0
 enable_chunked_prefill: true
 enable_prefix_cache: true
-estimated_capacity_headroom: 0.9680618888888889
+estimated_capacity_headroom: 0.9631483333333334
 estimated_hourly_cost: 14.0
 estimated_memory_headroom: 0.7565095949172973
 estimated_p95_itl_ms: 16.0
@@ -22,7 +22,7 @@ rationale:
   prefix_cache: 启用 Prefix Cache，流量 prefix 复用率 99%，可显著减少重复 prefill 计算
   tp: TP=4，将模型切分到 4 张 GPU，减少单卡显存压力；NVLink 互联支持大 TP 的高效通信
 replicas: 1
-score: 0.8752319976608186
+score: 0.8742492865497076
 slo_snapshot:
   constraints:
     maximum_gpu_count: 16
