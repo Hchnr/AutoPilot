@@ -54,6 +54,32 @@ class TestLoadJsonl:
         p.write_text('{"a": 1}\n\n{"a": 2}\n', encoding="utf-8")
         assert load_jsonl(p) == [{"a": 1}, {"a": 2}]
 
+    @pytest.mark.parametrize("line", ["123", '"str"', "[1, 2]", "true", "null"])
+    def test_non_object_line_rejected(self, tmp_path, line):
+        """回归: 合法 JSON 但非对象(dict)的行应报清晰错误，而非 TypeError traceback."""
+        p = tmp_path / "t.jsonl"
+        p.write_text(line + "\n", encoding="utf-8")
+        with pytest.raises(InputLoadError, match="应为对象"):
+            load_jsonl(p)
+
+    def test_non_object_line_in_traffic_reports_clean_error(self, tmp_path):
+        """回归: traffic 含非对象行时，load_traffic 应报 InputLoadError 而非 TypeError."""
+        from autopilot.loader import load_traffic
+
+        p = tmp_path / "traffic.jsonl"
+        p.write_text('{"timestamp_ms": 1, "input_tokens": 1, "output_tokens": 1}\n42\n')
+        with pytest.raises(InputLoadError):
+            load_traffic(p)
+
+    def test_non_object_line_in_telemetry_reports_clean_error(self, tmp_path):
+        """回归: telemetry 含非对象行时，load_telemetry 应报 InputLoadError."""
+        from autopilot.loader import load_telemetry
+
+        p = tmp_path / "telemetry.jsonl"
+        p.write_text('"oops"\n')
+        with pytest.raises(InputLoadError):
+            load_telemetry(p)
+
 
 class TestTelemetryOrdering:
     """Telemetry 加载后按时间升序排序."""

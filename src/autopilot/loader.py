@@ -54,7 +54,12 @@ def load_yaml(path: str | Path) -> dict:
 
 
 def load_jsonl(path: str | Path) -> list[dict]:
-    """加载 JSONL 文件，坏行附带文件/行号报错."""
+    """加载 JSONL 文件，坏行附带文件/行号报错.
+
+    每一行必须解析为 JSON 对象(dict)。合法 JSON 但非对象（如 ``123``、
+    ``"str"``、``[1,2]``）会在此处以清晰错误拒绝，而不是等到 ``**record``
+    展开时抛 TypeError traceback。
+    """
     path = Path(path)
     records = []
     with open(path, encoding="utf-8") as f:
@@ -63,11 +68,17 @@ def load_jsonl(path: str | Path) -> list[dict]:
             if not line:
                 continue
             try:
-                records.append(json.loads(line))
+                record = json.loads(line)
             except json.JSONDecodeError as e:
                 raise InputLoadError(
                     f"解析 JSONL 失败: {path}:{lineno}: {e.msg}"
                 ) from e
+            if not isinstance(record, dict):
+                raise InputLoadError(
+                    f"JSONL 每行应为对象(dict): {path}:{lineno} "
+                    f"(实际 {type(record).__name__})"
+                )
+            records.append(record)
     return records
 
 
