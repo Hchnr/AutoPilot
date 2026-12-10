@@ -2,15 +2,6 @@
 
 from autopilot.models.telemetry import ReconcileAction
 
-# 需要重启的操作（停机代价）
-REQUIRES_RESTART_ACTIONS = {
-    "change_tp",
-    "change_pp",
-    "change_gpu_pool",
-    "change_precision",
-    "change_kv_cache_dtype",
-}
-
 # 高风险操作：重大重配置，较长停机，建议人工确认
 HIGH_RISK_ACTIONS = {
     "change_tp",

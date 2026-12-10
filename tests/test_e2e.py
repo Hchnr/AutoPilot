@@ -195,7 +195,6 @@ class TestEndToEndScenario3:
     """场景三: 成本敏感混合流量."""
 
     SCENARIO = EXAMPLES_DIR / "scenario_3_mixed_traffic"
-
     def test_plan_cost_sensitive(self):
         """验证: 成本敏感场景产出方案."""
         output = OUTPUTS_DIR / "scenario_3" / "plan"
@@ -212,3 +211,46 @@ class TestEndToEndScenario3:
         assert len(result.alternatives) >= 1
         # 成本估算应有值
         assert result.recommended.estimated_hourly_cost > 0
+
+
+class TestMemoryDetailsReportsPP:
+    """验证: 报告中的单卡权重显存计入 PP（pp>1 时不应按 pp=1 高估）."""
+
+    def test_weight_per_gpu_accounts_for_pp(self, tmp_path):
+        import yaml
+
+        from autopilot.estimator.memory import MemoryEstimator
+        from autopilot.loader import load_model_spec
+
+        scenario = EXAMPLES_DIR / "scenario_1_customer_service"
+        # 缩小单卡显存(C=16GB, 仅 H800)以迫使推荐方案选 pp=2
+        cluster = yaml.safe_load((scenario / "cluster.yaml").read_text())
+        cluster["gpu_pools"] = [
+            p for p in cluster["gpu_pools"] if "H800" in p["gpu_type"]
+        ]
+        for p in cluster["gpu_pools"]:
+            p["memory_gb"] = 16.0
+            p["count"] = 16
+        cluster_path = tmp_path / "cluster.yaml"
+        cluster_path.write_text(yaml.safe_dump(cluster))
+
+        result = plan_workflow(
+            model_path=str(scenario / "model.yaml"),
+            cluster_path=str(cluster_path),
+            backends_path=str(scenario / "backends.yaml"),
+            traffic_path=str(scenario / "traffic.jsonl"),
+            profiles_path=str(scenario / "runtime_profiles.yaml"),
+            slo_path=str(scenario / "slo.yaml"),
+            output_dir=str(tmp_path / "out"),
+        )
+        rec = result.recommended
+        assert rec.pipeline_parallel == 2  # 该配置下应选 pp=2
+
+        estimator = MemoryEstimator(load_model_spec(scenario / "model.yaml"))
+        expected = estimator.model_weight_memory(
+            precision=rec.precision,
+            tp=rec.tensor_parallel,
+            pp=rec.pipeline_parallel,
+        )
+        reported = result.memory_details["model_weight_per_gpu_gb"]
+        assert abs(reported - expected) < 1e-6

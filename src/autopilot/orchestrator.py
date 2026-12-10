@@ -111,7 +111,9 @@ def plan_workflow(
         workload_summary=workload.model_dump(),
         memory_details={
             "model_weight_per_gpu_gb": memory_estimator.model_weight_memory(
-                precision=recommended.precision, tp=recommended.tensor_parallel
+                precision=recommended.precision,
+                tp=recommended.tensor_parallel,
+                pp=recommended.pipeline_parallel,
             ),
             "kv_cache_per_token_bytes": memory_estimator.kv_cache_per_token(
                 kv_dtype=recommended.kv_cache_dtype,
