@@ -82,7 +82,7 @@
 **决策逻辑**：
 1. **Prefix Cache 启用** — 覆盖率 51% + 复用率 99%，超过半数请求可受益且命中率极高
 2. **Chunked Prefill 启用** — 输入 P90=4422 > 2048，长尾请求需要分块
-3. **Prefill Chunk Size=1024** — prefill-heavy 场景选用较小分块以更好地交错 decode
+3. **Prefill Chunk Size=1024** — 该场景判定为 decode-heavy（输入/输出比 2.2 < 3），输入 P50=1280 ≤ 2048，默认选用 1024 分块
 4. **显存最高（19.5 GB）** — 输入 P99=5743 + 输出 P99=2977，context_length 估算最大
 5. **Reconcile 无操作** — SLO 宽松（TTFT 1500ms），容量余量 96.3%
 
