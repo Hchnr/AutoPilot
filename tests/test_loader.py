@@ -147,6 +147,36 @@ class TestSloValidation:
             load_slo(p)
 
 
+class TestClusterPoolIds:
+    """GPU 池 id 唯一性校验."""
+
+    def _cluster(self, ids):
+        from autopilot.models import ClusterSpec, GpuPool
+
+        return ClusterSpec(
+            gpu_pools=[
+                GpuPool(
+                    id=i,
+                    gpu_type="H800-80GB",
+                    count=8,
+                    memory_gb=80,
+                    topology="nvlink",
+                    hourly_cost_per_gpu=3.5,
+                )
+                for i in ids
+            ]
+        )
+
+    def test_unique_ids_accepted(self):
+        c = self._cluster(["a", "b"])
+        assert len(c.gpu_pools) == 2
+
+    def test_duplicate_ids_rejected(self):
+        """回归: 重复池 id 会让 next() 反查静默只取第一个，应加载期拒绝."""
+        with pytest.raises(ValidationError):
+            self._cluster(["a", "a"])
+
+
 class TestModelSpecParameterCount:
     """参数量字符串解析与加载期校验."""
 
