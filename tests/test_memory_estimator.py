@@ -106,7 +106,7 @@ class TestMemoryEstimator:
             max_num_seqs=64,
             context_length=4096,
         )
-        # model_weight(~14.9) + kv(64*4096*65536/1e9 ~16.4) + runtime(7) + 10% safety
+        # model_weight(~14.9) + kv(64*4096*65536/1024^3 ~16.0) + runtime(7) + 10% safety
         assert total > 0
         assert total < 80  # 应该小于单张 H800
 
