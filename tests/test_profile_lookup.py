@@ -202,6 +202,14 @@ class TestCommunicationPenalty:
         with pytest.raises(ValidationError):
             self._make({"nvlink": 1.0, bad_key: 1.35})
 
+    @pytest.mark.parametrize("partial", [{"nvlink": 1.0}, {"pcie": 1.35}])
+    def test_incomplete_topology_mapping_rejected(self, partial):
+        """回归: 漏写某拓扑会让该拓扑静默回退到 scorer 硬编码的 1.2 惩罚."""
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            self._make(partial)
+
     @pytest.mark.parametrize("factor", [0.0, -1.0, -0.5])
     def test_non_positive_factor_rejected(self, factor):
         from pydantic import ValidationError

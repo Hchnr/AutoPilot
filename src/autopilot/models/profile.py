@@ -49,13 +49,19 @@ class RuntimeProfile(BaseModel):
     @field_validator("communication_penalty")
     @classmethod
     def validate_communication_penalty(cls, v: dict[str, float]) -> dict[str, float]:
-        """通信惩罚的键必须为已知拓扑，取值必须为正.
+        """通信惩罚的键必须覆盖全部已知拓扑，取值必须为正.
 
-        scorer 按 pool.topology 查此字典，缺键会静默回退到 1.2 的硬编码值；
-        键拼写偏差（如 ``pci-e``）或漏写 ``pcie`` 都会让实际拓扑拿到默认惩罚，
-        使延迟估算与 rationale 失真。惩罚因子 <= 0 会算出非正的 TTFT/ITL，
-        同样属于物理上无意义的静默错误，故在加载边界拒绝。
+        scorer 按 pool.topology 查此字典并 .get(topology, 1.2)：漏写某个拓扑
+        （如 ``pcie``）或键拼写偏差（如 ``pci-e``）都会让该拓扑静默回退到硬编码
+        的 1.2，使延迟估算与 rationale 失真。惩罚因子 <= 0 会算出非正的
+        TTFT/ITL，物理上无意义，故在加载边界统一拒绝。
         """
+        missing = sorted(VALID_TOPOLOGIES - set(v))
+        if missing:
+            raise ValueError(
+                f"communication_penalty 缺少拓扑键: {missing}, "
+                f"需覆盖: {sorted(VALID_TOPOLOGIES)}"
+            )
         unknown = sorted(k for k in v if k not in VALID_TOPOLOGIES)
         if unknown:
             raise ValueError(
