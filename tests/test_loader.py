@@ -177,6 +177,32 @@ class TestClusterPoolIds:
             self._cluster(["a", "a"])
 
 
+class TestGpuPoolTopology:
+    """GPU 池互联拓扑取值校验."""
+
+    def _pool(self, topology):
+        from autopilot.models import GpuPool
+
+        return GpuPool(
+            id="a",
+            gpu_type="H800-80GB",
+            count=8,
+            memory_gb=80,
+            topology=topology,
+            hourly_cost_per_gpu=3.5,
+        )
+
+    @pytest.mark.parametrize("ok", ["nvlink", "pcie"])
+    def test_known_topology_accepted(self, ok):
+        assert self._pool(ok).topology == ok
+
+    @pytest.mark.parametrize("bad", ["NVLink", "nvlnk", "ib", ""])
+    def test_unknown_topology_rejected(self, bad):
+        """回归: 拼写偏差会静默回退到 1.2 通信惩罚，扭曲延迟估算，应加载期拒绝."""
+        with pytest.raises(ValidationError):
+            self._pool(bad)
+
+
 class TestModelSpecParameterCount:
     """参数量字符串解析与加载期校验."""
 

@@ -1,6 +1,12 @@
 """GPU 集群资源定义."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator
+
+# 互联拓扑：决定通信惩罚因子（scorer 按此查 profile.communication_penalty）。
+# 限定枚举以避免拼写偏差静默回退到 1.2 的保守值，导致延迟估算与 rationale 失真。
+Topology = Literal["nvlink", "pcie"]
 
 
 class GpuPool(BaseModel):
@@ -10,7 +16,7 @@ class GpuPool(BaseModel):
     gpu_type: str  # e.g. "H800-80GB"
     count: int = Field(ge=1)
     memory_gb: float = Field(gt=0)
-    topology: str  # "nvlink" | "pcie"
+    topology: Topology  # "nvlink" | "pcie"
     hourly_cost_per_gpu: float = Field(ge=0)
 
 
