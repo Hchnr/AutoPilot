@@ -12,6 +12,17 @@ from autopilot.models import (
 
 logger = logging.getLogger(__name__)
 
+# 各优化目标的权重向量 (cost, headroom, latency, confidence)
+OBJECTIVE_WEIGHTS: dict[str, tuple[float, float, float, float]] = {
+    "minimize_hourly_cost": (0.5, 0.2, 0.2, 0.1),
+    "maximize_goodput": (0.2, 0.3, 0.4, 0.1),
+}
+
+
+def _weights_for(slo: SloConfig) -> tuple[float, float, float, float]:
+    """primary objective 对应的权重向量."""
+    return OBJECTIVE_WEIGHTS[slo.objective.primary]
+
 
 def _resolve_profile(
     plan: DeploymentPlan, profile_lookup: ProfileLookup, cluster: ClusterSpec
@@ -196,14 +207,11 @@ def score_and_rank(
         itl_margin = max(0, 1.0 - est_itl / constraints.p95_itl_ms)
         latency_score = (ttft_margin + itl_margin) / 2.0
 
-        # 权重取决于优化目标；latency-sensitive 流量额外提升延迟权重
-        if slo.objective.primary == "minimize_hourly_cost":
-            w_cost, w_head, w_lat, w_conf = 0.5, 0.2, 0.2, 0.1
-        else:  # maximize_goodput
-            w_cost, w_head, w_lat, w_conf = 0.2, 0.3, 0.4, 0.1
+        # 权重取决于优化目标（primary 主导，secondary 次要混入）
+        w_cost, w_head, w_lat, w_conf = _weights_for(slo)
 
         if workload.is_latency_sensitive:
-            # 从成本/余量里各让渡 0.05 给延迟
+            # 从成本里让渡 0.05 给延迟
             shift = min(0.05, w_cost)
             w_cost -= shift
             w_lat += shift
@@ -222,8 +230,13 @@ def score_and_rank(
 
         scored.append(plan)
 
-    # 排序
-    scored.sort(key=lambda p: p.score, reverse=True)
+    # 排序: 先按 primary 综合分降序，同分再用 secondary objective 打破平局
+    if slo.objective.secondary == "minimize_hourly_cost":
+        scored.sort(key=lambda p: (p.score, -p.estimated_hourly_cost), reverse=True)
+    else:  # maximize_goodput
+        scored.sort(
+            key=lambda p: (p.score, p.estimated_capacity_headroom), reverse=True
+        )
     logger.info(
         "评分完成: %d/%d 候选通过硬约束，最高分 %.4f",
         len(scored),

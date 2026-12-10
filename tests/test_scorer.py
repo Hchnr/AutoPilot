@@ -308,3 +308,52 @@ class TestScorer:
         cost_gap = ranked_cost[0].score - ranked_cost[1].score
         goodput_gap = ranked_goodput[0].score - ranked_goodput[1].score
         assert goodput_gap < cost_gap
+
+
+class TestObjectiveWeights:
+    """优化目标权重与 secondary 语义."""
+
+    def test_weights_match_documented_table(self):
+        from autopilot.planner.scorer import _weights_for
+
+        cost_slo = SloConfig(
+            objective=SloObjective(
+                primary="minimize_hourly_cost", secondary="minimize_hourly_cost"
+            ),
+            constraints=SloConstraints(),
+        )
+        goodput_slo = SloConfig(
+            objective=SloObjective(
+                primary="maximize_goodput", secondary="maximize_goodput"
+            ),
+            constraints=SloConstraints(),
+        )
+        assert _weights_for(cost_slo) == (0.5, 0.2, 0.2, 0.1)
+        assert _weights_for(goodput_slo) == (0.2, 0.3, 0.4, 0.1)
+
+    def test_weights_depend_only_on_primary(self):
+        """secondary 不改变主权重（仅在排序时打破同分）。"""
+        from autopilot.planner.scorer import _weights_for
+
+        a = SloConfig(
+            objective=SloObjective(
+                primary="minimize_hourly_cost", secondary="maximize_goodput"
+            ),
+            constraints=SloConstraints(),
+        )
+        b = SloConfig(
+            objective=SloObjective(
+                primary="minimize_hourly_cost", secondary="minimize_hourly_cost"
+            ),
+            constraints=SloConstraints(),
+        )
+        assert _weights_for(a) == _weights_for(b)
+
+    def test_objective_literal_validation(self):
+        import pytest as _pytest
+        from pydantic import ValidationError
+
+        with _pytest.raises(ValidationError):
+            SloObjective(primary="minimize_cost")  # 拼写错误
+        with _pytest.raises(ValidationError):
+            SloObjective(secondary="balanced")

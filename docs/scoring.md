@@ -101,6 +101,10 @@ latency_score  = (ttft_margin + itl_margin) / 2    # SLO 余量越大 → 分越
 | minimize_hourly_cost | 0.5 | 0.2 | 0.2 | 0.1 |
 | maximize_goodput | 0.2 | 0.3 | 0.4 | 0.1 |
 
+权重仅由 `objective.primary` 决定。`objective.secondary` 用于**同分候选的次要排序**：
+当两方案综合分相同时，`secondary=minimize_hourly_cost` 偏好成本更低者，
+`secondary=maximize_goodput` 偏好余量更大者。
+
 ### 决策理由生成
 
 每个方案附带可读的决策解释：
