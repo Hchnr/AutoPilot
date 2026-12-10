@@ -71,7 +71,7 @@
 **分析内容**:
 - Token 长度分布：input/output 的 P50、P90、P99
 - 请求速率：平均 RPS、峰值 RPS、突发系数（peak/avg）
-- Prefix 复用率：unique prefix count / total requests with prefix
+- Prefix 复用率：1 - (unique prefix count / total requests with prefix)
 - 并发估算：基于到达率和预估处理时间（Little's Law）
 - Workload 特征分类：
   - prefill_heavy vs decode_heavy（基于 input/output token 比例）
