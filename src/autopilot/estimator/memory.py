@@ -33,7 +33,8 @@ class MemoryEstimator:
     def model_weight_memory(self, precision: str, tp: int, pp: int = 1) -> float:
         """模型权重显存 (GB per GPU).
 
-        公式: param_count * bytes_per_param / tp / pp / 1e9
+        公式: param_count * bytes_per_param / tp / pp / 1024^3
+        （单位按 GiB 口径，与显存容量字段一致）
         """
         bytes_per_param = PRECISION_BYTES.get(precision, 2)
         total_bytes = self.model.param_count * bytes_per_param
