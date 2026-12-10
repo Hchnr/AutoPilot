@@ -10,7 +10,7 @@
 GPU 池 × 后端 × 精度 × TP × PP × KV Cache 精度
 ```
 
-以示例输入为例（2 池 × 2 后端 × 2 精度 × 4 TP 值 × 2 PP 值 × 2 KV 精度），剪枝前最多产生 128 个原始组合。
+以示例输入为例（2 GPU 池；vllm 支持 2 精度 × 4 TP × 2 PP × 2 KV，sglang 支持 2 精度 × 4 TP × 1 PP × 2 KV），剪枝前共产生 2 × (32 + 16) = 96 个原始组合。
 
 > 注：`max_num_seqs` / `max_num_batched_tokens` 是由 workload 与显存推导的**确定性函数**（见下节），不是搜索维度；TP/PP/精度/副本数等才构成搜索空间。
 
@@ -124,9 +124,10 @@ latency_score  = (ttft_margin + itl_margin) / 2    # SLO 余量越大 → 分越
 
 每个方案附带可读的决策解释：
 - 为什么选这个 TP 值（显存压力、通信拓扑）
+- 为什么不选更大的 TP（更大 TP 的成本倍数 vs TTFT 改善，仅当存在更大 TP 候选时）
 - 为什么选这个 PP 值（层数可容纳 vs pipeline 开销）
 - 为什么选这个精度（成本 vs 质量权衡）
-- 为什么启用/关闭 Prefix Cache（workload 模式）
+- 为什么启用/关闭 Prefix Cache（区分覆盖率与复用率，指向真正的瓶颈）
 
 ## 输出
 
