@@ -83,7 +83,14 @@ class RuntimeProfile(BaseModel):
 
 
 class ProfilesConfig(BaseModel):
-    """所有运行画像."""
+    """所有运行画像.
+
+    禁止未知字段：顶层键拼写偏差（如把 ``profiles`` 写成 ``profile``）会被
+    静默忽略并回退为空列表，使所有查询降级为保守默认（置信度 0.3）；
+    与其余配置模型保持一致，在加载边界直接拒绝。
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     profiles: list[RuntimeProfile]
 

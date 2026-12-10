@@ -253,6 +253,46 @@ class TestConfigUnknownFields:
                 runtime_memory_overhead=7.0,  # 拼写偏差（缺 _gb）
             )
 
+    def test_cluster_spec_unknown_field_rejected(self):
+        """回归: cluster.yaml 顶层键拼写偏差（gpu_pool）会被静默忽略成空池列表，
+        报出与原因无关的错误，应加载期拒绝."""
+        from autopilot.models import ClusterSpec
+
+        with pytest.raises(ValidationError):
+            ClusterSpec(
+                gpu_pool=[  # 拼写偏差（应为 gpu_pools）
+                    {
+                        "id": "a",
+                        "gpu_type": "H800-80GB",
+                        "count": 8,
+                        "memory_gb": 80,
+                        "topology": "nvlink",
+                        "hourly_cost_per_gpu": 3.5,
+                    }
+                ]
+            )
+
+    def test_profiles_config_unknown_field_rejected(self):
+        """回归: runtime_profiles.yaml 顶层键拼写偏差（profile）会被静默忽略成空
+        列表，使全部查询降级为保守默认，应加载期拒绝."""
+        from autopilot.models import ProfilesConfig
+
+        with pytest.raises(ValidationError):
+            ProfilesConfig(
+                profile=[  # 拼写偏差（应为 profiles）
+                    {
+                        "gpu_type": "H800-80GB",
+                        "backend": "vllm",
+                        "precision": "bf16",
+                        "tp": 4,
+                        "maximum_prefill_tokens_per_second": 24000,
+                        "maximum_decode_tokens_per_second": 3600,
+                        "base_ttft_ms": 150,
+                        "base_itl_ms": 18,
+                    }
+                ]
+            )
+
 
 class TestModelSpecParameterCount:
     """参数量字符串解析与加载期校验."""

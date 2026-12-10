@@ -27,7 +27,14 @@ class GpuPool(BaseModel):
 
 
 class ClusterSpec(BaseModel):
-    """集群配置，包含多个 GPU Pool."""
+    """集群配置，包含多个 GPU Pool.
+
+    禁止未知字段：顶层键拼写偏差（如把 ``gpu_pools`` 写成 ``gpu_pool``）会被
+    静默忽略并回退为空池列表，报出与原因无关的错误；与其余配置模型
+    （GpuPool/BackendSpec/RuntimeProfile/SloConfig）保持一致。
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     gpu_pools: list[GpuPool]
 
