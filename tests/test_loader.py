@@ -331,6 +331,14 @@ class TestModelSpecParameterCount:
         with pytest.raises(ValidationError):
             self._make(num_layer=64)
 
+    @pytest.mark.parametrize("bad", ["FP8", "bf-16", "fp8 ", "f16", ""])
+    def test_unknown_precision_rejected(self, bad):
+        """回归: 模型精度拼写偏差会让「模型精度 ∩ 后端精度」交集为空，
+        静默丢弃所有对应候选（甚至完全无方案），应加载期拒绝.
+        """
+        with pytest.raises(ValidationError):
+            self._make(supported_precisions=[bad])
+
 
 class TestModelHeadDivisibility:
     """attention head / KV head 整除约束的加载期校验.
