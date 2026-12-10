@@ -1,19 +1,26 @@
 """流量数据结构."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
+
+# 请求优先级：仅这三类参与 workload 分析（interactive 计入延迟敏感）
+Priority = Literal["interactive", "batch", "background"]
 
 
 class TrafficRecord(BaseModel):
     """单条流量记录.
 
     token 数为非负整数：负数会污染百分位/均值与并发估算，故在加载边界拒绝。
+    priority 限定为已知枚举：拼写错误（如 "interactiv"）会静默丢失延迟敏感
+    计数，导致 workload 分类与 SLO 权重偏差，故在加载边界拒绝。
     """
 
     timestamp_ms: int  # 绝对时间 Unix 毫秒
     input_tokens: int = Field(ge=0)
     output_tokens: int = Field(ge=0)
     prefix_id: str | None = None
-    priority: str = "interactive"  # "interactive" | "batch" | "background"
+    priority: Priority = "interactive"
 
 
 class WorkloadSummary(BaseModel):

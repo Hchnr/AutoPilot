@@ -269,6 +269,30 @@ class TestTrafficRecordBounds:
         p.write_text('{"timestamp_ms": 1, "input_tokens": 0, "output_tokens": 0}\n')
         assert len(load_traffic(p)) == 1
 
+    @pytest.mark.parametrize("bad", ["interactiv", "Interactive", "urgent", ""])
+    def test_unknown_priority_rejected(self, tmp_path, bad):
+        """回归: priority 拼写错误会静默丢失延迟敏感计数，应在加载期拒绝."""
+        from autopilot.loader import load_traffic
+
+        p = tmp_path / "traffic.jsonl"
+        p.write_text(
+            '{"timestamp_ms": 1, "input_tokens": 1, "output_tokens": 1, '
+            f'"priority": "{bad}"}}\n'
+        )
+        with pytest.raises(ValidationError):
+            load_traffic(p)
+
+    @pytest.mark.parametrize("ok", ["interactive", "batch", "background"])
+    def test_known_priority_accepted(self, tmp_path, ok):
+        from autopilot.loader import load_traffic
+
+        p = tmp_path / "traffic.jsonl"
+        p.write_text(
+            '{"timestamp_ms": 1, "input_tokens": 1, "output_tokens": 1, '
+            f'"priority": "{ok}"}}\n'
+        )
+        assert load_traffic(p)[0].priority == ok
+
 
 class TestTelemetryRecordBounds:
     """Telemetry 记录数值边界."""
