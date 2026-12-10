@@ -63,7 +63,7 @@
 
 ## Decision Rationale
 
-- Why this tp: TP=4，将模型切分到 4 张 GPU，减少单卡显存压力；NVLink 互联支持大 TP 的高效通信
+- Why this tp: TP=4，将模型切分到 4 张 GPU，减少单卡显存压力；NVLink 互联支持大 TP 的高效通信；未选择更大 TP（如 TP=8）：其成本约为推荐的 2.0 倍，而 P95 TTFT 仅改善约 48ms，性价比不足
 - Why this pp: PP=1，模型规模在 TP 切分后单卡可容纳，无需流水线
 - Why this precision: 使用 FP8 量化，显存减半且质量损失极小(~0.5%)
 - Why this prefix_cache: 启用 Prefix Cache，流量 prefix 覆盖率 51%、复用率 99%，可显著减少重复 prefill 计算

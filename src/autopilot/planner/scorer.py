@@ -264,6 +264,15 @@ def score_and_rank(
     passed = len(scored)
     scored = _dedup_equivalent(scored)
 
+    # 补充「为什么没有选择更大的 TP」：需在所有候选（含更大 TP）间比较，
+    # 排序前无法得知推荐方案，故在排序后回填到推荐方案的 tp 理由。
+    if scored:
+        larger_tp_note = _explain_larger_tp(scored[0], scored)
+        if larger_tp_note:
+            scored[0].rationale["tp"] = (
+                scored[0].rationale["tp"] + "；" + larger_tp_note
+            )
+
     logger.info(
         "评分完成: %d/%d 候选通过硬约束（去重后 %d 个），最高分 %.4f",
         passed,
@@ -277,6 +286,43 @@ def score_and_rank(
 def _effective_kv_dtype(plan: DeploymentPlan) -> str:
     """将 auto 解析为实际生效的 KV dtype（auto 跟随模型权重精度）."""
     return plan.precision if plan.kv_cache_dtype == "auto" else plan.kv_cache_dtype
+
+
+def _explain_larger_tp(
+    recommended: DeploymentPlan, scored: list[DeploymentPlan]
+) -> str:
+    """解释为何未选择更大 TP（任务书/文档要求的可解释性项）.
+
+    仅比较同一 GPU 池、同 backend/precision 的更大 TP 方案；若不存在更大 TP
+    候选，返回空串（无需解释）。当推荐 TP 已是该组合下最大时同样返回空串。
+    """
+    alternatives = [
+        p
+        for p in scored
+        if p is not recommended
+        and p.gpu_pool == recommended.gpu_pool
+        and p.backend == recommended.backend
+        and p.precision == recommended.precision
+        and p.tensor_parallel > recommended.tensor_parallel
+    ]
+    if not alternatives:
+        return ""
+
+    best = alternatives[0]  # scored 已按分数降序，首个即最优的更大 TP 方案
+    cost_ratio = (
+        best.estimated_hourly_cost / recommended.estimated_hourly_cost
+        if recommended.estimated_hourly_cost > 0
+        else float("inf")
+    )
+    ttft_delta = recommended.estimated_p95_ttft_ms - best.estimated_p95_ttft_ms
+    if ttft_delta > 0:
+        latency_note = f"而 P95 TTFT 仅改善约 {ttft_delta:.0f}ms"
+    else:
+        latency_note = "而 P95 TTFT 未见改善"
+    return (
+        f"未选择更大 TP（如 TP={best.tensor_parallel}）：其成本约为推荐的 "
+        f"{cost_ratio:.1f} 倍，{latency_note}，性价比不足"
+    )
 
 
 def _config_key(plan: DeploymentPlan) -> tuple:

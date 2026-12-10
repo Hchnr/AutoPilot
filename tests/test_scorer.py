@@ -361,6 +361,90 @@ class TestScorer:
         assert 0.0 <= by_prec["fp8"].estimated_memory_headroom <= 1.0
 
 
+class TestLargerTpRationale:
+    """报告须解释「为什么没有选择更大的 TP」（任务书可解释性要求）."""
+
+    def test_larger_tp_explained_when_exists(self, profiles, cluster, workload):
+        from autopilot.planner.scorer import _explain_larger_tp
+
+        recommended = _make_plan(tensor_parallel=4, estimated_hourly_cost=14.0)
+        recommended.estimated_p95_ttft_ms = 285.0
+        larger = _make_plan(tensor_parallel=8, estimated_hourly_cost=28.0)
+        larger.estimated_p95_ttft_ms = 234.0
+        note = _explain_larger_tp(recommended, [recommended, larger])
+        assert "未选择更大 TP" in note
+        assert "TP=8" in note
+        assert "2.0 倍" in note
+
+    def test_no_note_when_no_larger_tp(self, profiles, cluster, workload):
+        from autopilot.planner.scorer import _explain_larger_tp
+
+        recommended = _make_plan(tensor_parallel=8, estimated_hourly_cost=28.0)
+        smaller = _make_plan(tensor_parallel=4, estimated_hourly_cost=14.0)
+        assert _explain_larger_tp(recommended, [recommended, smaller]) == ""
+
+    def test_no_note_when_larger_tp_on_other_pool(self, profiles, cluster, workload):
+        from autopilot.planner.scorer import _explain_larger_tp
+
+        recommended = _make_plan(tensor_parallel=4, estimated_hourly_cost=14.0)
+        other = _make_plan(
+            gpu_pool="l40s", tensor_parallel=8, estimated_hourly_cost=20.0
+        )
+        assert _explain_larger_tp(recommended, [recommended, other]) == ""
+
+    def test_rationale_includes_larger_tp_note_in_ranking(self, cluster):
+        """端到端: score_and_rank 会给推荐方案补上更大 TP 的说明."""
+        profiles_cfg = ProfilesConfig(
+            profiles=[
+                RuntimeProfile(
+                    gpu_type="H800-80GB",
+                    backend="vllm",
+                    precision="bf16",
+                    tp=tp,
+                    maximum_prefill_tokens_per_second=24000,
+                    maximum_decode_tokens_per_second=40000,
+                    base_ttft_ms=150,
+                    base_itl_ms=18,
+                )
+                for tp in (4, 8)
+            ]
+        )
+        profile_lookup = ProfileLookup(profiles=profiles_cfg)
+        light = WorkloadSummary(
+            input_tokens_p50=2000,
+            input_tokens_p90=3000,
+            input_tokens_p99=5000,
+            output_tokens_p50=300,
+            output_tokens_p90=500,
+            output_tokens_p99=800,
+            avg_rps=10.0,
+            peak_rps=5.0,
+            burst_ratio=1.5,
+            prefix_reuse_rate=0.7,
+            total_requests=500,
+            requests_with_prefix=400,
+            estimated_concurrency=6.0,
+            is_prefill_heavy=True,
+            is_latency_sensitive=True,
+            has_time_pattern=False,
+        )
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                p95_ttft_ms=3000, p95_itl_ms=200, minimum_capacity_headroom=0.0
+            ),
+        )
+        plans = [
+            _make_plan(tensor_parallel=4),
+            _make_plan(tensor_parallel=8),
+        ]
+        ranked = score_and_rank(plans, light, slo, profile_lookup, cluster)
+        assert len(ranked) == 2
+        assert ranked[0].tensor_parallel == 4
+        assert "未选择更大 TP" in ranked[0].rationale["tp"]
+        assert "TP=8" in ranked[0].rationale["tp"]
+
+
 class TestPrefixCacheRationale:
     """关闭 Prefix Cache 时理由应指向真正的瓶颈（覆盖率或复用率）."""
 
