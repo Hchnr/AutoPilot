@@ -380,3 +380,47 @@ class TestMemoryDetailsReportsPP:
         )
         reported = result.memory_details["model_weight_per_gpu_gb"]
         assert abs(reported - expected) < 1e-6
+
+
+class TestOutputSchema:
+    """输出产物格式验证（对应 docs/plan.md §10.5）.
+
+    黄金样例已入库，需保证其 schema 与背景文档承诺一致：deployment_plan.yaml
+    必备字段、alternatives.json 的权衡/评分信息、actions.json 的必要字段。
+    """
+
+    GOLDEN = Path(__file__).parent.parent / "outputs" / "scenario_1"
+
+    def test_deployment_plan_schema(self):
+        """验证 deployment_plan.yaml 至少包含 background.md 要求的字段."""
+        plan = yaml.safe_load((self.GOLDEN / "plan" / "deployment_plan.yaml").read_text())
+        for field in [
+            "gpu_pool",
+            "replicas",
+            "tensor_parallel",
+            "pipeline_parallel",
+            "precision",
+            "kv_cache_dtype",
+            "max_num_seqs",
+            "enable_prefix_cache",
+        ]:
+            assert field in plan, f"缺少必需字段: {field}"
+
+    def test_alternatives_has_tradeoff(self):
+        """验证备选方案包含权衡/评分说明，且至少两个."""
+        alts = json.loads((self.GOLDEN / "plan" / "alternatives.json").read_text())
+        assert len(alts) >= 2
+        for alt in alts:
+            assert "tradeoff" in alt or "score" in alt
+
+    def test_reconcile_action_schema(self):
+        """验证 actions.json 每条包含必要字段."""
+        actions = json.loads(
+            (self.GOLDEN / "reconcile" / "actions.json").read_text()
+        )
+        for action in actions:
+            assert "action" in action
+            assert "reason" in action
+            assert "confidence" in action
+            if action.get("requires_restart"):
+                assert "risk_level" in action

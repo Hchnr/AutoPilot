@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 324 个测试，主链路有 E2E 覆盖，覆盖率 98%
+# 327 个测试，主链路有 E2E 覆盖，覆盖率 98%
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -209,5 +209,6 @@ python -m mypy  # 类型检查门禁
 | 场景三（混合流量）| Plan 输出成本估算和备选方案 |
 | Reconcile SLO 来源优先级 | 显式 --slo 覆盖 plan 快照；快照损坏时回退默认而不崩溃 |
 | Reconcile 跨周期 cooldown | 状态持久化生效，连续调用第二次被冷却阻断 |
+| 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。
