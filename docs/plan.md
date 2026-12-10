@@ -327,7 +327,8 @@ AutoPilot/
 │       │   ├── __init__.py
 │       │   ├── analyzer.py
 │       │   ├── decision_engine.py
-│       │   └── safeguards.py
+│       │   ├── safeguards.py
+│       │   └── state.py                # 跨周期 cooldown 状态持久化
 │       └── reporter/
 │           ├── __init__.py
 │           ├── plan_reporter.py
@@ -340,13 +341,18 @@ AutoPilot/
 │   ├── test_scorer.py
 │   ├── test_profile_lookup.py
 │   ├── test_reconciler.py
-│   └── test_safeguards.py
+│   ├── test_safeguards.py
+│   ├── test_loader.py
+│   ├── test_reporter.py
+│   ├── test_cli.py
+│   └── test_e2e.py
 ├── examples/
 │   ├── scenario_1_customer_service/
 │   │   ├── model.yaml
 │   │   ├── cluster.yaml
 │   │   ├── backends.yaml
 │   │   ├── traffic.jsonl
+│   │   ├── telemetry.jsonl
 │   │   ├── runtime_profiles.yaml
 │   │   └── slo.yaml
 │   ├── scenario_2_long_generation/
@@ -354,13 +360,21 @@ AutoPilot/
 │   └── scenario_3_mixed_traffic/
 │       └── ...
 ├── outputs/
-│   ├── plan/
-│   └── reconcile/
-├── docs/
-│   └── background.md
-└── debug/
-    └── design/
-        └── plan.md
+│   ├── scenario_1/{plan,reconcile}/
+│   ├── scenario_2/{plan,reconcile}/
+│   └── scenario_3/{plan,reconcile}/
+└── docs/
+    ├── background.md
+    ├── architecture.md
+    ├── plan.md
+    ├── workload-analysis.md
+    ├── memory-estimation.md
+    ├── scoring.md
+    ├── closed-loop-control.md
+    ├── key-considerations.md
+    ├── scenario-analysis.md
+    ├── testing.md
+    └── extending.md
 ```
 
 ---
