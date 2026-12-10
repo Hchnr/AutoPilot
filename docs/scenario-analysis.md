@@ -33,7 +33,7 @@
 | Prefill Chunk Size | 1024 | 1024 | 1024 |
 | max_num_batched_tokens | 16384 | 6104 | 16384 |
 | max_num_seqs | 16 | 16 | 16 |
-| KV Cache Dtype | auto (bf16) | auto (bf16) | auto (bf16) |
+| KV Cache Dtype | auto (fp8) | auto (fp8) | auto (fp8) |
 | 预估单卡显存 | 17.7 GB | 17.3 GB | 19.5 GB |
 | 预估 TTFT | 285ms | 155ms | 277ms |
 | 预估 ITL | 16ms | 16ms | 16ms |
