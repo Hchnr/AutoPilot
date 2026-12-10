@@ -1,0 +1,194 @@
+"""Reporter 单元测试（覆盖 plan/reconcile 报告的各分支）."""
+
+from autopilot.models import (
+    DeploymentPlan,
+    ModelSpec,
+    PlanResult,
+    SloConfig,
+    SloConstraints,
+    SloObjective,
+    WorkloadSummary,
+)
+from autopilot.models.telemetry import ReconcileAction, ReconcileResult
+from autopilot.reporter.plan_reporter import (
+    _describe_tradeoff,
+    generate_plan_report,
+)
+from autopilot.reporter.reconcile_reporter import generate_reconcile_report
+
+
+def _plan(**kw) -> DeploymentPlan:
+    defaults = dict(
+        gpu_pool="h800",
+        gpu_type="H800-80GB",
+        backend="vllm",
+        replicas=2,
+        tensor_parallel=4,
+        pipeline_parallel=1,
+        precision="bf16",
+        kv_cache_dtype="auto",
+        max_num_seqs=64,
+        max_num_batched_tokens=8192,
+        enable_prefix_cache=True,
+        enable_chunked_prefill=True,
+        prefill_chunk_size=2048,
+        estimated_hourly_cost=14.0,
+        estimated_capacity_headroom=0.5,
+        estimated_p95_ttft_ms=300.0,
+        estimated_p95_itl_ms=15.0,
+        confidence=0.9,
+    )
+    defaults.update(kw)
+    return DeploymentPlan(**defaults)
+
+
+def _workload() -> WorkloadSummary:
+    return WorkloadSummary(
+        input_tokens_p50=2000,
+        input_tokens_p90=3000,
+        input_tokens_p99=5000,
+        output_tokens_p50=300,
+        output_tokens_p90=500,
+        output_tokens_p99=800,
+        avg_rps=10.0,
+        peak_rps=15.0,
+        burst_ratio=1.5,
+        prefix_reuse_rate=0.7,
+        total_requests=500,
+        requests_with_prefix=400,
+        estimated_concurrency=6.0,
+        is_prefill_heavy=True,
+        is_latency_sensitive=True,
+        has_time_pattern=False,
+    )
+
+
+def _slo() -> SloConfig:
+    return SloConfig(
+        objective=SloObjective(primary="minimize_hourly_cost"),
+        constraints=SloConstraints(p95_ttft_ms=800, p95_itl_ms=45),
+    )
+
+
+def _model() -> ModelSpec:
+    return ModelSpec(
+        name="qwen3-32b",
+        parameter_count="32B",
+        num_layers=64,
+        hidden_size=5120,
+        num_attention_heads=40,
+        num_kv_heads=8,
+        supported_precisions=["bf16", "fp8"],
+        max_model_len=32768,
+    )
+
+
+class TestPlanReporter:
+    """Plan 报告生成."""
+
+    def _render(self, plan: DeploymentPlan, alts=None) -> str:
+        result = PlanResult(
+            recommended=plan,
+            alternatives=alts or [],
+            memory_details={
+                "model_weight_per_gpu_gb": 14.9,
+                "kv_cache_per_token_bytes": 65536,
+            },
+        )
+        return generate_plan_report(result, _workload(), _slo(), _model())
+
+    def test_required_sections_present(self):
+        report = self._render(_plan())
+        for section in [
+            "# Deployment Decision Report",
+            "## Workload Summary",
+            "## Recommended Configuration",
+            "## Scoring Breakdown",
+            "## Memory Estimation",
+            "## Capacity & Headroom",
+            "## Cost Estimation",
+            "## Estimated Latency",
+            "## Confidence Assessment",
+        ]:
+            assert section in report
+
+    def test_prefill_chunk_size_shown_when_chunked(self):
+        report = self._render(_plan(enable_chunked_prefill=True))
+        assert "Prefill Chunk Size: 2048" in report
+
+    def test_prefill_chunk_size_hidden_when_not_chunked(self):
+        report = self._render(_plan(enable_chunked_prefill=False))
+        assert "Prefill Chunk Size" not in report
+
+    def test_confidence_high(self):
+        assert "High confidence" in self._render(_plan(confidence=0.9))
+
+    def test_confidence_medium(self):
+        assert "Medium confidence" in self._render(_plan(confidence=0.6))
+
+    def test_confidence_low(self):
+        assert "Low confidence" in self._render(_plan(confidence=0.3))
+
+    def test_fp8_and_prefix_cache_verification_lines(self):
+        report = self._render(_plan(precision="fp8", enable_prefix_cache=True))
+        assert "quality evaluation" in report
+        assert "prefix cache hit rate" in report
+
+    def test_alternatives_table(self):
+        alt = _plan(replicas=1, estimated_hourly_cost=7.0)
+        report = self._render(_plan(replicas=2), alts=[alt])
+        assert "| 1 |" in report
+        assert "lower cost" in report
+
+    def test_describe_tradeoff_variants(self):
+        rec = _plan(replicas=2, estimated_p95_ttft_ms=300.0)
+        higher = _plan(
+            replicas=2, estimated_hourly_cost=28.0, estimated_p95_ttft_ms=400.0
+        )
+        assert _describe_tradeoff(rec, higher) == "higher cost, higher latency"
+        same = _plan(replicas=2)
+        assert _describe_tradeoff(rec, same) == "similar profile"
+
+
+class TestReconcileReporter:
+    """Reconcile 报告生成."""
+
+    def test_no_data(self):
+        result = ReconcileResult(actions=[], analysis_summary={"status": "no_data"})
+        report = generate_reconcile_report(result)
+        assert "No telemetry data available" in report
+        assert "No action needed" in report
+
+    def test_action_with_restart(self):
+        action = ReconcileAction(
+            action="change_kv_cache_dtype",
+            field="kv_cache_dtype",
+            from_value="auto",
+            to_value="fp8",
+            reason="KV high",
+            confidence=0.75,
+            risk_level="medium",
+            requires_restart=True,
+        )
+        result = ReconcileResult(
+            actions=[action],
+            analysis_summary={"status": "analyzed", "windows": 5},
+        )
+        report = generate_reconcile_report(result)
+        assert "Action 1: change_kv_cache_dtype" in report
+        assert "Requires restart" in report
+
+    def test_analysis_summary_rendered(self):
+        analysis = {
+            "status": "analyzed",
+            "windows": 5,
+            "ttft": {"avg": 900, "max": 1100, "trend": "increasing"},
+            "itl": {"avg": 40, "max": 50, "trend": "stable"},
+            "gpu_utilization": {"avg": 0.8, "max": 0.9},
+            "kv_cache_utilization": {"avg": 0.8, "max": 0.92},
+            "errors": {"total_oom": 2, "avg_error_rate": 0.01},
+        }
+        result = ReconcileResult(actions=[], analysis_summary=analysis)
+        report = generate_reconcile_report(result)
+        assert "Windows analyzed: 5" in report
+        assert "OOM events: 2" in report

@@ -12,6 +12,7 @@ class SloConstraints(BaseModel):
 
     p95_ttft_ms: float = Field(default=1000.0, gt=0)
     p95_itl_ms: float = Field(default=50.0, gt=0)
+    # 保留字段：当前评分器未将端到端延迟作为硬约束/评分项，仅随配置透传
     p99_e2e_ms: float = Field(default=10000.0, gt=0)
 
     minimum_quality_retention: float = Field(default=0.99, ge=0, le=1)

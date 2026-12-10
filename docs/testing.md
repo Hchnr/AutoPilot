@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 78 个测试，主链路有 E2E 覆盖
+# 113 个测试，主链路有 E2E 覆盖，覆盖率 96%
 ```
 
 ## 覆盖矩阵
@@ -24,6 +24,8 @@ pytest tests/ -v --cov=autopilot
 | Cooldown 和防震荡 | test_safeguards + test_e2e | 冷却期阻断、单次单操作、跨周期状态 |
 | 决策优先级与 SLO 同源 | test_reconciler | OOM 优先、自定义 SLO 阈值、风险分级单一来源 |
 | 高风险操作识别 | test_safeguards | 各类操作风险分级 |
+| CLI 入口 | test_cli | version/plan(dry-run)/reconcile/错误输入 |
+| 报告生成 | test_reporter | plan 报告各分支、reconcile 报告 |
 
 ---
 
