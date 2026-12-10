@@ -157,3 +157,54 @@ class TestProfileLookup:
                 base_ttft_ms=1,
                 base_itl_ms=1,
             )
+
+
+class TestCommunicationPenalty:
+    """communication_penalty 校验.
+
+    回归: scorer 按 pool.topology 查此字典，未知键（拼写偏差）会被静默忽略，
+    缺失键回退到硬编码 1.2；非正惩罚会算出物理上无意义的非正延迟。
+    """
+
+    def _make(self, penalty):
+        return RuntimeProfile(
+            gpu_type="H800-80GB",
+            backend="vllm",
+            precision="bf16",
+            tp=4,
+            maximum_prefill_tokens_per_second=24000,
+            maximum_decode_tokens_per_second=3600,
+            base_ttft_ms=150,
+            base_itl_ms=18,
+            communication_penalty=penalty,
+        )
+
+    def test_valid_penalty_accepted(self):
+        p = self._make({"nvlink": 1.0, "pcie": 1.35})
+        assert p.communication_penalty["pcie"] == 1.35
+
+    def test_default_accepted(self):
+        assert RuntimeProfile(
+            gpu_type="g",
+            backend="vllm",
+            precision="bf16",
+            tp=4,
+            maximum_prefill_tokens_per_second=100,
+            maximum_decode_tokens_per_second=100,
+            base_ttft_ms=10,
+            base_itl_ms=1,
+        ).communication_penalty == {"nvlink": 1.0, "pcie": 1.35}
+
+    @pytest.mark.parametrize("bad_key", ["pci-e", "PCIe", "nvlnk", "ib", ""])
+    def test_unknown_topology_key_rejected(self, bad_key):
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            self._make({"nvlink": 1.0, bad_key: 1.35})
+
+    @pytest.mark.parametrize("factor", [0.0, -1.0, -0.5])
+    def test_non_positive_factor_rejected(self, factor):
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            self._make({"nvlink": factor})

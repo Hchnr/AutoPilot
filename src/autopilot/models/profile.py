@@ -1,6 +1,13 @@
 """历史运行画像."""
 
+from typing import get_args
+
 from pydantic import BaseModel, Field, field_validator
+
+from autopilot.models.cluster import Topology
+
+# 通信惩罚的合法拓扑键（单一来源：复用 cluster 的 Topology 枚举）。
+VALID_TOPOLOGIES = frozenset(get_args(Topology))
 
 
 class RuntimeProfile(BaseModel):
@@ -24,6 +31,29 @@ class RuntimeProfile(BaseModel):
 
     # 通信惩罚
     communication_penalty: dict[str, float] = {"nvlink": 1.0, "pcie": 1.35}
+
+    @field_validator("communication_penalty")
+    @classmethod
+    def validate_communication_penalty(cls, v: dict[str, float]) -> dict[str, float]:
+        """通信惩罚的键必须为已知拓扑，取值必须为正.
+
+        scorer 按 pool.topology 查此字典，缺键会静默回退到 1.2 的硬编码值；
+        键拼写偏差（如 ``pci-e``）或漏写 ``pcie`` 都会让实际拓扑拿到默认惩罚，
+        使延迟估算与 rationale 失真。惩罚因子 <= 0 会算出非正的 TTFT/ITL，
+        同样属于物理上无意义的静默错误，故在加载边界拒绝。
+        """
+        unknown = sorted(k for k in v if k not in VALID_TOPOLOGIES)
+        if unknown:
+            raise ValueError(
+                f"communication_penalty 含未知拓扑键: {unknown}, "
+                f"可选: {sorted(VALID_TOPOLOGIES)}"
+            )
+        for key, factor in v.items():
+            if factor <= 0:
+                raise ValueError(
+                    f"communication_penalty[{key}] 必须为正，实际: {factor}"
+                )
+        return v
 
 
 class ProfilesConfig(BaseModel):
