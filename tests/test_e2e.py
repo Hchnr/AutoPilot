@@ -213,6 +213,57 @@ class TestEndToEndScenario3:
         assert result.recommended.estimated_hourly_cost > 0
 
 
+class TestGoldenOutputs:
+    """已入库的 outputs/ 黄金样例必须与当前代码生成结果一致.
+
+    回归: outputs/ 目录已提交到仓库，但此前没有任何自动化检查保证它们与
+    代码同步——代码改动（评分/显存/决策逻辑）可能让黄金样例静默漂移而 CI
+    依然全绿。这里在临时目录重新生成 3 个场景，逐文件比对入库快照。
+    reconcile 阶段会读写 reconcile_state.json 实现跨周期冷却，故生成前不预置
+    该文件（全新目录天然满足），与人工 diff 流程一致。
+    """
+
+    SCENARIOS = {
+        "scenario_1": "scenario_1_customer_service",
+        "scenario_2": "scenario_2_long_generation",
+        "scenario_3": "scenario_3_mixed_traffic",
+    }
+
+    @pytest.mark.parametrize("out_name", list(SCENARIOS))
+    def test_committed_outputs_match_fresh_generation(self, out_name, tmp_path):
+        import filecmp
+
+        scenario = EXAMPLES_DIR / self.SCENARIOS[out_name]
+        golden = Path(__file__).parent.parent / "outputs" / out_name
+
+        gen = tmp_path / out_name
+        plan_workflow(
+            model_path=str(scenario / "model.yaml"),
+            cluster_path=str(scenario / "cluster.yaml"),
+            backends_path=str(scenario / "backends.yaml"),
+            traffic_path=str(scenario / "traffic.jsonl"),
+            profiles_path=str(scenario / "runtime_profiles.yaml"),
+            slo_path=str(scenario / "slo.yaml"),
+            output_dir=str(gen / "plan"),
+        )
+        reconcile_workflow(
+            plan_path=str(gen / "plan" / "deployment_plan.yaml"),
+            telemetry_path=str(scenario / "telemetry.jsonl"),
+            output_dir=str(gen / "reconcile"),
+        )
+
+        # 逐文件比对（以入库快照为基准，确保每个提交产物都被覆盖）
+        for golden_file in sorted(golden.rglob("*")):
+            if not golden_file.is_file():
+                continue
+            rel = golden_file.relative_to(golden)
+            gen_file = gen / rel
+            assert gen_file.exists(), f"{out_name} 缺少生成文件: {rel}"
+            assert filecmp.cmp(golden_file, gen_file, shallow=False), (
+                f"{out_name}/{rel} 与入库快照不一致（黄金样例漂移）"
+            )
+
+
 class TestMemoryDetailsReportsPP:
     """验证: 报告中的单卡权重显存计入 PP（pp>1 时不应按 pp=1 高估）."""
 
