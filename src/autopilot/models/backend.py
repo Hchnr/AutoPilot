@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator
 
 # 权重精度与 KV cache dtype 的合法取值（单一来源，供模型/后端/部署方案共用）。
 # 未知取值（如拼写错误 "f8"、"int-4"）会让显存估算静默回退到 2 字节、质量惩罚
@@ -13,7 +13,14 @@ VALID_KV_CACHE_DTYPES = {"auto", "bf16", "fp16", "fp8", "int8", "int4"}
 
 
 class BackendSpec(BaseModel):
-    """单个推理后端的能力声明."""
+    """单个推理后端的能力声明.
+
+    禁止未知字段：字段名拼写偏差（如 ``tp_value``）会被静默忽略并回退到
+    默认值（如 ``supported_kv_cache_dtypes`` 回退 ``["auto"]``），
+    导致候选搜索空间被悄悄收窄却不报错。
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     name: str
     version: str = ">=0.1.0"

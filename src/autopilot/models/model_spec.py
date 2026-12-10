@@ -2,7 +2,7 @@
 
 import re
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from autopilot.models.backend import VALID_PRECISIONS
 
@@ -24,7 +24,13 @@ def _parse_param_count_billion(value: str) -> float:
 
 
 class ModelSpec(BaseModel):
-    """模型架构和属性定义."""
+    """模型架构和属性定义.
+
+    禁止未知字段：字段名拼写偏差（如 ``num_layer``）会被静默忽略并回退到
+    默认值，导致架构参数错误却不报错。
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     name: str
     architecture: str = "decoder_only"

@@ -2,7 +2,7 @@
 
 from typing import get_args
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from autopilot.models.backend import VALID_PRECISIONS
 from autopilot.models.cluster import Topology
@@ -12,7 +12,13 @@ VALID_TOPOLOGIES = frozenset(get_args(Topology))
 
 
 class RuntimeProfile(BaseModel):
-    """单个配置组合的运行画像."""
+    """单个配置组合的运行画像.
+
+    禁止未知字段：字段名拼写偏差（如 ``runtime_memory_overhead``）会被静默
+    忽略并回退到默认值，导致显存可行性估算错误却不报错。
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     gpu_type: str
     backend: str

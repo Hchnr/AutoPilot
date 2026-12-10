@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # 互联拓扑：决定通信惩罚因子（scorer 按此查 profile.communication_penalty）。
 # 限定枚举以避免拼写偏差静默回退到 1.2 的保守值，导致延迟估算与 rationale 失真。
@@ -10,7 +10,13 @@ Topology = Literal["nvlink", "pcie"]
 
 
 class GpuPool(BaseModel):
-    """单个 GPU 资源池."""
+    """单个 GPU 资源池.
+
+    禁止未知字段：字段名拼写偏差（如 ``memory_g``）会被静默忽略并回退到
+    默认值，导致显存可行性判断错误却不报错。
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     id: str
     gpu_type: str  # e.g. "H800-80GB"

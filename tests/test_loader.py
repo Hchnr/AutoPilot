@@ -203,6 +203,57 @@ class TestGpuPoolTopology:
             self._pool(bad)
 
 
+class TestConfigUnknownFields:
+    """配置模型禁止未知字段（拼写偏差不应被静默忽略并回退默认值）."""
+
+    def test_gpu_pool_unknown_field_rejected(self):
+        from autopilot.models import GpuPool
+
+        with pytest.raises(ValidationError):
+            GpuPool(
+                id="a",
+                gpu_type="H800-80GB",
+                count=8,
+                memory_g=80,  # 拼写偏差
+                topology="nvlink",
+                hourly_cost_per_gpu=3.5,
+            )
+
+    def test_backend_spec_unknown_field_rejected(self):
+        from autopilot.models import BackendsConfig
+
+        with pytest.raises(ValidationError):
+            BackendsConfig.from_dict(
+                {
+                    "backends": {
+                        "vllm": {
+                            "supported_precisions": ["bf16"],
+                            "tp_values": [1],
+                            "pp_values": [1],
+                            "features": {"prefix_cache": True},
+                            "feature": {"chunked_prefill": True},  # 拼写偏差
+                        }
+                    }
+                }
+            )
+
+    def test_runtime_profile_unknown_field_rejected(self):
+        from autopilot.models import RuntimeProfile
+
+        with pytest.raises(ValidationError):
+            RuntimeProfile(
+                gpu_type="H800-80GB",
+                backend="vllm",
+                precision="bf16",
+                tp=4,
+                maximum_prefill_tokens_per_second=24000,
+                maximum_decode_tokens_per_second=3600,
+                base_ttft_ms=150,
+                base_itl_ms=18,
+                runtime_memory_overhead=7.0,  # 拼写偏差（缺 _gb）
+            )
+
+
 class TestModelSpecParameterCount:
     """参数量字符串解析与加载期校验."""
 
@@ -234,6 +285,11 @@ class TestModelSpecParameterCount:
         """非法参数量应加载期即报错，而非推迟到候选生成阶段."""
         with pytest.raises(ValidationError):
             self._make(parameter_count=bad)
+
+    def test_unknown_field_rejected(self):
+        """回归: 字段名拼写偏差（num_layer）会被静默忽略并回退默认，应加载期拒绝."""
+        with pytest.raises(ValidationError):
+            self._make(num_layer=64)
 
 
 class TestModelHeadDivisibility:
