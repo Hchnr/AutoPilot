@@ -119,6 +119,39 @@ class TestWorkloadAnalyzer:
         assert result.peak_rps < 20.0
         assert result.burst_ratio < 20.0
 
+    def test_time_pattern_detects_peak(self):
+        """验证: 明显峰谷流量能识别出时间模式，且峰谷值口径一致."""
+        records = []
+        # 前 5 分钟密集（600 条），后 55 分钟稀疏（300 条）
+        records += [
+            TrafficRecord(timestamp_ms=i * 500, input_tokens=100, output_tokens=50)
+            for i in range(600)
+        ]
+        records += [
+            TrafficRecord(
+                timestamp_ms=300_000 + i * 11_000, input_tokens=100, output_tokens=50
+            )
+            for i in range(300)
+        ]
+        result = analyze_workload(records)
+        assert result.has_time_pattern is True
+        assert result.peak_window_rps > result.valley_window_rps
+
+    def test_time_pattern_partial_bucket_not_valley(self):
+        """验证: 首/末部分桶不被误判为谷值（改用绝对对齐 + 固定窗口时长后）.
+
+        回归: 早期按「桶内真实跨度」归一化，末尾部分桶跨度极小会被低估成谷值，
+        使均匀流量被误判为存在时间模式。
+        """
+        # 均匀分布 40 分钟，跨 8 个完整 5 分钟桶（无部分桶）
+        records = [
+            TrafficRecord(timestamp_ms=i * 30_000, input_tokens=100, output_tokens=50)
+            for i in range(80)
+        ]
+        result = analyze_workload(records)
+        # 均匀流量不应被识别为有明显时间模式
+        assert result.has_time_pattern is False
+
     def test_prefix_reuse_high(self):
         """验证高 prefix 复用率."""
         # 所有请求都用同一个 prefix
