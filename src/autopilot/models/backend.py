@@ -4,6 +4,11 @@ from typing import Any
 
 from pydantic import BaseModel, field_validator
 
+# KV cache dtype 的合法取值（须与 estimator.memory.KV_DTYPE_BYTES 的键保持一致）。
+# 未知取值（如拼写错误 "f8"）会让显存估算静默回退到 2 字节、且质量惩罚被跳过，
+# 使声明的量化实际不生效，因此在加载边界拒绝。
+VALID_KV_CACHE_DTYPES = {"auto", "bf16", "fp16", "fp8", "int8", "int4"}
+
 
 class BackendSpec(BaseModel):
     """单个推理后端的能力声明."""
@@ -37,6 +42,19 @@ class BackendSpec(BaseModel):
     def validate_non_empty_precisions(cls, v: list[str]) -> list[str]:
         if not v:
             raise ValueError("supported_precisions 不能为空")
+        return v
+
+    @field_validator("supported_kv_cache_dtypes")
+    @classmethod
+    def validate_kv_cache_dtypes(cls, v: list[str]) -> list[str]:
+        """KV dtype 必须为已知取值，否则显存估算与质量惩罚会静默失效."""
+        if not v:
+            raise ValueError("supported_kv_cache_dtypes 不能为空")
+        for d in v:
+            if d not in VALID_KV_CACHE_DTYPES:
+                raise ValueError(
+                    f"不支持的 KV cache dtype: {d}, 可选: {VALID_KV_CACHE_DTYPES}"
+                )
         return v
 
 

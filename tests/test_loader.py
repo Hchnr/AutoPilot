@@ -324,6 +324,73 @@ class TestTrafficRecordBounds:
         assert load_traffic(p)[0].priority == ok
 
 
+class TestBackendKvCacheDtypes:
+    """后端 KV cache dtype 取值校验."""
+
+    def _load(self, dtypes):
+        from autopilot.models import BackendsConfig
+
+        return BackendsConfig.from_dict(
+            {
+                "backends": {
+                    "vllm": {
+                        "supported_precisions": ["bf16"],
+                        "supported_kv_cache_dtypes": dtypes,
+                        "tp_values": [1],
+                        "pp_values": [1],
+                    }
+                }
+            }
+        )
+
+    @pytest.mark.parametrize(
+        "ok", [["auto"], ["auto", "fp8"], ["bf16", "fp16", "int8", "int4"]]
+    )
+    def test_known_dtypes_accepted(self, ok):
+        assert self._load(ok).backends["vllm"].supported_kv_cache_dtypes == ok
+
+    @pytest.mark.parametrize("bad", [["f8"], ["auto", "fp9"], ["INT8"], [""]])
+    def test_unknown_dtype_rejected(self, bad):
+        """回归: 未知 KV dtype 会让显存估算静默回退且质量惩罚被跳过，应加载期拒绝."""
+        with pytest.raises(ValidationError):
+            self._load(bad)
+
+    def test_empty_rejected(self):
+        with pytest.raises(ValidationError):
+            self._load([])
+
+
+class TestProfilesUniqueKeys:
+    """运行画像匹配键唯一性校验."""
+
+    def _profile(self, decode: float, tp: int = 1):
+        from autopilot.models.profile import RuntimeProfile
+
+        return RuntimeProfile(
+            gpu_type="H800-80GB",
+            backend="vllm",
+            precision="bf16",
+            tp=tp,
+            maximum_prefill_tokens_per_second=5000,
+            maximum_decode_tokens_per_second=decode,
+            base_ttft_ms=100,
+            base_itl_ms=10,
+        )
+
+    def test_unique_keys_accepted(self):
+        from autopilot.models.profile import ProfilesConfig
+
+        cfg = ProfilesConfig(profiles=[self._profile(1000, 1), self._profile(2000, 2)])
+        assert len(cfg.profiles) == 2
+
+    def test_duplicate_keys_rejected(self):
+        """回归: 重复匹配键会让后一条 profile 被查询静默忽略，应在加载期拒绝."""
+        from autopilot.models.profile import ProfilesConfig
+
+        with pytest.raises(ValidationError):
+            ProfilesConfig(profiles=[self._profile(1000), self._profile(9999)])
+
+
 class TestTelemetryRecordBounds:
     """Telemetry 记录数值边界."""
 

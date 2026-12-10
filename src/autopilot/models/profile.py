@@ -1,6 +1,6 @@
 """历史运行画像."""
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class RuntimeProfile(BaseModel):
@@ -30,3 +30,19 @@ class ProfilesConfig(BaseModel):
     """所有运行画像."""
 
     profiles: list[RuntimeProfile]
+
+    @field_validator("profiles")
+    @classmethod
+    def validate_unique_profile_keys(
+        cls, v: list[RuntimeProfile]
+    ) -> list[RuntimeProfile]:
+        """profile 匹配键 (gpu_type, backend, precision, tp) 必须唯一.
+
+        查询引擎按顺序精确匹配并返回首个命中项，重复键会让后面的 profile
+        被静默忽略（不报错也不告警），与实际写入的配置语义不符。
+        """
+        keys = [(p.gpu_type, p.backend, p.precision, p.tp) for p in v]
+        dupes = sorted({k for k in keys if keys.count(k) > 1})
+        if dupes:
+            raise ValueError(f"profiles 的匹配键必须唯一，重复: {dupes}")
+        return v
