@@ -70,6 +70,25 @@ class TestWorkloadAnalyzer:
 
         assert bursty_result.burst_ratio > steady_result.burst_ratio
 
+    def test_boundary_aligned_timestamps_no_explosion(self):
+        """验证: 时间戳恰好落在窗口边界(末桶 span=0)时 peak_rps 不爆炸.
+
+        回归: 此前末桶跨度被 clamp 到 1e-6 秒，导致 peak_rps≈1e6、burst_ratio≈5e7。
+        """
+        records = [
+            TrafficRecord(
+                timestamp_ms=i * 60_000,
+                input_tokens=100,
+                output_tokens=50,
+                priority="interactive",
+            )
+            for i in range(10)
+        ]
+        result = analyze_workload(records)
+        # 每窗口 1 条记录 / 60s ≈ 0.0167 RPS，峰谷比应是有界的个位数
+        assert result.peak_rps < 1.0
+        assert result.burst_ratio < 100.0
+
     def test_prefix_reuse_high(self):
         """验证高 prefix 复用率."""
         # 所有请求都用同一个 prefix

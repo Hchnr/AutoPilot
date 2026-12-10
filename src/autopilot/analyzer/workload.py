@@ -48,7 +48,12 @@ def _compute_rps(records: list[TrafficRecord], window_ms: int = 60_000) -> dict:
     for bucket_id, count in buckets.items():
         bucket_start_ms = min_ts + bucket_id * window_ms
         bucket_end_ms = min(bucket_start_ms + window_ms, max_ts)
-        span_s = max((bucket_end_ms - bucket_start_ms) / 1000.0, 1e-6)
+        span_ms = bucket_end_ms - bucket_start_ms
+        # 末桶可能恰好落在窗口边界（span=0），此时按整窗口计算，避免除以
+        # 近零时长导致 peak_rps 爆炸
+        if span_ms <= 0:
+            span_ms = window_ms
+        span_s = span_ms / 1000.0
         window_rps_values.append(count / span_s)
     peak_rps = max(window_rps_values) if window_rps_values else avg_rps
     burst_ratio = peak_rps / avg_rps if avg_rps > 0 else 1.0
@@ -88,7 +93,11 @@ def _compute_time_pattern(
     for bucket_id, count in buckets.items():
         bucket_start_ms = min_ts + bucket_id * window_ms
         bucket_end_ms = min(bucket_start_ms + window_ms, max_ts)
-        span_s = max((bucket_end_ms - bucket_start_ms) / 1000.0, 1e-6)
+        span_ms = bucket_end_ms - bucket_start_ms
+        # 末桶恰好落在窗口边界时按整窗口计算，避免近零时长导致数值爆炸
+        if span_ms <= 0:
+            span_ms = window_ms
+        span_s = span_ms / 1000.0
         rps_values.append(count / span_s)
     peak_rps = max(rps_values)
     valley_rps = min(rps_values)
