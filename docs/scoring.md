@@ -57,7 +57,7 @@ needed_replicas = floor(needed_capacity / max_num_seqs) + 1
 
 1. **精确匹配**（置信度 1.0）— 有对应 GPU/后端/精度/TP 的 profile
 2. **TP 插值**（置信度 0.7）— 同 GPU/后端/精度，不同 TP → 线性插值
-3. **跨 GPU 缩放**（置信度 0.5）— 不同 GPU 类型 → 保守 0.8× 缩放
+3. **跨 GPU 缩放**（置信度 0.5）— 不同 GPU 类型 → 先按 TP 缩放再叠加 0.8× 保守惩罚
 4. **默认值**（置信度 0.3）— 无相关 profile → 保守假设
 
 延迟估算包含：

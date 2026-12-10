@@ -57,16 +57,20 @@ def main(verbose: int):
 )
 def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
     """生成最优推理部署方案."""
-    result = plan_workflow(
-        model_path=model,
-        cluster_path=cluster,
-        backends_path=backends,
-        traffic_path=traffic,
-        profiles_path=profiles,
-        slo_path=slo,
-        output_dir=output,
-        write_output=not dry_run,
-    )
+    try:
+        result = plan_workflow(
+            model_path=model,
+            cluster_path=cluster,
+            backends_path=backends,
+            traffic_path=traffic,
+            profiles_path=profiles,
+            slo_path=slo,
+            output_dir=output,
+            write_output=not dry_run,
+        )
+    except (RuntimeError, ValueError) as e:
+        # 无可行方案/输入非法时给出清晰错误，而非 traceback
+        raise click.ClickException(str(e)) from e
     rec = result.recommended
     click.echo(
         f"推荐方案: {rec.gpu_pool}/{rec.backend} TP={rec.tensor_parallel} "

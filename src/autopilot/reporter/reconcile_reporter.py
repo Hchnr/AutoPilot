@@ -15,39 +15,48 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
         lines.append("- No telemetry data available\n")
     else:
         lines.append(f"- Windows analyzed: {analysis.get('windows', 0)}")
+        # 嵌套指标统一用 .get() 取值：analysis_summary 是自由 dict，部分字段
+        # 可能缺失，避免 KeyError 并使取值口径一致。
         if "ttft" in analysis:
             ttft = analysis["ttft"]
             lines.append(
-                f"- TTFT: avg={ttft['avg']:.0f}ms, max={ttft['max']:.0f}ms, trend={ttft['trend']}"
+                f"- TTFT: avg={ttft.get('avg', 0):.0f}ms, max={ttft.get('max', 0):.0f}ms, "
+                f"trend={ttft.get('trend', 'stable')}"
             )
         if "itl" in analysis:
             itl = analysis["itl"]
             lines.append(
-                f"- ITL: avg={itl['avg']:.0f}ms, max={itl['max']:.0f}ms, trend={itl['trend']}"
+                f"- ITL: avg={itl.get('avg', 0):.0f}ms, max={itl.get('max', 0):.0f}ms, "
+                f"trend={itl.get('trend', 'stable')}"
             )
         if "gpu_utilization" in analysis:
             gpu = analysis["gpu_utilization"]
             lines.append(
-                f"- GPU utilization: avg={gpu['avg']:.0%}, max={gpu['max']:.0%}"
+                f"- GPU utilization: avg={gpu.get('avg', 0):.0%}, "
+                f"max={gpu.get('max', 0):.0%}"
             )
         if "kv_cache_utilization" in analysis:
             kv = analysis["kv_cache_utilization"]
             lines.append(
-                f"- KV cache utilization: avg={kv['avg']:.0%}, max={kv['max']:.0%}"
+                f"- KV cache utilization: avg={kv.get('avg', 0):.0%}, "
+                f"max={kv.get('max', 0):.0%}"
             )
         if "queue_depth" in analysis:
             qd = analysis["queue_depth"]
             lines.append(
-                f"- Queue depth: avg={qd['avg']:.1f}, max={qd['max']:.0f}, "
+                f"- Queue depth: avg={qd.get('avg', 0):.1f}, max={qd.get('max', 0):.0f}, "
                 f"trend={qd.get('trend', 'stable')}"
             )
         if "request_rate" in analysis:
             rr = analysis["request_rate"]
-            lines.append(f"- Request rate: avg={rr['avg']:.2f}, max={rr['max']:.2f}")
+            lines.append(
+                f"- Request rate: avg={rr.get('avg', 0):.2f}, max={rr.get('max', 0):.2f}"
+            )
         if "errors" in analysis:
             err = analysis["errors"]
             lines.append(
-                f"- OOM events: {err['total_oom']}, error rate: {err['avg_error_rate']:.4f}"
+                f"- OOM events: {err.get('total_oom', 0)}, "
+                f"error rate: {err.get('avg_error_rate', 0):.4f}"
             )
     lines.append("")
 

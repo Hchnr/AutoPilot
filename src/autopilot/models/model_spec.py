@@ -1,6 +1,24 @@
 """模型 Spec 数据结构."""
 
+import re
+
 from pydantic import BaseModel, Field, field_validator, model_validator
+
+# 参数量字符串：可选小数 + 可选 B 后缀（大小写不敏感），如 "32B"、"0.5B"、"32"
+_PARAM_COUNT_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*[Bb]?\s*$")
+
+
+def _parse_param_count_billion(value: str) -> float:
+    """解析参数量字符串为「十亿」单位浮点数.
+
+    接受 "32B" / "0.5b" / "32"（无后缀按十亿解释）。非法格式抛出 ValueError。
+    """
+    m = _PARAM_COUNT_RE.match(value)
+    if m is None:
+        raise ValueError(
+            f"无法解析参数量: {value!r}（应形如 '32B'、'0.5B' 或 '32'）"
+        )
+    return float(m.group(1))
 
 
 class ModelSpec(BaseModel):
@@ -28,13 +46,19 @@ class ModelSpec(BaseModel):
     @property
     def param_count_billion(self) -> float:
         """解析参数量为浮点数（单位: 十亿）."""
-        s = self.parameter_count.upper().replace("B", "")
-        return float(s)
+        return _parse_param_count_billion(self.parameter_count)
 
     @property
     def param_count(self) -> int:
         """总参数量."""
         return int(self.param_count_billion * 1e9)
+
+    @field_validator("parameter_count")
+    @classmethod
+    def validate_parameter_count(cls, v: str) -> str:
+        """加载期即校验参数量格式，避免错误推迟到候选生成阶段才暴露."""
+        _parse_param_count_billion(v)
+        return v
 
     @field_validator("supported_precisions")
     @classmethod

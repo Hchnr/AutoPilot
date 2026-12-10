@@ -196,3 +196,16 @@ class TestReconcileReporter:
         report = generate_reconcile_report(result)
         assert "Windows analyzed: 5" in report
         assert "OOM events: 2" in report
+
+    def test_partial_analysis_dict_does_not_crash(self):
+        """验证: 嵌套指标缺字段时用 .get() 兜底，不抛 KeyError."""
+        analysis = {
+            "status": "analyzed",
+            "windows": 3,
+            "ttft": {"max": 900, "trend": "stable"},  # 缺 avg
+            "errors": {},  # 缺全部字段
+        }
+        result = ReconcileResult(actions=[], analysis_summary=analysis)
+        report = generate_reconcile_report(result)
+        assert "Windows analyzed: 3" in report
+        assert "OOM events: 0" in report

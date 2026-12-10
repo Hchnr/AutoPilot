@@ -85,3 +85,37 @@ class TestSloValidation:
         )
         with pytest.raises(ValidationError):
             load_slo(p)
+
+
+class TestModelSpecParameterCount:
+    """参数量字符串解析与加载期校验."""
+
+    def _make(self, **kw):
+        from autopilot.models.model_spec import ModelSpec
+
+        defaults = dict(
+            name="qwen3-32b",
+            parameter_count="32B",
+            num_layers=64,
+            hidden_size=5120,
+            num_attention_heads=40,
+            num_kv_heads=8,
+            supported_precisions=["bf16", "fp8"],
+            max_model_len=32768,
+        )
+        defaults.update(kw)
+        return ModelSpec(**defaults)
+
+    @pytest.mark.parametrize(
+        "value,expected",
+        [("32B", 32.0), ("0.5b", 0.5), ("32", 32.0), (" 7B ", 7.0)],
+    )
+    def test_valid_parsing(self, value, expected):
+        assert self._make(parameter_count=value).param_count_billion == expected
+
+    @pytest.mark.parametrize("bad", ["7B-instruct", "1,000B", "abc", ""])
+    def test_invalid_rejected_at_load(self, bad):
+        """非法参数量应加载期即报错，而非推迟到候选生成阶段."""
+        with pytest.raises(ValidationError):
+            self._make(parameter_count=bad)
+

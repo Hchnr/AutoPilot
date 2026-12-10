@@ -110,3 +110,50 @@ class TestProfileLookup:
         assert result.confidence == 0.7
         assert result.profile.tp == 4
         assert result.profile.maximum_prefill_tokens_per_second > 13000
+
+    def test_scale_gpu_accounts_for_target_tp(self):
+        """验证: 跨 GPU 缩放时不同目标 TP 应得到不同吞吐.
+
+        回归: 此前 _scale_gpu 直接对最近 TP 的基准乘 0.8，忽略目标 TP 差异，
+        导致 tp=4 与 tp=8 返回完全相同吞吐。
+        """
+        profiles = ProfilesConfig(
+            profiles=[
+                RuntimeProfile(
+                    gpu_type="H800-80GB",
+                    backend="vllm",
+                    precision="fp8",
+                    tp=4,
+                    maximum_prefill_tokens_per_second=30000,
+                    maximum_decode_tokens_per_second=4200,
+                    base_ttft_ms=130,
+                    base_itl_ms=16,
+                ),
+            ]
+        )
+        lookup = ProfileLookup(profiles=profiles)
+        scaled_tp4 = lookup.lookup("L40S-48GB", "vllm", "fp8", 4)
+        scaled_tp8 = lookup.lookup("L40S-48GB", "vllm", "fp8", 8)
+        assert scaled_tp4.source == "scaled"
+        assert scaled_tp8.source == "scaled"
+        # 更大的 TP → 更高 prefill 吞吐（在跨 GPU 惩罚之上叠加 TP 缩放）
+        assert (
+            scaled_tp8.profile.maximum_prefill_tokens_per_second
+            > scaled_tp4.profile.maximum_prefill_tokens_per_second
+        )
+
+    def test_invalid_profile_tp_rejected(self):
+        """验证: tp<1 的 profile 在构造期即被拒绝（避免 _scale_tp 除零）."""
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            RuntimeProfile(
+                gpu_type="g",
+                backend="b",
+                precision="fp8",
+                tp=0,
+                maximum_prefill_tokens_per_second=1000,
+                maximum_decode_tokens_per_second=100,
+                base_ttft_ms=1,
+                base_itl_ms=1,
+            )

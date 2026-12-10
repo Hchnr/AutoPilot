@@ -96,3 +96,24 @@ class TestCliErrors:
             main, ["plan", "--model", "/no/such/file.yaml"]
         )
         assert result.exit_code != 0
+
+    def test_no_feasible_plan_reports_clean_error(self, tmp_path):
+        """验证: 无可行方案时给出清晰错误信息，而非 traceback."""
+        import yaml
+
+        cluster = yaml.safe_load((EXAMPLES / "cluster.yaml").read_text())
+        # 把每个池显存压到 1GB，任何精度都装不下 32B 模型 → 无可行候选
+        for p in cluster["gpu_pools"]:
+            p["memory_gb"] = 1.0
+        cluster_path = tmp_path / "cluster.yaml"
+        cluster_path.write_text(yaml.safe_dump(cluster))
+
+        args = _plan_args(str(tmp_path / "plan"))
+        # 替换 --cluster 指向缩小后的集群
+        i = args.index("--cluster")
+        args[i + 1] = str(cluster_path)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code != 0
+        assert "无法生成任何可行部署方案" in result.output
+        # 不应泄漏 traceback
+        assert "Traceback" not in result.output

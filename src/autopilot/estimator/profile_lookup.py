@@ -217,17 +217,22 @@ class ProfileLookup:
             candidates,
             key=lambda p: (abs(p.tp - tp), -p.maximum_decode_tokens_per_second),
         )
+        # 基准 profile 的 TP 可能不等于目标 TP（上一步放宽了 tp 约束）：先按
+        # TP 缩放，再叠加跨 GPU 的保守惩罚，避免不同目标 TP 得到相同吞吐。
+        tp_scaled = self._scale_tp(base, tp)
         return RuntimeProfile(
             gpu_type=gpu_type,
             backend=backend,
             precision=precision,
             tp=tp,
-            maximum_prefill_tokens_per_second=base.maximum_prefill_tokens_per_second
-            * 0.8,
-            maximum_decode_tokens_per_second=base.maximum_decode_tokens_per_second
-            * 0.8,
-            base_ttft_ms=base.base_ttft_ms * 1.2,
-            base_itl_ms=base.base_itl_ms * 1.2,
+            maximum_prefill_tokens_per_second=(
+                tp_scaled.maximum_prefill_tokens_per_second * 0.8
+            ),
+            maximum_decode_tokens_per_second=(
+                tp_scaled.maximum_decode_tokens_per_second * 0.8
+            ),
+            base_ttft_ms=tp_scaled.base_ttft_ms * 1.2,
+            base_itl_ms=tp_scaled.base_itl_ms * 1.2,
             runtime_memory_overhead_gb=base.runtime_memory_overhead_gb,
             communication_penalty=base.communication_penalty,
         )
