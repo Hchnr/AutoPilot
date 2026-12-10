@@ -138,3 +138,68 @@ class TestCliErrors:
         assert "Traceback" not in result.output
         # Click 包装后的错误前缀
         assert "Error" in result.output or "validation" in result.output.lower()
+
+
+class TestCliReconcileOutput:
+    """reconcile CLI 输出格式."""
+
+    def _write_inputs(self, tmp_path):
+        plan = tmp_path / "plan.yaml"
+        plan.write_text(
+            "gpu_pool: h800-sxm\n"
+            "gpu_type: H800-80GB\n"
+            "backend: vllm\n"
+            "replicas: 2\n"
+            "tensor_parallel: 1\n"
+            "pipeline_parallel: 1\n"
+            "precision: bf16\n"
+            "kv_cache_dtype: bf16\n"
+            "max_num_seqs: 8\n"
+            "max_num_batched_tokens: 8192\n"
+            "enable_prefix_cache: false\n"
+            "enable_chunked_prefill: false\n"
+            "slo_snapshot:\n"
+            "  objective: {primary: minimize_hourly_cost, secondary: maximize_goodput}\n"
+            "  constraints:\n"
+            "    p95_ttft_ms: 800\n"
+            "    p95_itl_ms: 45\n"
+            "    p99_e2e_ms: 8000\n"
+            "    minimum_quality_retention: 0.99\n"
+            "    minimum_capacity_headroom: 0.20\n"
+            "    maximum_gpu_count: 2\n"
+        )
+        telemetry = tmp_path / "telemetry.jsonl"
+        rows = []
+        for i in range(5):
+            rows.append(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                f'"request_rate": {1 + i * 3}, '
+                f'"queue_depth": {5 + i * 10}, '
+                '"p95_ttft_ms": 3000, "p95_itl_ms": 15, '
+                '"gpu_utilization": 0.7, "kv_cache_utilization": 0.5, '
+                '"oom_count": 0, "error_rate": 0.0'
+                "}"
+            )
+        telemetry.write_text("\n".join(rows) + "\n")
+        return plan, telemetry
+
+    def test_change_gpu_pool_target_placeholder(self, tmp_path):
+        """回归: change_gpu_pool 的 to_value 为空时，CLI 不应打印成 "-> "."""
+        plan, telemetry = self._write_inputs(tmp_path)
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "change_gpu_pool" in result.output
+        assert "-> " not in result.output.replace("-> (需人工指定目标池)", "")
+        assert "需人工指定目标池" in result.output

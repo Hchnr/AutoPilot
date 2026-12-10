@@ -119,9 +119,14 @@ def reconcile(plan_path, telemetry, slo_path, output):
         click.echo("无需调整：当前部署在可接受范围内。")
     else:
         for action in result.actions:
+            # change_gpu_pool 的目标池需人工选定，to_value 为空，避免打印成 "-> "
+            if action.to_value == "" and action.from_value != "":
+                change = f"{action.from_value} -> (需人工指定目标池)"
+            else:
+                change = f"{action.from_value} -> {action.to_value}"
             click.echo(
                 f"建议操作: {action.action} {action.field} "
-                f"{action.from_value} -> {action.to_value} "
+                f"{change} "
                 f"(risk={action.risk_level}, confidence={action.confidence:.2f})"
             )
     click.echo(f"输出目录: {output}")
