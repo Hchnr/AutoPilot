@@ -22,6 +22,7 @@ CONSECUTIVE_WINDOWS_SCALE_DOWN = 5
 KV_CACHE_HIGH_THRESHOLD = 0.90
 KV_CACHE_CRITICAL_THRESHOLD = 0.95
 GPU_UTIL_LOW_THRESHOLD = 0.25
+GPU_UTIL_HIGH_THRESHOLD = 0.90
 
 
 def decide_actions(
@@ -149,16 +150,34 @@ def decide_actions(
                 )
             )
     elif itl_violations >= CONSECUTIVE_WINDOWS_SCALE_UP:
-        candidates.append(
-            ReconcileAction(
-                action="scale_replicas",
-                field="replicas",
-                from_value=plan.replicas,
-                to_value=plan.replicas + 1,
-                reason=f"ITL SLO violated for {itl_violations} consecutive windows",
-                confidence=0.82,
+        # GPU 接近饱和 → 算力瓶颈，扩容；否则是单副本批处理过大拖慢 per-token
+        # 延迟，降低 max_num_seqs 更直接（与文档触发矩阵一致）
+        gpu_saturated = max(gpu_utils) > GPU_UTIL_HIGH_THRESHOLD
+        if not gpu_saturated and _can_adjust_batch(plan):
+            candidates.append(
+                ReconcileAction(
+                    action="adjust_max_num_seqs",
+                    field="max_num_seqs",
+                    from_value=plan.max_num_seqs,
+                    to_value=max(plan.max_num_seqs - 32, 16),
+                    reason=(
+                        f"ITL SLO violated for {itl_violations} consecutive windows "
+                        "at moderate GPU utilization, reducing batch to lower per-token latency"
+                    ),
+                    confidence=0.80,
+                )
             )
-        )
+        else:
+            candidates.append(
+                ReconcileAction(
+                    action="scale_replicas",
+                    field="replicas",
+                    from_value=plan.replicas,
+                    to_value=plan.replicas + 1,
+                    reason=f"ITL SLO violated for {itl_violations} consecutive windows",
+                    confidence=0.82,
+                )
+            )
 
     # 4. KV Cache 偏高（优化，切换 FP8）
     if avg_kv > KV_CACHE_HIGH_THRESHOLD and plan.kv_cache_dtype != "fp8":

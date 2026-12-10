@@ -258,6 +258,24 @@ class TestQueueDepthTrend:
 class TestDecisionPriority:
     """决策优先级与 SLO 同源测试集."""
 
+    def test_itl_violation_low_gpu_reduces_batch(self, current_plan):
+        """验证: ITL 违反且 GPU 未饱和时，降低并发以拉低 per-token 延迟."""
+        telemetry = _make_telemetry(count=3, itl=90, gpu_util=0.6)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "adjust_max_num_seqs"
+        assert actions[0].to_value < current_plan.max_num_seqs
+
+    def test_itl_violation_high_gpu_scales_up(self, current_plan):
+        """验证: ITL 违反且 GPU 接近饱和(>0.9)时，扩容而非降并发."""
+        telemetry = _make_telemetry(count=3, itl=90, gpu_util=0.95)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+        assert actions[0].to_value == current_plan.replicas + 1
+
     def test_oom_takes_priority_over_ttft(self, current_plan):
         """OOM 与 TTFT 违反同时存在时，应走 OOM 的激进分支（优先级最高）."""
         telemetry = _make_telemetry(count=5, ttft=920, oom=1)

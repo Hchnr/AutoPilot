@@ -201,7 +201,7 @@ for gpu_pool in cluster.gpu_pools:
 | 信号 | 持续窗口 | 动作 | 风险等级 |
 |------|----------|------|----------|
 | TTFT > SLO（queue_depth 增长则优先扩容，否则降并发） | ≥3 | adjust_max_num_seqs 或 scale_replicas +1 | low/medium |
-| ITL > SLO, GPU util > 0.9 | ≥3 | scale_replicas +1 或 reduce max_num_seqs | medium |
+| ITL > SLO（GPU util > 0.9 则扩容，否则降并发） | ≥3 | scale_replicas +1 或 reduce max_num_seqs | low/medium |
 | KV Cache util > 0.95 | ≥2 | reduce max_num_seqs 或 reduce max_model_len | medium |
 | OOM count > 0 | ≥1 | reduce max_num_seqs, 紧急 | high |
 | GPU util < 0.25（连续）, 无 SLO 违规 | ≥5 | scale_replicas -1 | low |
