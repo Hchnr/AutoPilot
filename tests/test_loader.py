@@ -527,6 +527,79 @@ class TestBackendKvCacheDtypes:
             self._load([])
 
 
+class TestBackendsConfigStructure:
+    """backends.yaml 结构非法时应给出清晰 ValueError 而非裸 TypeError/AttributeError.
+
+    回归: ``BackendsConfig.from_dict`` 假设 ``backends`` 是「名称 -> 映射」，
+    遇到 ``vllm:``（值为 null）、``backends:`` 为列表或 null 时会以
+    裸 ``TypeError``/``AttributeError`` 崩溃；CLI 只捕获 ``ValueError``，
+    导致真实使用打印 traceback 而非友好错误。
+    """
+
+    def test_null_backend_spec_rejected(self, tmp_path):
+        from autopilot.loader import load_backends
+
+        p = tmp_path / "backends.yaml"
+        p.write_text("backends:\n  vllm:\n")
+        with pytest.raises(ValueError):
+            load_backends(p)
+
+    def test_list_backend_spec_rejected(self, tmp_path):
+        from autopilot.loader import load_backends
+
+        p = tmp_path / "backends.yaml"
+        p.write_text("backends:\n  vllm:\n    - a\n")
+        with pytest.raises(ValueError):
+            load_backends(p)
+
+    def test_list_backends_rejected(self, tmp_path):
+        from autopilot.loader import load_backends
+
+        p = tmp_path / "backends.yaml"
+        p.write_text("backends:\n  - vllm\n")
+        with pytest.raises(ValueError):
+            load_backends(p)
+
+    def test_null_backends_rejected(self, tmp_path):
+        from autopilot.loader import load_backends
+
+        p = tmp_path / "backends.yaml"
+        p.write_text("backends: null\n")
+        with pytest.raises(ValueError):
+            load_backends(p)
+
+    def test_malformed_backends_via_cli_no_traceback(self, tmp_path):
+        """回归: 真实 CLI 调用中结构非法应报清晰错误而非 traceback."""
+        from click.testing import CliRunner
+
+        from autopilot.cli import main
+
+        ex = tmp_path
+        (ex / "backends.yaml").write_text("backends:\n  vllm:\n")
+        result = CliRunner().invoke(
+            main,
+            [
+                "plan",
+                "--model",
+                "examples/scenario_1_customer_service/model.yaml",
+                "--cluster",
+                "examples/scenario_1_customer_service/cluster.yaml",
+                "--backends",
+                str(ex / "backends.yaml"),
+                "--traffic",
+                "examples/scenario_1_customer_service/traffic.jsonl",
+                "--profiles",
+                "examples/scenario_1_customer_service/runtime_profiles.yaml",
+                "--slo",
+                "examples/scenario_1_customer_service/slo.yaml",
+                "--output",
+                str(ex / "out"),
+            ],
+        )
+        assert result.exit_code != 0
+        assert "Traceback" not in result.output
+
+
 class TestProfilesUniqueKeys:
     """运行画像匹配键唯一性校验."""
 

@@ -85,9 +85,25 @@ class BackendsConfig(BaseModel):
 
     @classmethod
     def from_dict(cls, data: dict) -> "BackendsConfig":
-        """从 YAML dict 构建，自动为每个 backend 注入 name 字段."""
+        """从 YAML dict 构建，自动为每个 backend 注入 name 字段.
+
+        结构非法（``backends`` 非映射，或某个后端配置非映射，如 ``vllm:`` 留空）
+        时抛出清晰的 ``ValueError``：此前会以裸 ``AttributeError``/``TypeError``
+        崩溃，而 CLI 只捕获 ``ValueError``，导致真实使用时打印 traceback 而非
+        友好错误。
+        """
+        raw = data.get("backends", {})
+        if not isinstance(raw, dict):
+            raise ValueError(
+                f"backends 应为「名称 -> 后端配置」的映射(dict)，"
+                f"实际 {type(raw).__name__}"
+            )
         backends = {}
-        for name, spec in data.get("backends", {}).items():
-            spec["name"] = name
-            backends[name] = BackendSpec(**spec)
+        for name, spec in raw.items():
+            if not isinstance(spec, dict):
+                raise ValueError(
+                    f"backend {name!r} 的配置应为映射(dict)，"
+                    f"实际 {type(spec).__name__}"
+                )
+            backends[name] = BackendSpec(**{**spec, "name": name})
         return cls(backends=backends)
