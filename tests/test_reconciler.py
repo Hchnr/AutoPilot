@@ -28,6 +28,24 @@ def current_plan():
     )
 
 
+def _build_plan(precision: str, kv_cache_dtype: str) -> DeploymentPlan:
+    """构造指定权重精度/KV dtype 的计划，用于 KV 切换判定测试."""
+    return DeploymentPlan(
+        gpu_pool="h800",
+        gpu_type="H800-80GB",
+        backend="vllm",
+        replicas=2,
+        tensor_parallel=4,
+        pipeline_parallel=1,
+        precision=precision,
+        kv_cache_dtype=kv_cache_dtype,
+        max_num_seqs=64,
+        max_num_batched_tokens=8192,
+        enable_prefix_cache=True,
+        enable_chunked_prefill=True,
+    )
+
+
 def _make_telemetry(
     count: int = 5,
     ttft: float = 500,
@@ -515,3 +533,32 @@ class TestDecisionPriority:
         analysis = analyze_telemetry(telemetry)
         actions = decide_actions(plan, telemetry, analysis)
         assert all(a.action != "change_kv_cache_dtype" for a in actions)
+
+    def test_int8_kv_high_is_noop(self):
+        """验证: int8 KV 与 fp8 同为 1 字节，切到 fp8 不省显存 → 不产出空操作."""
+        plan = _build_plan(precision="int8", kv_cache_dtype="int8")
+        telemetry = _make_telemetry(count=1, kv_util=0.92)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert all(a.action != "change_kv_cache_dtype" for a in actions)
+
+    def test_int4_kv_high_not_switched_to_fp8(self):
+        """验证: int4 KV(0.5B) 切到 fp8(1B) 会翻倍占用 → 不应产出该操作.
+
+        回归: 此前只判断 != fp8，int4 也会被建议切到 fp8，反而加剧显存压力。
+        """
+        plan = _build_plan(precision="int4", kv_cache_dtype="int4")
+        telemetry = _make_telemetry(count=1, kv_util=0.92)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert all(a.action != "change_kv_cache_dtype" for a in actions)
+
+    def test_bf16_kv_high_switches_to_fp8(self):
+        """验证: bf16 KV(2B) 切到 fp8(1B) 确实省显存 → 应产出切换操作."""
+        plan = _build_plan(precision="bf16", kv_cache_dtype="bf16")
+        telemetry = _make_telemetry(count=1, kv_util=0.92)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "change_kv_cache_dtype"
+        assert actions[0].to_value == "fp8"

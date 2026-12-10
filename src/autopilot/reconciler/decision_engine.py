@@ -2,12 +2,16 @@
 
 import logging
 
+from autopilot.estimator.memory import KV_DTYPE_BYTES
 from autopilot.models import DeploymentPlan, ReconcileAction
 from autopilot.models.slo import SloConstraints
 from autopilot.models.telemetry import TelemetryRecord
 from autopilot.reconciler.safeguards import SafeguardEngine
 
 logger = logging.getLogger(__name__)
+
+# fp8 KV 的每元素字节数；仅当现有 KV dtype 占用更多字节时切换才省显存
+_FP8_KV_BYTES = KV_DTYPE_BYTES["fp8"]
 
 
 # 默认 SLO（当未提供 slo 配置时使用的保守缺省值）
@@ -174,8 +178,12 @@ def decide_actions(
             )
 
     # 4. KV Cache 偏高（优化，切换 FP8）
-    # 注意 auto 跟随模型权重精度：fp8 权重下 auto 已等价于 fp8，切换是空操作
-    if avg_kv > KV_CACHE_HIGH_THRESHOLD and _effective_kv_dtype(plan) != "fp8":
+    # 仅当现有 KV dtype 每元素占用比 fp8 更多时才切换：
+    # - auto 跟随权重精度，fp8 权重下 auto≡fp8（空操作）
+    # - int8 与 fp8 同为 1 字节（空操作）
+    # - int4 仅 0.5 字节，切到 fp8 会翻倍占用（有害）
+    current_kv_bytes = KV_DTYPE_BYTES.get(_effective_kv_dtype(plan), 2.0)
+    if avg_kv > KV_CACHE_HIGH_THRESHOLD and current_kv_bytes > _FP8_KV_BYTES:
         candidates.append(
             ReconcileAction(
                 action="change_kv_cache_dtype",
