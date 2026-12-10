@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 314 个测试，主链路有 E2E 覆盖，覆盖率 97%
+# 315 个测试，主链路有 E2E 覆盖，覆盖率 97%
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -172,6 +172,7 @@ python -m mypy  # 类型检查门禁
 |------|----------|
 | `test_cooldown_blocks_action` | 冷却期内（距上次操作 <3 窗口）阻止新操作 |
 | `test_cooldown_allows_after_period` | 冷却期后（距上次操作 ≥3 窗口）允许操作 |
+| `test_cooldown_boundary_exactly_three_windows` | 冷却边界恰为 3 窗口（delta=2 阻断、delta=3 放行） |
 | `test_no_previous_action_allowed` | 无历史操作时允许操作 |
 | `test_single_action_per_cycle` | 同一周期第二个操作被拒绝 |
 

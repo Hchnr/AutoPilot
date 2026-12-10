@@ -43,6 +43,22 @@ class TestSafeguards:
         action = _make_action()
         assert engine.is_allowed(action) is True
 
+    def test_cooldown_boundary_exactly_three_windows(self):
+        """验证: 冷却边界恰为 3 窗口 — 距上次操作 3 窗口即允许，2 窗口仍阻断.
+
+        回归: 文档曾把「操作窗口后的 3 个窗口」都算作冷却（等价 4 窗口），
+        与代码/plan.md/testing.md 的「至少经过 3 个窗口」语义矛盾。这里把边界
+        钉死，避免实现与文档再次漂移。
+        """
+        blocked = SafeguardEngine(
+            cooldown_windows=3, last_action_window=6, current_window=8
+        )
+        assert blocked.is_allowed(_make_action()) is False  # delta=2
+        allowed = SafeguardEngine(
+            cooldown_windows=3, last_action_window=6, current_window=9
+        )
+        assert allowed.is_allowed(_make_action()) is True  # delta=3
+
     def test_no_previous_action_allowed(self):
         """验证: 无之前操作时允许."""
         engine = SafeguardEngine(
