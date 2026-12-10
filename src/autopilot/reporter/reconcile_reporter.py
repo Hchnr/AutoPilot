@@ -99,7 +99,9 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
     lines.append(
         "- Scale-down operations require more consecutive windows of low utilization"
     )
-    lines.append("- High-risk changes (TP/PP/precision) require manual confirmation")
+    lines.append(
+        "- High-risk changes (TP / PP / precision / GPU pool) require manual confirmation"
+    )
     lines.append("- A cooldown period is enforced between consecutive actions")
     lines.append("")
 

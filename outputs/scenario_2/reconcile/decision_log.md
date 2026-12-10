@@ -28,5 +28,5 @@
 
 - Actions are limited to one per reconcile cycle to avoid compounding changes
 - Scale-down operations require more consecutive windows of low utilization
-- High-risk changes (TP/PP/precision) require manual confirmation
+- High-risk changes (TP / PP / precision / GPU pool) require manual confirmation
 - A cooldown period is enforced between consecutive actions
