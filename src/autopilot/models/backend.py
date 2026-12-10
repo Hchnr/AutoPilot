@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 
 class BackendSpec(BaseModel):
@@ -20,6 +20,24 @@ class BackendSpec(BaseModel):
     constraints: list[str] = []
     # 保留字段：仅作文档化声明，当前代码不注入后端默认参数
     default_args: dict[str, Any] = {}
+
+    @field_validator("tp_values", "pp_values")
+    @classmethod
+    def validate_positive_parallelism(cls, v: list[int]) -> list[int]:
+        """TP/PP 必须为正整数：候选生成器会据此做整除/取模，0 会导致除零."""
+        if not v:
+            raise ValueError("TP/PP 取值列表不能为空")
+        for x in v:
+            if x < 1:
+                raise ValueError(f"TP/PP 取值必须 >= 1，实际: {x}")
+        return v
+
+    @field_validator("supported_precisions")
+    @classmethod
+    def validate_non_empty_precisions(cls, v: list[str]) -> list[str]:
+        if not v:
+            raise ValueError("supported_precisions 不能为空")
+        return v
 
 
 class BackendsConfig(BaseModel):

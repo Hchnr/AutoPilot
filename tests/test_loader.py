@@ -119,3 +119,37 @@ class TestModelSpecParameterCount:
         with pytest.raises(ValidationError):
             self._make(parameter_count=bad)
 
+
+class TestBackendParallelismValidation:
+    """后端 TP/PP 取值的加载期校验."""
+
+    def _load(self, tp_values, pp_values=None):
+        from autopilot.models import BackendsConfig
+
+        return BackendsConfig.from_dict(
+            {
+                "backends": {
+                    "vllm": {
+                        "supported_precisions": ["bf16"],
+                        "tp_values": tp_values,
+                        "pp_values": pp_values if pp_values is not None else [1],
+                    }
+                }
+            }
+        )
+
+    def test_valid_values_accepted(self):
+        cfg = self._load([1, 2, 4], [1, 2])
+        assert cfg.backends["vllm"].tp_values == [1, 2, 4]
+
+    @pytest.mark.parametrize("bad_tp", [[0], [1, 0], [], [-1]])
+    def test_invalid_tp_rejected(self, bad_tp):
+        """TP=0 会导致候选生成器取模除零，应在加载期拒绝."""
+        with pytest.raises(ValidationError):
+            self._load(bad_tp)
+
+    @pytest.mark.parametrize("bad_pp", [[0], []])
+    def test_invalid_pp_rejected(self, bad_pp):
+        with pytest.raises(ValidationError):
+            self._load([1, 2], bad_pp)
+
