@@ -1,6 +1,6 @@
 """部署方案数据结构."""
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class DeploymentPlan(BaseModel):
@@ -10,19 +10,19 @@ class DeploymentPlan(BaseModel):
     gpu_type: str
     backend: str
 
-    replicas: int
-    tensor_parallel: int
-    pipeline_parallel: int
+    replicas: int = Field(ge=1)
+    tensor_parallel: int = Field(ge=1)
+    pipeline_parallel: int = Field(ge=1)
 
     precision: str
     kv_cache_dtype: str
 
-    max_num_seqs: int
-    max_num_batched_tokens: int
+    max_num_seqs: int = Field(ge=1)
+    max_num_batched_tokens: int = Field(ge=1)
 
     enable_prefix_cache: bool
     enable_chunked_prefill: bool
-    prefill_chunk_size: int = 2048
+    prefill_chunk_size: int = Field(default=2048, ge=1)
 
     # 估算指标
     estimated_hourly_cost: float = 0.0

@@ -18,7 +18,7 @@
     "estimated_capacity_headroom": 0.9680618888888889,
     "estimated_p95_ttft_ms": 277.40666666666675,
     "estimated_p95_itl_ms": 16.0,
-    "score": 0.8817150912280701,
+    "score": 0.8752319976608186,
     "confidence": 1.0,
     "rationale": {
       "tp": "TP=4，将模型切分到 4 张 GPU，减少单卡显存压力；NVLink 互联支持大 TP 的高效通信",
@@ -46,7 +46,7 @@
     "estimated_capacity_headroom": 0.9616742666666667,
     "estimated_p95_ttft_ms": 316.88800000000003,
     "estimated_p95_itl_ms": 17.0,
-    "score": 0.8758054778947368,
+    "score": 0.8681643621052632,
     "confidence": 1.0,
     "rationale": {
       "tp": "TP=4，将模型切分到 4 张 GPU，减少单卡显存压力；NVLink 互联支持大 TP 的高效通信",
@@ -74,7 +74,7 @@
     "estimated_capacity_headroom": 0.9616742666666667,
     "estimated_p95_ttft_ms": 316.88800000000003,
     "estimated_p95_itl_ms": 17.0,
-    "score": 0.8758054778947368,
+    "score": 0.8681643621052632,
     "confidence": 1.0,
     "rationale": {
       "tp": "TP=4，将模型切分到 4 张 GPU，减少单卡显存压力；NVLink 互联支持大 TP 的高效通信",

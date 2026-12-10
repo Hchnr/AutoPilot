@@ -38,7 +38,7 @@
 
 ## Scoring Breakdown
 
-- Overall score: 0.8610
+- Overall score: 0.8538
 - Optimization objective: minimize_hourly_cost
 - Confidence: 1.00
 
@@ -75,9 +75,9 @@
 
 | # | GPU Pool | Backend | TP | PP | Precision | Replicas | Cost/hr | Score | Trade-off |
 |---|----------|---------|----|----|-----------|----------|---------|-------|-----------|
-| 1 | h800-sxm | vllm | 4 | 1 | fp8 | 1 | $14.0 | 0.861 | similar profile |
-| 2 | h800-sxm | sglang | 4 | 1 | bf16 | 1 | $14.0 | 0.855 | higher latency |
-| 3 | h800-sxm | sglang | 4 | 1 | bf16 | 1 | $14.0 | 0.855 | higher latency |
+| 1 | h800-sxm | vllm | 4 | 1 | fp8 | 1 | $14.0 | 0.854 | similar profile |
+| 2 | h800-sxm | sglang | 4 | 1 | bf16 | 1 | $14.0 | 0.847 | higher latency |
+| 3 | h800-sxm | sglang | 4 | 1 | bf16 | 1 | $14.0 | 0.847 | higher latency |
 
 ## Confidence Assessment
 

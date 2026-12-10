@@ -182,8 +182,8 @@ pytest tests/ -v --cov=autopilot
 | `test_classify_risk_change_precision` | change_precision → high, restart=True |
 | `test_classify_risk_change_gpu_pool` | change_gpu_pool → high, restart=True |
 | `test_classify_risk_change_tp` | change_tp → high, restart=True |
-| `test_classify_risk_change_kv_cache` | change_kv_cache_dtype → high, restart=True |
-| `test_classify_risk_adjust_batch` | adjust_max_num_seqs → medium, restart=False |
+| `test_classify_risk_change_kv_cache` | change_kv_cache_dtype → medium, restart=True |
+| `test_classify_risk_adjust_batch` | adjust_max_num_seqs → low, restart=False |
 
 **验证思路**: 逐类型验证风险分级和重启标记，确保高风险操作不会被静默执行。
 

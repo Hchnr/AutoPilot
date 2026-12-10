@@ -220,6 +220,23 @@ class TestScorer:
         # 严格 SLO 下应过滤大部分或全部方案
         assert len(ranked) < len(candidates)
 
+    def test_low_confidence_still_pruned_by_slo(self, profiles, cluster, workload):
+        """验证: 低置信度(scaled=0.5)方案也必须受 SLO 硬约束约束（不得免检）."""
+        # 仅提供 tp=4 exact profile；请求 tp=2 会走跨 GPU 缩放 → confidence=0.5
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                p95_ttft_ms=50, p95_itl_ms=5, minimum_capacity_headroom=0.0
+            ),
+        )
+        profile_lookup = ProfileLookup(profiles=profiles)
+        # tp=2 无 exact/interpolated profile → scaled, conf=0.5；且 SLO 极严格
+        plan = _make_plan(tensor_parallel=2)
+        ranked = score_and_rank([plan], workload, slo, profile_lookup, cluster)
+        assert plan.confidence == 0.5
+        # 即便置信度低，超 SLO 也必须被淘汰
+        assert ranked == []
+
     def test_goodput_ranking_differs_from_cost(self, profiles, cluster):
         """验证: maximize_goodput 和 minimize_cost 目标下排序可能不同."""
         cost_slo = SloConfig(
@@ -253,23 +270,30 @@ class TestScorer:
             has_time_pattern=False,
         )
         profile_lookup = ProfileLookup(profiles=profiles)
-        candidates = [_make_plan(replicas=1), _make_plan(replicas=2)]
 
+        # 注意：score_and_rank 会就地写入 plan.score，两次调用必须使用独立实例
         ranked_cost = score_and_rank(
-            candidates, workload, cost_slo, profile_lookup, cluster
+            [_make_plan(replicas=1), _make_plan(replicas=2)],
+            workload,
+            cost_slo,
+            profile_lookup,
+            cluster,
         )
         ranked_goodput = score_and_rank(
-            candidates, workload, goodput_slo, profile_lookup, cluster
+            [_make_plan(replicas=1), _make_plan(replicas=2)],
+            workload,
+            goodput_slo,
+            profile_lookup,
+            cluster,
         )
 
-        if len(ranked_cost) >= 2 and len(ranked_goodput) >= 2:
-            # minimize_cost 应更偏好 1 副本（便宜）
-            assert (
-                ranked_cost[0].estimated_hourly_cost
-                <= ranked_cost[1].estimated_hourly_cost
-            )
-            # goodput 目标下，2 副本分数差距应不大于 cost 目标下
-            # （因为 goodput 更看重余量和延迟，降低了成本权重）
-            cost_gap = ranked_cost[0].score - ranked_cost[1].score
-            goodput_gap = ranked_goodput[0].score - ranked_goodput[1].score
-            assert goodput_gap <= cost_gap
+        assert len(ranked_cost) == 2
+        assert len(ranked_goodput) == 2
+
+        # minimize_cost 应更偏好 1 副本（便宜）
+        assert ranked_cost[0].estimated_hourly_cost <= ranked_cost[1].estimated_hourly_cost
+
+        # goodput 目标下调低了对成本的权重，1/2 副本的分数差距应小于 cost 目标
+        cost_gap = ranked_cost[0].score - ranked_cost[1].score
+        goodput_gap = ranked_goodput[0].score - ranked_goodput[1].score
+        assert goodput_gap < cost_gap

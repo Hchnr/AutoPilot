@@ -27,6 +27,7 @@ MEDIUM_RISK_ACTIONS = {
 # 低风险操作：无需重启，可立即回滚
 LOW_RISK_ACTIONS = {
     "scale_replicas",
+    "adjust_max_num_seqs",
 }
 
 

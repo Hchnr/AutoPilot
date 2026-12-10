@@ -1,18 +1,20 @@
 """SLO 约束定义."""
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class SloConstraints(BaseModel):
     """延迟和资源约束."""
 
-    p95_ttft_ms: float = 1000.0
-    p95_itl_ms: float = 50.0
-    p99_e2e_ms: float = 10000.0
+    model_config = ConfigDict(extra="forbid")
 
-    minimum_quality_retention: float = 0.99
-    minimum_capacity_headroom: float = 0.20
-    maximum_gpu_count: int = 16
+    p95_ttft_ms: float = Field(default=1000.0, gt=0)
+    p95_itl_ms: float = Field(default=50.0, gt=0)
+    p99_e2e_ms: float = Field(default=10000.0, gt=0)
+
+    minimum_quality_retention: float = Field(default=0.99, ge=0, le=1)
+    minimum_capacity_headroom: float = Field(default=0.20, ge=0, le=1)
+    maximum_gpu_count: int = Field(default=16, ge=1)
 
 
 class SloObjective(BaseModel):

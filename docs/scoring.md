@@ -37,7 +37,7 @@ GPU 池 × 后端 × 精度 × TP × PP × KV Cache 精度
   - 限制在 2048 到 16384 之间
 - **enable_prefix_cache**：仅当 prefix 覆盖率 > 30% 且复用率 > 30%
 - **enable_chunked_prefill**：当输入 P90 > 2048 tokens
-- **prefill_chunk_size**：根据输入 P50 选择 4096 / 2048 / 1024
+- **prefill_chunk_size**：根据输入 P50 选择 4096 / 2048 / 1024；prefill-heavy 场景下调一档以降低 TTFT 阻塞
 
 ### 副本数估算
 

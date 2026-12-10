@@ -145,8 +145,8 @@ def score_and_rank(
         plan.estimated_p95_itl_ms = est_itl
         plan.confidence = confidence
 
-        # 硬约束: SLO
-        if est_ttft > constraints.p95_ttft_ms and confidence > 0.5:
+        # 硬约束: SLO（无论置信度高低都必须满足，低置信度只降分不免检）
+        if est_ttft > constraints.p95_ttft_ms:
             logger.debug(
                 "方案淘汰(TTFT超SLO): pool=%s tp=%d ttft=%.0f>%.0f",
                 plan.gpu_pool,
@@ -155,7 +155,7 @@ def score_and_rank(
                 constraints.p95_ttft_ms,
             )
             continue
-        if est_itl > constraints.p95_itl_ms and confidence > 0.5:
+        if est_itl > constraints.p95_itl_ms:
             logger.debug(
                 "方案淘汰(ITL超SLO): pool=%s tp=%d itl=%.0f>%.0f",
                 plan.gpu_pool,
@@ -176,7 +176,7 @@ def score_and_rank(
         plan.estimated_capacity_headroom = headroom
 
         # 容量余量硬约束
-        if headroom < constraints.minimum_capacity_headroom and confidence > 0.5:
+        if headroom < constraints.minimum_capacity_headroom:
             logger.debug(
                 "方案淘汰(容量余量不足): pool=%s tp=%d headroom=%.2f<%.2f",
                 plan.gpu_pool,
@@ -196,21 +196,24 @@ def score_and_rank(
         itl_margin = max(0, 1.0 - est_itl / constraints.p95_itl_ms)
         latency_score = (ttft_margin + itl_margin) / 2.0
 
-        # 权重取决于优化目标
+        # 权重取决于优化目标；latency-sensitive 流量额外提升延迟权重
         if slo.objective.primary == "minimize_hourly_cost":
-            score = (
-                cost_score * 0.5
-                + headroom_score * 0.2
-                + latency_score * 0.2
-                + confidence * 0.1
-            )
+            w_cost, w_head, w_lat, w_conf = 0.5, 0.2, 0.2, 0.1
         else:  # maximize_goodput
-            score = (
-                latency_score * 0.4
-                + headroom_score * 0.3
-                + cost_score * 0.2
-                + confidence * 0.1
-            )
+            w_cost, w_head, w_lat, w_conf = 0.2, 0.3, 0.4, 0.1
+
+        if workload.is_latency_sensitive:
+            # 从成本/余量里各让渡 0.05 给延迟
+            shift = min(0.05, w_cost)
+            w_cost -= shift
+            w_lat += shift
+
+        score = (
+            cost_score * w_cost
+            + headroom_score * w_head
+            + latency_score * w_lat
+            + confidence * w_conf
+        )
 
         plan.score = score
 

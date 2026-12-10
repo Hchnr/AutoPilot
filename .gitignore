@@ -7,6 +7,9 @@ outputs/*
 !outputs/scenario_2/
 !outputs/scenario_3/
 
+# Reconcile 跨周期运行状态（运行时产物，不应纳入版本控制）
+reconcile_state.json
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]

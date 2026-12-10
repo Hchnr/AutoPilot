@@ -69,8 +69,16 @@ def _decide_chunked_prefill(workload: WorkloadSummary) -> bool:
 
 
 def _decide_prefill_chunk_size(workload: WorkloadSummary) -> int:
-    """决定 prefill chunk size."""
+    """决定 prefill chunk size.
+
+    prefill-heavy 场景下使用更小的分块，降低超长输入对首 token 延迟(TTFT)的阻塞；
+    decode-heavy 场景用较大的分块提升吞吐。
+    """
     p50 = workload.input_tokens_p50
+    if workload.is_prefill_heavy:
+        if p50 > 4096:
+            return 2048
+        return 1024
     if p50 > 4096:
         return 4096
     elif p50 > 2048:

@@ -29,6 +29,12 @@ def load_yaml(path: str | Path) -> dict:
             data = yaml.safe_load(f)
     except yaml.YAMLError as e:
         raise InputLoadError(f"解析 YAML 失败: {path}: {e}") from e
+    if data is None:
+        raise InputLoadError(f"文件为空或内容为 null: {path}")
+    if not isinstance(data, dict):
+        raise InputLoadError(
+            f"YAML 顶层应为映射(dict): {path} (实际 {type(data).__name__})"
+        )
     return data
 
 
@@ -87,9 +93,15 @@ def load_slo(path: str | Path) -> SloConfig:
 
 
 def load_telemetry(path: str | Path) -> list[TelemetryRecord]:
-    """加载 Telemetry 数据."""
+    """加载 Telemetry 数据，按时间戳升序排序.
+
+    决策引擎的「连续窗口」与窗口序号推算都依赖时间顺序，
+    这里统一排序，避免输入乱序导致误判。
+    """
     records = load_jsonl(path)
-    return [TelemetryRecord(**r) for r in records]
+    telemetry = [TelemetryRecord(**r) for r in records]
+    telemetry.sort(key=lambda t: t.timestamp)
+    return telemetry
 
 
 def load_deployment_plan(path: str | Path) -> DeploymentPlan:

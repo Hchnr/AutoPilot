@@ -1,6 +1,6 @@
 """GPU 集群资源定义."""
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class GpuPool(BaseModel):
@@ -8,10 +8,10 @@ class GpuPool(BaseModel):
 
     id: str
     gpu_type: str  # e.g. "H800-80GB"
-    count: int
-    memory_gb: float
+    count: int = Field(ge=1)
+    memory_gb: float = Field(gt=0)
     topology: str  # "nvlink" | "pcie"
-    hourly_cost_per_gpu: float
+    hourly_cost_per_gpu: float = Field(ge=0)
 
 
 class ClusterSpec(BaseModel):

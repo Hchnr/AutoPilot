@@ -90,10 +90,10 @@ class TestSafeguards:
         assert action.requires_restart is True
 
     def test_classify_risk_adjust_batch(self):
-        """验证: 调整 batch 参数是中等风险."""
+        """验证: 调整 batch 参数是低风险（无需重启，可立即回滚）."""
         action = _make_action(action="adjust_max_num_seqs")
         SafeguardEngine.classify_risk(action)
-        assert action.risk_level == "medium"
+        assert action.risk_level == "low"
         assert action.requires_restart is False
 
     def test_classify_risk_change_gpu_pool(self):

@@ -37,14 +37,18 @@ def _compute_rps(records: list[TrafficRecord], window_ms: int = 60_000) -> dict:
 
     avg_rps = len(records) / duration_s
 
-    # 按窗口分桶计算峰值
+    # 按窗口分桶计算峰值；首/末桶按真实跨度归一化，避免系统性低估
     buckets: defaultdict[int, int] = defaultdict(int)
     for ts in timestamps:
         bucket_id = (ts - min_ts) // window_ms
         buckets[bucket_id] += 1
 
-    window_s = window_ms / 1000.0
-    window_rps_values = [count / window_s for count in buckets.values()]
+    window_rps_values = []
+    for bucket_id, count in buckets.items():
+        bucket_start_ms = min_ts + bucket_id * window_ms
+        bucket_end_ms = min(bucket_start_ms + window_ms, max_ts)
+        span_s = max((bucket_end_ms - bucket_start_ms) / 1000.0, 1e-6)
+        window_rps_values.append(count / span_s)
     peak_rps = max(window_rps_values) if window_rps_values else avg_rps
     burst_ratio = peak_rps / avg_rps if avg_rps > 0 else 1.0
 

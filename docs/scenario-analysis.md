@@ -30,7 +30,7 @@
 | 副本数 | 1 | 1 | 1 |
 | Prefix Cache | ✅ 启用 | ❌ 关闭 | ✅ 启用 |
 | Chunked Prefill | ✅ 启用 | ❌ 关闭 | ✅ 启用 |
-| Prefill Chunk Size | 2048 | 1024 | 1024 |
+| Prefill Chunk Size | 1024 | 1024 | 1024 |
 | max_num_batched_tokens | 16384 | 6104 | 16384 |
 | max_num_seqs | 16 | 16 | 16 |
 | KV Cache Dtype | auto (bf16) | auto (bf16) | auto (bf16) |
@@ -57,7 +57,7 @@
 **决策逻辑**：
 1. **Prefix Cache 启用** — 覆盖率 100% + 复用率 99%，几乎所有请求都命中缓存，大幅节省 prefill 计算
 2. **Chunked Prefill 启用** — 输入 P90=4668 远超 2048 阈值，需要分块处理避免单次 prefill 阻塞 decode
-3. **Prefill Chunk Size=2048** — 输入 P50=3568 > 2048，选择较大分块以平衡 prefill 吞吐和 decode 延迟
+3. **Prefill Chunk Size=1024** — 流量为 prefill-heavy（输入远大于输出），选用较小分块以降低超长输入对 TTFT 的阻塞
 4. **Reconcile 扩容** — Telemetry 显示 TTFT 连续违反 SLO（800ms），单副本在流量高峰时吞吐不足
 
 **为什么选 H800 而非 L40S**：TTFT SLO 仅 800ms，L40S PCIe 通信惩罚 1.4× + 更低 prefill 吞吐会使 TTFT 从 285ms 升至 ~784ms，逼近 SLO 边界且无余量。
@@ -82,7 +82,7 @@
 **决策逻辑**：
 1. **Prefix Cache 启用** — 覆盖率 51% + 复用率 99%，超过半数请求可受益且命中率极高
 2. **Chunked Prefill 启用** — 输入 P90=4487 > 2048，长尾请求需要分块
-3. **Prefill Chunk Size=1024** — 输入 P50=1281 接近 1024，选择较小分块以更好地交错 decode
+3. **Prefill Chunk Size=1024** — prefill-heavy 场景选用较小分块以更好地交错 decode
 4. **显存最高（24.2 GB）** — 输入 P99=5751 + 输出 P99=2987，context_length 估算最大
 5. **Reconcile 无操作** — SLO 宽松（TTFT 1500ms），容量余量 96.8%
 
