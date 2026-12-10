@@ -379,10 +379,7 @@ def _generate_rationale(
         rationale["pp"] = "PP=1，模型规模在 TP 切分后单卡可容纳，无需流水线"
 
     # Precision
-    if plan.precision == "fp8":
-        rationale["precision"] = "使用 FP8 量化，显存减半且质量损失极小(~0.5%)"
-    else:
-        rationale["precision"] = "使用 BF16 全精度，保证最高推理质量"
+    rationale["precision"] = _precision_rationale(plan.precision)
 
     # Prefix cache
     if plan.enable_prefix_cache:
@@ -403,6 +400,17 @@ def _generate_rationale(
 def _prefix_coverage(workload: WorkloadSummary) -> float:
     """携带 prefix 的请求占比."""
     return workload.requests_with_prefix / max(workload.total_requests, 1)
+
+
+def _precision_rationale(precision: str) -> str:
+    """按实际精度给出理由，避免把 int8/int4/fp16 一律误述为「BF16 全精度」."""
+    if precision == "fp8":
+        return "使用 FP8 量化，显存减半且质量损失极小(~0.5%)"
+    if precision == "bf16":
+        return "使用 BF16 全精度，保证最高推理质量"
+    if precision == "fp16":
+        return "使用 FP16 精度，与 BF16 显存占用相同，数值范围略小"
+    return f"使用 {precision.upper()} 量化，显存进一步压缩，需关注质量保持率"
 
 
 def _disabled_prefix_cache_reason(workload: WorkloadSummary) -> str:

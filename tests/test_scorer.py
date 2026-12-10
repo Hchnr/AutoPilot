@@ -600,3 +600,32 @@ class TestObjectiveWeights:
             SloObjective(primary="minimize_cost")  # 拼写错误
         with _pytest.raises(ValidationError):
             SloObjective(secondary="balanced")
+
+
+class TestPrecisionRationale:
+    """精度理由应按实际精度表述（回归: 非 fp8 一律误述为 BF16 全精度）."""
+
+    def test_fp8_mentions_fp8(self):
+        from autopilot.planner.scorer import _precision_rationale
+
+        assert "FP8" in _precision_rationale("fp8")
+
+    def test_bf16_mentions_bf16(self):
+        from autopilot.planner.scorer import _precision_rationale
+
+        assert "BF16" in _precision_rationale("bf16")
+
+    def test_int8_not_misstated_as_bf16(self):
+        """回归: int8/int4 不应被表述为「BF16 全精度」."""
+        from autopilot.planner.scorer import _precision_rationale
+
+        for p in ("int8", "int4"):
+            text = _precision_rationale(p)
+            assert "BF16" not in text
+            assert p.upper() in text
+
+    def test_fp16_not_misstated_as_bf16(self):
+        from autopilot.planner.scorer import _precision_rationale
+
+        text = _precision_rationale("fp16")
+        assert "FP16" in text
