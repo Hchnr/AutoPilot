@@ -449,7 +449,7 @@ estimated:
 
 - 输入较短
 - 输出较长
-- Prefix 复用率低
+- Prefix 覆盖率低（仅少量请求携带 prefix）
 - Decode 能力是主要瓶颈
 - 更关注 ITL 和输出吞吐
 

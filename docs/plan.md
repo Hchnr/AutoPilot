@@ -718,7 +718,7 @@ def test_high_risk_action_flagged():
 | 关注 ITL 而非 TTFT | 方案选择偏向 decode 吞吐而非 prefill 速度 |
 | KV Cache 占用大 → 可能用 fp8 kv_cache_dtype | 断言当显存紧张时选择 fp8 kv cache |
 | max_num_seqs 受下限 16 约束（低 RPS 场景三例均取 16） | 断言 `plan.max_num_seqs >= 16` 且输入更长时 KV 显存更大 |
-| prefix_cache 关闭（复用率低） | 断言 `plan.enable_prefix_cache == False` |
+| prefix_cache 关闭（覆盖率低：仅 9% 请求携带 prefix，未达 30% 门槛） | 断言 `plan.enable_prefix_cache == False` |
 
 #### 场景三：成本敏感的混合流量
 
