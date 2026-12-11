@@ -37,13 +37,20 @@ def _parse_iso_epoch(timestamp: str) -> float:
 
 
 def load_yaml(path: str | Path) -> dict:
-    """加载 YAML 文件."""
+    """加载 YAML 文件.
+
+    读取失败（如把目录当作输入文件传入）时抛 ``InputLoadError``，CLI 才能给出
+    清晰错误；否则会泄漏 ``IsADirectoryError``/裸 ``OSError`` traceback
+    （``click.Path(exists=True)`` 允许目录通过校验）。
+    """
     path = Path(path)
     try:
         with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f)
     except yaml.YAMLError as e:
         raise InputLoadError(f"解析 YAML 失败: {path}: {e}") from e
+    except OSError as e:
+        raise InputLoadError(f"无法读取文件: {path}: {e}") from e
     if data is None:
         raise InputLoadError(f"文件为空或内容为 null: {path}")
     if not isinstance(data, dict):
@@ -59,26 +66,32 @@ def load_jsonl(path: str | Path) -> list[dict]:
     每一行必须解析为 JSON 对象(dict)。合法 JSON 但非对象（如 ``123``、
     ``"str"``、``[1,2]``）会在此处以清晰错误拒绝，而不是等到 ``**record``
     展开时抛 TypeError traceback。
+
+    读取失败（如把目录当作输入文件传入）同样抛 ``InputLoadError``，
+    避免泄漏 ``IsADirectoryError`` 等裸 ``OSError`` traceback。
     """
     path = Path(path)
     records = []
-    with open(path, encoding="utf-8") as f:
-        for lineno, line in enumerate(f, start=1):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError as e:
-                raise InputLoadError(
-                    f"解析 JSONL 失败: {path}:{lineno}: {e.msg}"
-                ) from e
-            if not isinstance(record, dict):
-                raise InputLoadError(
-                    f"JSONL 每行应为对象(dict): {path}:{lineno} "
-                    f"(实际 {type(record).__name__})"
-                )
-            records.append(record)
+    try:
+        with open(path, encoding="utf-8") as f:
+            for lineno, line in enumerate(f, start=1):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError as e:
+                    raise InputLoadError(
+                        f"解析 JSONL 失败: {path}:{lineno}: {e.msg}"
+                    ) from e
+                if not isinstance(record, dict):
+                    raise InputLoadError(
+                        f"JSONL 每行应为对象(dict): {path}:{lineno} "
+                        f"(实际 {type(record).__name__})"
+                    )
+                records.append(record)
+    except OSError as e:
+        raise InputLoadError(f"无法读取文件: {path}: {e}") from e
     return records
 
 

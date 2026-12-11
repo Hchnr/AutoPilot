@@ -81,6 +81,47 @@ class TestLoadJsonl:
             load_telemetry(p)
 
 
+class TestDirectoryInputRejected:
+    """回归: 把目录当作输入文件传入时给出清晰错误，而非裸 OSError traceback.
+
+    ``click.Path(exists=True)`` 允许目录通过校验，若 loader 不处理 OSError，
+    用户会看到 ``IsADirectoryError`` traceback 而非友好的 Error 提示。
+    """
+
+    def test_load_yaml_directory_raises_input_load_error(self, tmp_path):
+        with pytest.raises(InputLoadError, match="无法读取文件"):
+            load_yaml(tmp_path)
+
+    def test_load_jsonl_directory_raises_input_load_error(self, tmp_path):
+        with pytest.raises(InputLoadError, match="无法读取文件"):
+            load_jsonl(tmp_path)
+
+    def test_cli_plan_directory_input_no_traceback(self, tmp_path):
+        """端到端: 目录作为 --model 传入时 CLI 报友好错误而非 traceback."""
+        from click.testing import CliRunner
+
+        from autopilot.cli import main
+
+        runner = CliRunner()
+        result = runner.invoke(
+            main,
+            [
+                "plan",
+                "--model", str(tmp_path),
+                "--cluster", "examples/scenario_1_customer_service/cluster.yaml",
+                "--backends", "examples/scenario_1_customer_service/backends.yaml",
+                "--traffic", "examples/scenario_1_customer_service/traffic.jsonl",
+                "--profiles",
+                "examples/scenario_1_customer_service/runtime_profiles.yaml",
+                "--slo", "examples/scenario_1_customer_service/slo.yaml",
+                "--output", str(tmp_path / "out"),
+            ],
+        )
+        assert result.exit_code != 0
+        assert "无法读取文件" in result.output
+        assert "Traceback" not in result.output
+
+
 class TestTelemetryOrdering:
     """Telemetry 加载后按时间升序排序."""
 
