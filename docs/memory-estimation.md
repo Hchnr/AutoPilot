@@ -70,9 +70,9 @@ kv_total = 65,536 × 64 × 7000 ≈ 27.3 GB
 - 框架内部缓冲区（vLLM/SGLang 调度器、Tokenizer 等）
 - 临时张量
 
-默认值：H 系列 vLLM **7 GB**，小 GPU 或 SGLang **5-6 GB**。
+默认回退值：**7 GB**（代码内唯一默认，`DEFAULT_RUNTIME_OVERHEAD_GB`）。
 
-> 该值优先取 runtime profile 中的 `runtime_memory_overhead_gb`（候选生成阶段按 GPU/后端/精度/TP 查询 profile 后传入估算器）；无匹配 profile 时回退到默认 7 GB。
+> 该值优先取 runtime profile 中的 `runtime_memory_overhead_gb`（候选生成阶段按 GPU/后端/精度/TP 查询 profile 后传入估算器）。profile 中常见取值 5.0~7.0 GB（小 GPU / SGLang 偏低、H 系列 vLLM 偏高，如三场景的推荐配置用 6.0 GB）；仅当无匹配 profile 时才回退到默认 7 GB。
 
 ### 安全余量
 

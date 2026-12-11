@@ -3,6 +3,7 @@
 import pytest
 
 from autopilot.estimator.memory import MemoryEstimator
+from autopilot.estimator.profile_lookup import ProfileLookup
 from autopilot.models import (
     BackendsConfig,
     ClusterSpec,
@@ -279,6 +280,124 @@ class TestCandidateGenerator:
             max(c.replicas for c in candidates_high) if candidates_high else 1
         )
         assert max_replicas_high >= max_replicas_low
+
+
+class TestProfileRuntimeOverhead:
+    """回归: 运行时开销应取 profile 的 runtime_memory_overhead_gb，而非固定默认 7GB.
+
+    文档曾宣称「运行时开销固定 7 GB」，与实现不符——候选生成阶段会按
+    GPU/后端/精度/TP 查询 profile 并传入估算器，直接影响显存可行性与峰值估算。
+    """
+
+    def _model(self):
+        return ModelSpec(
+            name="qwen3-32b",
+            parameter_count="32B",
+            num_layers=64,
+            hidden_size=5120,
+            num_attention_heads=40,
+            num_kv_heads=8,
+            supported_precisions=["fp8"],
+            max_model_len=32768,
+        )
+
+    def _backends(self):
+        return BackendsConfig.from_dict(
+            {
+                "backends": {
+                    "vllm": {
+                        "supported_precisions": ["fp8"],
+                        "supported_kv_cache_dtypes": ["auto"],
+                        "tp_values": [4],
+                        "pp_values": [1],
+                    }
+                }
+            }
+        )
+
+    def _cluster(self):
+        return ClusterSpec(
+            gpu_pools=[
+                GpuPool(
+                    id="h800",
+                    gpu_type="H800-80GB",
+                    count=8,
+                    memory_gb=80,
+                    topology="nvlink",
+                    hourly_cost_per_gpu=3.5,
+                )
+            ]
+        )
+
+    def _wl(self):
+        return WorkloadSummary(
+            input_tokens_p50=1000,
+            input_tokens_p90=2000,
+            input_tokens_p99=3000,
+            output_tokens_p50=200,
+            output_tokens_p90=300,
+            output_tokens_p99=400,
+            avg_rps=5.0,
+            peak_rps=8.0,
+            burst_ratio=1.6,
+            prefix_reuse_rate=0.0,
+            total_requests=100,
+            requests_with_prefix=0,
+            estimated_concurrency=4.0,
+            is_prefill_heavy=False,
+            is_latency_sensitive=False,
+            has_time_pattern=False,
+        )
+
+    def _slo(self):
+        return SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                maximum_gpu_count=8, minimum_capacity_headroom=0.0
+            ),
+        )
+
+    def test_profile_overhead_used_not_default(self):
+        """profile 中的 overhead（6.0）应被采用，峰值显存据此计算."""
+        from autopilot.models.profile import ProfilesConfig, RuntimeProfile
+
+        overhead = 6.0
+        profiles = ProfilesConfig(
+            profiles=[
+                RuntimeProfile(
+                    gpu_type="H800-80GB",
+                    backend="vllm",
+                    precision="fp8",
+                    tp=4,
+                    maximum_prefill_tokens_per_second=20000.0,
+                    maximum_decode_tokens_per_second=5000.0,
+                    base_ttft_ms=100.0,
+                    base_itl_ms=10.0,
+                    runtime_memory_overhead_gb=overhead,
+                )
+            ]
+        )
+        estimator = MemoryEstimator(self._model())
+        cands = generate_candidates(
+            self._model(),
+            self._cluster(),
+            self._backends(),
+            self._wl(),
+            estimator,
+            self._slo(),
+            profile_lookup=ProfileLookup(profiles),
+        )
+        assert cands, "应生成候选"
+        # 用同一参数分别以 6.0 / 7.0 重算期望峰值，确认采用 profile 值
+        plan = cands[0]
+        kv = estimator.kv_cache_per_token("auto", 4, 1, "fp8")
+        ctx = min(3000 + 400, 32768)
+        kv_mem = kv * plan.max_num_seqs * ctx / 1024**3
+        weight = estimator.model_weight_memory("fp8", 4, 1)
+        expected_used = (weight + kv_mem + overhead) * 1.10
+        expected_default = (weight + kv_mem + 7.0) * 1.10
+        assert abs(plan.estimated_peak_memory_per_gpu_gb - expected_used) < 1e-6
+        assert abs(plan.estimated_peak_memory_per_gpu_gb - expected_default) > 0.5
 
 
 class TestQualityRetentionPruning:

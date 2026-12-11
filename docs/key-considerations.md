@@ -14,7 +14,7 @@
 
 - **模型权重**：`param_count × bytes_per_param / TP / PP`
 - **KV Cache**：`2 × layers × kv_heads × head_dim × kv_bytes / TP / PP × max_num_seqs × context_length`
-- **运行时开销**：固定 7 GB（覆盖激活、CUDA Graph、框架缓冲区）
+- **运行时开销**：优先取 runtime profile 的 `runtime_memory_overhead_gb`（按 GPU/后端/精度/TP 查询；三场景实际取值 5.0/6.0/6.5/7.0 GB），无匹配 profile 时回退默认 7 GB（覆盖激活、CUDA Graph、框架缓冲区）
 - **安全余量**：小计 × 10%
 
 可行性判断：`total ≤ gpu_memory × 0.95`（预留 5% 给 OS/驱动）。
@@ -224,7 +224,7 @@ final_score = Σ(weight_i × score_i)
 **被拒绝的建议**：Prefix Cache 单阈值判断 — AI 最初只检查 `prefix_reuse_rate > 0.3`，在场景二中 9% 覆盖率 + 50% 复用率会错误启用。修正为覆盖率 × 复用率双重检查。
 
 **验证策略**：
-- 367 个单元测试 + 端到端测试，覆盖率 98%
+- 368 个单元测试 + 端到端测试，覆盖率 98%
 - 对抗性测试（空数据、极端输入）
 - 人工审查决策报告的推理自洽性
 

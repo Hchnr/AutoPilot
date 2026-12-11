@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 367 个测试，主链路有 E2E 覆盖，覆盖率 98%
+# 368 个测试，主链路有 E2E 覆盖，覆盖率 98%
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -19,6 +19,7 @@ python -m mypy  # 类型检查门禁
 | 配置合法性 | test_candidate_generator + test_loader | TP 整除 KV Head、PP 整除层数、模型 head 关系整除（加载期） |
 | GPU 数量约束 | test_candidate_generator | 总 GPU 不超限、TP×PP×Replica 计算 |
 | 显存估算 | test_memory_estimator | 权重/KV/总量计算、可行性判断 |
+| 运行时开销来源 | test_candidate_generator | 优先取 profile 的 runtime_memory_overhead_gb（非固定 7GB）；峰值显存据此计算 |
 | TP、PP 和 Replica 资源计算 | test_candidate_generator + test_memory_estimator | TP 切分权重、PP 切分层数、Replica 随流量扩展 |
 | 质量保持率约束 | test_candidate_generator | int8/int4 量化精度的质量惩罚生效 |
 | SLO 判断 | test_scorer | 硬约束过滤、延迟 margin 计算 |
