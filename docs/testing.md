@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 339 个测试，主链路有 E2E 覆盖，覆盖率 98%
+# 341 个测试，主链路有 E2E 覆盖，覆盖率 98%
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -24,7 +24,7 @@ python -m mypy  # 类型检查门禁
 | SLO 判断 | test_scorer | 硬约束过滤、延迟 margin 计算 |
 | 方案排序 | test_scorer | 成本排序、不同目标权重差异、精度理由按实际精度表述 |
 | Profile 缺失降级 | test_profile_lookup | 精确/插值/缩放/默认四级 |
-| 连续窗口判断 | test_reconciler | 精确边界（2 窗口不触发、3 窗口触发） |
+| 连续窗口判断 | test_reconciler | 精确边界（2 窗口不触发、3 窗口触发）；防震荡文档示例序列与操作映射一致 |
 | Cooldown 和防震荡 | test_safeguards + test_e2e | 冷却期阻断、单次单操作、跨周期状态 |
 | 跨周期状态文件健壮性 | test_reconciler | 损坏/非 dict/非数值状态文件优雅降级；状态文件路径为目录时写入转清晰错误 |
 | 决策优先级与 SLO 同源 | test_reconciler | OOM 优先、自定义 SLO 阈值、风险分级单一来源 |

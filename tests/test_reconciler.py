@@ -263,10 +263,57 @@ class TestReconciler:
         actions = decide_actions(current_plan, telemetry, analysis)
         assert len(actions) == 0
 
+    def test_doc_antioscillation_sequence_action_matches_mapping(self, current_plan):
+        """回归: docs/closed-loop-control.md 的防震荡示例须与操作映射一致.
+
+        示例序列 850/920/780/900/950/880 在第 6 个窗口触发操作。文档曾错误
+        写成 `scale_replicas +1`，但队列深度平稳且 max_num_seqs=64>32，按
+        「操作映射」应走 `adjust_max_num_seqs` 分支（扩容仅在队列持续增长或
+        并发已达下限时发生）。此用例把文档示例钉死，避免文档与代码再次漂移。
+        """
+        seq = [850, 920, 780, 900, 950, 880]
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                request_rate=15.0,
+                queue_depth=10,  # 队列平稳
+                p95_ttft_ms=ttft,
+                p95_itl_ms=30,
+                gpu_utilization=0.7,
+                kv_cache_utilization=0.6,
+            )
+            for i, ttft in enumerate(seq)
+        ]
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "adjust_max_num_seqs"
+        assert actions[0].to_value < actions[0].from_value
+
+    def test_doc_antioscillation_windows_1_to_5_no_action(self, current_plan):
+        """回归: 示例前 5 个窗口（含 2 窗口违反后中断重置）均不触发操作."""
+        seq = [850, 920, 780, 900, 950]
+        for i in range(1, len(seq) + 1):
+            telemetry = [
+                TelemetryRecord(
+                    timestamp=f"2026-06-20T10:{j * 5:02d}:00Z",
+                    request_rate=15.0,
+                    queue_depth=10,
+                    p95_ttft_ms=seq[j],
+                    p95_itl_ms=30,
+                    gpu_utilization=0.7,
+                    kv_cache_utilization=0.6,
+                )
+                for j in range(i)
+            ]
+            actions = decide_actions(
+                current_plan, telemetry, analyze_telemetry(telemetry)
+            )
+            assert actions == [], f"窗口 {i} 不应触发操作"
+
 
 class TestQueueDepthTrend:
     """队列深度趋势对决策的影响."""
-
     def test_ttft_violation_with_growing_queue_scales_up(self, current_plan):
         """验证: TTFT 违反且队列持续增长时，优先扩容而非降并发."""
         telemetry = [
