@@ -75,9 +75,17 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
     # Actions
     lines.append("## Recommended Actions\n")
     if not result.actions:
-        lines.append(
-            "**No action needed.** Current deployment is within acceptable parameters.\n"
-        )
+        # 与 CLI 一致：无 telemetry 数据时不能声称部署「在可接受范围内」
+        # （那是从零证据得出的结论），需明确说明数据缺失、无法判断。
+        if analysis.get("status") == "no_data":
+            lines.append(
+                "**Insufficient data.** No telemetry available to assess "
+                "the current deployment; no action can be recommended.\n"
+            )
+        else:
+            lines.append(
+                "**No action needed.** Current deployment is within acceptable parameters.\n"
+            )
     else:
         for i, action in enumerate(result.actions, 1):
             lines.append(f"### Action {i}: {action.action}\n")

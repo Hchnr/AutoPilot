@@ -196,10 +196,21 @@ class TestReconcileReporter:
     """Reconcile 报告生成."""
 
     def test_no_data(self):
+        """回归: 无 telemetry 数据时不应声称「在可接受范围内」（零证据结论）."""
         result = ReconcileResult(actions=[], analysis_summary={"status": "no_data"})
         report = generate_reconcile_report(result)
         assert "No telemetry data available" in report
+        assert "Insufficient data" in report
+        assert "within acceptable parameters" not in report
+
+    def test_no_action_healthy_analysis(self):
+        """对照: 有正常分析且无操作时才提示部署在可接受范围内."""
+        result = ReconcileResult(
+            actions=[], analysis_summary={"status": "analyzed", "windows": 5}
+        )
+        report = generate_reconcile_report(result)
         assert "No action needed" in report
+        assert "Insufficient data" not in report
 
     def test_action_with_restart(self):
         action = ReconcileAction(
