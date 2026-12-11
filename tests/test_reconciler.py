@@ -396,6 +396,21 @@ class TestDecisionPriority:
         assert actions[0].action == "scale_replicas"
         assert actions[0].to_value == current_plan.replicas + 1
 
+    def test_itl_violation_batch_at_floor_scales_up(self, current_plan):
+        """回归: ITL 违反、GPU 未饱和但并发已达下限(max_num_seqs ≤ 32)时应扩容.
+
+        docs/closed-loop-control.md 的操作映射曾只写「GPU util > 0.9 扩容，
+        否则降 max_num_seqs」，遗漏了「不可降并发」这一条件。当 max_num_seqs
+        已在 32 及以下时无法再降并发，必须改为扩容，否则会产出空操作。
+        """
+        plan = current_plan.model_copy(update={"max_num_seqs": 16})
+        telemetry = _make_telemetry(count=3, itl=90, gpu_util=0.6)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+        assert actions[0].to_value == plan.replicas + 1
+
     def test_oom_takes_priority_over_ttft(self, current_plan):
         """OOM 与 TTFT 违反同时存在时，应走 OOM 的激进分支（优先级最高）."""
         telemetry = _make_telemetry(count=5, ttft=920, oom=1)
