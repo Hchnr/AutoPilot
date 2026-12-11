@@ -8,7 +8,7 @@ from autopilot.models import DeploymentPlan
 from autopilot.models.slo import SloConstraints
 from autopilot.models.telemetry import TelemetryRecord
 from autopilot.reconciler.analyzer import analyze_telemetry
-from autopilot.reconciler.decision_engine import decide_actions
+from autopilot.reconciler.decision_engine import decide_actions, is_error_rate_elevated
 from autopilot.reconciler.safeguards import SafeguardEngine
 from autopilot.reconciler.state import (
     load_last_action_window,
@@ -702,6 +702,50 @@ class TestDecisionPriority:
         assert len(actions) == 1
         assert actions[0].action == "change_kv_cache_dtype"
         assert actions[0].to_value == "fp8"
+
+
+class TestErrorRateHealth:
+    """错误率健康判定：延迟正常但错误率高时不得声称部署健康."""
+
+    def test_elevated_error_rate_detected(self):
+        """平均错误率超过阈值应被判定为异常."""
+        analysis = {"errors": {"avg_error_rate": 0.38, "total_oom": 0}}
+        assert is_error_rate_elevated(analysis) is True
+
+    def test_normal_error_rate_not_flagged(self):
+        """正常错误率（如 0.1%）不应触发异常标记."""
+        analysis = {"errors": {"avg_error_rate": 0.001, "total_oom": 0}}
+        assert is_error_rate_elevated(analysis) is False
+
+    def test_missing_errors_field_not_flagged(self):
+        """分析摘要缺 errors 字段时保守视为正常，不误报."""
+        assert is_error_rate_elevated({"status": "analyzed"}) is False
+
+    def test_threshold_boundary_not_flagged(self):
+        """恰好等于阈值（不 strictly greater）不判定为异常."""
+        analysis = {"errors": {"avg_error_rate": 0.05}}
+        assert is_error_rate_elevated(analysis) is False
+
+    def test_high_error_rate_produces_no_config_action(self, current_plan):
+        """高错误率不应产出自动配置操作（多为应用层/上游故障，改配置可能加重）."""
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                request_rate=15.0,
+                queue_depth=3,
+                p95_ttft_ms=300,
+                p95_itl_ms=20,
+                gpu_utilization=0.5,
+                kv_cache_utilization=0.5,
+                oom_count=0,
+                error_rate=0.4,
+            )
+            for i in range(3)
+        ]
+        analysis = analyze_telemetry(telemetry)
+        assert is_error_rate_elevated(analysis) is True
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert actions == []
 
 
 class TestReconcileStateLoading:

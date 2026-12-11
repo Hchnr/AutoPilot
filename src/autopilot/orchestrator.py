@@ -24,7 +24,7 @@ from autopilot.models import PlanResult, ReconcileResult
 from autopilot.planner.candidate_generator import generate_candidates
 from autopilot.planner.scorer import score_and_rank
 from autopilot.reconciler.analyzer import analyze_telemetry
-from autopilot.reconciler.decision_engine import decide_actions
+from autopilot.reconciler.decision_engine import decide_actions, is_error_rate_elevated
 from autopilot.reconciler.safeguards import SafeguardEngine
 from autopilot.reconciler.state import (
     load_last_action_window,
@@ -228,6 +228,11 @@ def reconcile_workflow(
     # 否则同一条 SLO 违反的 telemetry 第二次 reconcile 会被误报为部署健康。
     if not actions and safeguard.blocked_by_cooldown:
         analysis["cooldown_blocked"] = True
+    # 错误率异常（即使延迟/SLO 正常）：延迟指标健康不代表服务健康，37% 请求
+    # 失败却被报「在可接受范围内」会误导运维。不自动产出配置操作，仅标记供
+    # 输出层如实提示需人工排查（高错误率多源于应用层/上游故障）。
+    if not actions and is_error_rate_elevated(analysis):
+        analysis["error_rate_elevated"] = True
     logger.info(
         "Reconcile 完成: 窗口=%d, 上次操作窗口=%s, 当前窗口=%d, 操作数=%d",
         len(telemetry),

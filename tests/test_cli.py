@@ -150,6 +150,39 @@ class TestCli:
         assert "冷却期" in second.output
         assert "可接受范围" not in second.output
 
+    def test_reconcile_elevated_error_rate_reports_not_healthy(self, tmp_path):
+        """回归: 延迟正常但错误率偏高时不得报「可接受范围」，应提示人工排查."""
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        telemetry = tmp_path / "telemetry.jsonl"
+        rows = []
+        for i in range(3):
+            rows.append(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 15.0, "queue_depth": 3, '
+                '"p95_ttft_ms": 300, "p95_itl_ms": 20, '
+                '"gpu_utilization": 0.5, "kv_cache_utilization": 0.5, '
+                '"oom_count": 0, "error_rate": 0.4'
+                "}"
+            )
+        telemetry.write_text("\n".join(rows) + "\n")
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "错误率" in result.output
+        assert "可接受范围" not in result.output
+
 
 class TestCliErrors:
     """CLI 输入错误处理."""

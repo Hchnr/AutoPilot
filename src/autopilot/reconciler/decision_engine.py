@@ -28,6 +28,18 @@ KV_CACHE_CRITICAL_THRESHOLD = 0.95
 GPU_UTIL_LOW_THRESHOLD = 0.25
 GPU_UTIL_HIGH_THRESHOLD = 0.90
 
+# 错误率健康阈值：平均错误率超过此值即视为异常，即使延迟/SLO 指标正常。
+# 仅用于「不把异常误报为健康」，不自动产生配置操作——高错误率多源于应用层/
+# 上游故障，盲目改部署配置（扩容/降并发）可能加重故障，故交由人工排查。
+ERROR_RATE_HEALTH_THRESHOLD = 0.05
+
+
+def is_error_rate_elevated(analysis: dict) -> bool:
+    """分析摘要中的平均错误率是否已高到不应声称「部署健康」."""
+    avg_error_rate = float(analysis.get("errors", {}).get("avg_error_rate", 0.0))
+    return avg_error_rate > ERROR_RATE_HEALTH_THRESHOLD
+
+
 
 def decide_actions(
     plan: DeploymentPlan,

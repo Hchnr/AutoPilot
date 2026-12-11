@@ -91,6 +91,17 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 "suggested action will be reconsidered in a later cycle. This is "
                 "not a statement that the deployment is healthy.\n"
             )
+        elif analysis.get("error_rate_elevated"):
+            # 延迟/SLO 正常但错误率偏高：没有安全的自动配置操作（高错误率多为
+            # 应用层/上游问题），但不能因此声称部署健康，需如实提示人工排查。
+            err = analysis.get("errors", {}).get("avg_error_rate", 0)
+            lines.append(
+                f"**Elevated error rate ({err:.1%}).** Latency and SLO metrics are "
+                "within bounds, but the error rate is abnormal. No automated "
+                "configuration change is recommended (high error rates usually "
+                "indicate application or upstream faults); investigate manually. "
+                "This is not a statement that the deployment is healthy.\n"
+            )
         else:
             lines.append(
                 "**No action needed.** Current deployment is within acceptable parameters.\n"

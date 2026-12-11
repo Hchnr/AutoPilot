@@ -123,6 +123,10 @@ def reconcile(plan_path, telemetry, slo_path, output):
             click.echo("无可用 telemetry 数据：无法判断是否需要调整。")
         elif result.analysis_summary.get("cooldown_blocked"):
             click.echo("检测到需调整的信号，但处于上次操作的冷却期内：本次不操作，后续周期重试。")
+        elif result.analysis_summary.get("error_rate_elevated"):
+            click.echo(
+                "延迟指标正常，但错误率偏高：无自动配置操作建议，请排查应用层/上游故障。"
+            )
         else:
             click.echo("无需调整：当前部署在可接受范围内。")
     else:

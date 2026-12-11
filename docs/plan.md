@@ -207,6 +207,7 @@ for gpu_pool in cluster.gpu_pools:
 | OOM count > 0 | 1（立即） | adjust_max_num_seqs（可降并发时）；并发已在下限则升级 change_kv_cache_dtype / change_gpu_pool | low / medium / high |
 | GPU util < 0.25（连续） | ≥5 | scale_replicas -1 | low |
 | 持续 SLO 违规, scale 已到 GPU 上限 | ≥3 | change_tp（TP>1）或 change_gpu_pool（TP=1） | high (需重启) |
+| 平均错误率 > 5%（延迟正常） | 1（立即） | 无自动配置操作；仅标记供人工排查应用层/上游故障 | — |
 
 > 风险等级由 `SafeguardEngine.classify_risk` 统一判定：OOM / KV 临界均映射到
 > `adjust_max_num_seqs`（低风险），而非 high；容量/队列相关的完整决策路径见

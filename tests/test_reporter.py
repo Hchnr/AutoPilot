@@ -230,6 +230,25 @@ class TestReconcileReporter:
         assert "No action needed" not in report
         assert "suppressed by cooldown" in report
 
+    def test_elevated_error_rate_not_reported_as_healthy(self):
+        """回归: 延迟正常但错误率偏高时，不得声称「在可接受范围内」.
+
+        部署失败 37% 请求却报「部署健康」会误导运维放弃排查。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 3,
+                "errors": {"total_oom": 0, "avg_error_rate": 0.377},
+                "error_rate_elevated": True,
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "within acceptable parameters" not in report
+        assert "No action needed" not in report
+        assert "Elevated error rate" in report
+
     def test_action_with_restart(self):
         action = ReconcileAction(
             action="change_kv_cache_dtype",
