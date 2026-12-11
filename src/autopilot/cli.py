@@ -115,6 +115,13 @@ def reconcile(plan_path, telemetry, slo_path, output):
     except (RuntimeError, ValueError) as e:
         # 输入非法（如 plan 字段缺失/越界）时给出清晰错误，而非 traceback
         raise click.ClickException(str(e)) from e
+    # 阈值来源为内置默认时显式告警：此时「违反」判定基于假设的 800/45ms，
+    # 若部署真实 SLO 更宽松，建议可能是错的，需人工复核后再执行。
+    if result.analysis_summary.get("slo_source") == "default":
+        click.echo(
+            "⚠️ 未找到 --slo 文件或 plan 快照：本次使用内置默认阈值"
+            "（TTFT 800ms / ITL 45ms）。以下判定基于假设阈值，请核对实际 SLO。"
+        )
     if not result.actions:
         # 区分「无数据」「被冷却期压制」「数据正常」三种情况：零 telemetry 时
         # 声称部署在可接受范围内是从零证据得出的结论；有触发信号但被 cooldown

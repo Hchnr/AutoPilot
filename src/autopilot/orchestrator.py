@@ -196,15 +196,22 @@ def reconcile_workflow(
 
     # SLO 阈值：显式文件 > plan 快照 > 默认
     constraints = None
+    slo_source = "default"
     if slo_path:
         constraints = load_slo(slo_path).constraints
+        slo_source = "explicit"
     else:
         snapshot = _load_plan_slo_snapshot(plan_path)
         if snapshot is not None:
             constraints = snapshot.constraints
+            slo_source = "snapshot"
 
     # 2. 分析 Telemetry
     analysis = analyze_telemetry(telemetry)
+    # 记录阈值来源：当既无显式 --slo 又无 plan 快照时，会静默使用内置默认
+    # （800/45ms）。若部署真实 SLO 更宽松（如 2000ms），会把正常窗口误判为违反
+    # 并给出错误扩容建议。输出层据此显式声明「阈值来自内置默认」，供人工复核。
+    analysis["slo_source"] = slo_source
 
     # 3. 跨周期状态：回填上次操作窗口，实现 cooldown
     output = _prepare_output_dir(output_dir)

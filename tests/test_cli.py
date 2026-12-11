@@ -183,6 +183,68 @@ class TestCli:
         assert "错误率" in result.output
         assert "可接受范围" not in result.output
 
+    def test_reconcile_warns_on_default_slo_thresholds(self, tmp_path):
+        """回归: 无 --slo 且 plan 无 slo_snapshot 时须告警使用了内置默认阈值.
+
+        否则会悄悄用假设的 800/45ms 判定「SLO 违反」，对真实 SLO 更宽松的
+        部署给出错误建议。
+        """
+        import yaml
+
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        plan_file = plan_out / "deployment_plan.yaml"
+        data = yaml.safe_load(plan_file.read_text())
+        data.pop("slo_snapshot", None)  # 模拟缺失快照的 plan
+        plan_file.write_text(yaml.safe_dump(data, allow_unicode=True))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 15.0, "queue_depth": 3, '
+                '"p95_ttft_ms": 1500, "p95_itl_ms": 20, '
+                '"gpu_utilization": 0.5, "kv_cache_utilization": 0.5, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i in range(3)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_file),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "内置默认阈值" in result.output
+
+    def test_reconcile_no_default_warning_with_snapshot(self, tmp_path):
+        """对照: plan 自带 slo_snapshot 时不得出现默认阈值告警."""
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(EXAMPLES / "telemetry.jsonl"),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "内置默认阈值" not in result.output
+
 
 class TestCliErrors:
     """CLI 输入错误处理."""

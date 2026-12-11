@@ -212,6 +212,34 @@ class TestReconcileReporter:
         assert "No action needed" in report
         assert "Insufficient data" not in report
 
+    def test_default_slo_source_disclosed(self):
+        """回归: 阈值来自内置默认时须显式声明（不能悄悄用假设的 800/45ms 判定）."""
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 3,
+                "slo_source": "default",
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "SLO thresholds unknown" in report
+        assert "800" in report
+
+    def test_snapshot_slo_source_not_warned(self):
+        """对照: 阈值来自 plan 快照/显式文件时不产生默认阈值告警."""
+        for src in ("snapshot", "explicit"):
+            result = ReconcileResult(
+                actions=[],
+                analysis_summary={
+                    "status": "analyzed",
+                    "windows": 3,
+                    "slo_source": src,
+                },
+            )
+            report = generate_reconcile_report(result)
+            assert "SLO thresholds unknown" not in report
+
     def test_cooldown_suppressed_action_not_reported_as_healthy(self):
         """回归: 有触发信号但被冷却期压制时，不得声称「在可接受范围内」.
 

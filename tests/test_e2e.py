@@ -224,6 +224,27 @@ class TestEndToEndScenario1:
             output_dir=str(OUTPUTS_DIR / "scenario_1" / "recon_corrupt"),
         )
         assert result is not None
+        # 快照损坏等价于无快照：必须标记阈值来源为 default，供输出层告警
+        assert result.analysis_summary.get("slo_source") == "default"
+
+    def test_reconcile_marks_snapshot_source(self):
+        """对照: plan 快照有效时阈值来源应标记为 snapshot（不触发默认告警）."""
+        plan_output = OUTPUTS_DIR / "scenario_1" / "plan_src"
+        plan_workflow(
+            model_path=str(self.SCENARIO / "model.yaml"),
+            cluster_path=str(self.SCENARIO / "cluster.yaml"),
+            backends_path=str(self.SCENARIO / "backends.yaml"),
+            traffic_path=str(self.SCENARIO / "traffic.jsonl"),
+            profiles_path=str(self.SCENARIO / "runtime_profiles.yaml"),
+            slo_path=str(self.SCENARIO / "slo.yaml"),
+            output_dir=str(plan_output),
+        )
+        result = reconcile_workflow(
+            plan_path=str(plan_output / "deployment_plan.yaml"),
+            telemetry_path=str(self.SCENARIO / "telemetry.jsonl"),
+            output_dir=str(OUTPUTS_DIR / "scenario_1" / "recon_src"),
+        )
+        assert result.analysis_summary.get("slo_source") == "snapshot"
 
 
 class TestEndToEndScenario2:

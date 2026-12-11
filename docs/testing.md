@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 362 个测试，主链路有 E2E 覆盖，覆盖率 98%
+# 367 个测试，主链路有 E2E 覆盖，覆盖率 98%
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -29,6 +29,7 @@ python -m mypy  # 类型检查门禁
 | 跨周期状态文件健壮性 | test_reconciler | 损坏/非 dict/非数值状态文件优雅降级；状态文件路径为目录时写入转清晰错误 |
 | 决策优先级与 SLO 同源 | test_reconciler | OOM 优先、自定义 SLO 阈值、风险分级单一来源、OOM/KV 临界在并发下限时升级为降 KV/换池（不静默无操作） |
 | 错误率健康判定 | test_reconciler | 平均错误率 > 5% 判为异常；边界/缺字段保守；高错误率不产出配置操作 |
+| 阈值来源透明 | test_cli + test_e2e + test_reporter | 无 --slo/快照时标记 slo_source=default 并告警；有快照时标记 snapshot 不告警 |
 | 高风险操作识别 | test_safeguards | 各类操作风险分级 |
 | CLI 入口 | test_cli | version/plan(dry-run)/reconcile/错误输入/输出路径为文件或不可写目录/空 telemetry 区分「无数据」与「无需调整」/冷却期压制不报「可接受范围」/错误率偏高不报「可接受范围」 |
 | 输入读取失败路径 | test_loader | 目录/非法 JSONL 行传入时抛 InputLoadError，CLI 无 traceback |

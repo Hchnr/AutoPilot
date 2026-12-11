@@ -58,6 +58,15 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 f"- OOM events: {err.get('total_oom', 0)}, "
                 f"error rate: {err.get('avg_error_rate', 0):.4f}"
             )
+        # 阈值来源：默认阈值是为「无 SLO 信息」兜底的保守值；若部署真实 SLO 更
+        # 宽松，据此判定的「违反」可能不成立，必须显式声明供人工复核。
+        if analysis.get("slo_source") == "default":
+            lines.append(
+                "- ⚠️ **SLO thresholds unknown**: no `--slo` file or plan snapshot "
+                "was found; conservative built-in defaults (TTFT 800ms / ITL 45ms) "
+                "were used. Any violation/action below is judged against these "
+                "assumed thresholds, not your actual SLO — verify before acting."
+            )
     lines.append("")
 
     # Current Plan

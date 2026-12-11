@@ -37,6 +37,8 @@ Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。�
 | 错误率偏高 | 平均 > 5% | 1（立即，仅标记不自动改配置）|
 
 > TTFT/ITL 阈值优先从 `slo.yaml` 读取（`reconcile --slo` 显式指定，或从 `deployment_plan.yaml` 的 `slo_snapshot` 复用 plan 阶段的同源配置）；两者都缺失时才退化为内置默认 800/45。
+>
+> **阈值来源必须透明。** 退化为内置默认时，CLI 与 `decision_log.md` 会显式告警「本次使用内置默认阈值」，因为此时对「SLO 违反」的判定基于假设的 800/45ms——若部署真实 SLO 更宽松（如 2000ms），正常窗口会被误判为违反并给出错误扩容建议，需人工复核后再执行。`analysis_summary.slo_source` 取值 `explicit`/`snapshot`/`default` 供输出层区分。
 
 ### 操作映射
 
@@ -139,6 +141,6 @@ OOM        → 激进降低 max_num_seqs（× 0.6）
 ## 局限性
 
 - 固定 5 分钟窗口粒度（不自适应流量模式）
-- SLO 阈值优先来自 `slo.yaml` / plan 快照；仅在两者缺失时才回退到内置默认 800/45
+- SLO 阈值优先来自 `slo.yaml` / plan 快照；仅在两者缺失时才回退到内置默认 800/45（此时 CLI/报告会显式告警阈值来源为默认，供人工复核）
 - 不支持预测性扩容（仅反应式）
 - 无回滚机制（如果操作使情况恶化，依赖下一个 reconcile 周期）
