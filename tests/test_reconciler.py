@@ -235,6 +235,18 @@ class TestReconciler:
         ]
         assert len(scale_downs) > 0
 
+    def test_low_util_exactly_at_threshold_not_counted(self, current_plan):
+        """验证: GPU 利用率恰好等于阈值 0.25 不算「低于」（严格 <，与 docs 措辞一致）."""
+        telemetry = _make_telemetry(count=5, gpu_util=0.25)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        scale_downs = [
+            a
+            for a in actions
+            if a.action == "scale_replicas" and a.to_value < current_plan.replicas
+        ]
+        assert len(scale_downs) == 0
+
     def test_interrupted_violation_resets_counter(self, current_plan):
         """验证: 中间插入正常窗口会重置连续计数."""
         # 2 个违反 + 1 个正常 + 2 个违反 = 不触发（最长连续仅 2）
