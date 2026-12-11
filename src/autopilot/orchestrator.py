@@ -38,22 +38,34 @@ logger = logging.getLogger(__name__)
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
-    """原子写入文本：先写临时文件再 replace，避免半截文件."""
+    """原子写入文本：先写临时文件再 replace，避免半截文件.
+
+    写入失败（如目录只读、磁盘满）时转为 ``ValueError``，CLI 才能给出清晰错误
+    而非裸 ``OSError``/``PermissionError`` traceback。
+    """
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(content, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as e:
+        raise ValueError(f"写入文件失败: {path}: {e}") from e
 
 
 def _prepare_output_dir(output_dir: str | Path) -> Path:
     """准备输出目录，返回 Path.
 
-    若 output 指向一个已存在的文件，mkdir 会抛 FileExistsError 并以 traceback
-    崩溃；这里提前给出清晰的 ValueError（CLI 会转成友好错误）。
+    - output 指向一个已存在的文件 → mkdir 会抛 FileExistsError 并以 traceback
+      崩溃；这里提前给出清晰的 ValueError（CLI 会转成友好错误）。
+    - 目录不可写（只读挂载/权限不足）→ mkdir/写入抛 OSError，同样转为 ValueError，
+      避免泄漏 PermissionError traceback。
     """
     output = Path(output_dir)
     if output.exists() and not output.is_dir():
         raise ValueError(f"输出路径已存在且不是目录: {output}")
-    output.mkdir(parents=True, exist_ok=True)
+    try:
+        output.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise ValueError(f"无法创建输出目录: {output}: {e}") from e
     return output
 
 

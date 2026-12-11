@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from autopilot import __version__
@@ -212,6 +213,55 @@ class TestCliErrors:
         assert result.exit_code != 0
         assert "Traceback" not in result.output
         assert "不是目录" in result.output
+
+    def test_plan_unwritable_output_dir_reports_clean_error(self, tmp_path):
+        """回归: 输出目录不可写时不应泄漏 PermissionError traceback."""
+        import os
+        import stat
+
+        ro = tmp_path / "ro"
+        ro.mkdir()
+        ro.chmod(stat.S_IRUSR | stat.S_IXUSR)  # r-x，不可写
+        try:
+            if os.access(str(ro), os.W_OK):
+                pytest.skip("当前以 root 运行，权限位不生效")
+            result = CliRunner().invoke(main, _plan_args(str(ro / "out")))
+            assert result.exit_code != 0
+            assert "Traceback" not in result.output
+            assert "无法创建输出目录" in result.output
+        finally:
+            ro.chmod(stat.S_IRWXU)
+
+    def test_reconcile_unwritable_output_dir_reports_clean_error(self, tmp_path):
+        """回归: reconcile 输出目录不可写时同样给出清晰错误."""
+        import os
+        import stat
+
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        ro = tmp_path / "ro"
+        ro.mkdir()
+        ro.chmod(stat.S_IRUSR | stat.S_IXUSR)
+        try:
+            if os.access(str(ro), os.W_OK):
+                pytest.skip("当前以 root 运行，权限位不生效")
+            result = CliRunner().invoke(
+                main,
+                [
+                    "reconcile",
+                    "--plan",
+                    str(plan_out / "deployment_plan.yaml"),
+                    "--telemetry",
+                    str(EXAMPLES / "telemetry.jsonl"),
+                    "--output",
+                    str(ro / "out"),
+                ],
+            )
+            assert result.exit_code != 0
+            assert "Traceback" not in result.output
+            assert "无法创建输出目录" in result.output
+        finally:
+            ro.chmod(stat.S_IRWXU)
 
 
 class TestCliReconcileOutput:
