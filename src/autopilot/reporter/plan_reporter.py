@@ -157,9 +157,15 @@ def generate_plan_report(
     )
     for i, alt in enumerate(result.alternatives, 1):
         tradeoff = _describe_tradeoff(plan, alt)
+        # `auto` 在行为上等价于权重精度对应的 KV dtype（见 estimator.memory 的
+        # PRECISION_BYTES 解析链），报告直接展示裸 `auto` 会让运维无法从备选表
+        # 看出实际显存占用，故以 `auto(→实际dtype)` 形式标注。
+        kv_display = alt.kv_cache_dtype
+        if kv_display == "auto":
+            kv_display = f"auto(→{alt.precision})"
         lines.append(
             f"| {i} | {alt.gpu_pool} | {alt.backend} | {alt.tensor_parallel} | "
-            f"{alt.pipeline_parallel} | {alt.precision} | {alt.kv_cache_dtype} | "
+            f"{alt.pipeline_parallel} | {alt.precision} | {kv_display} | "
             f"{alt.replicas} | "
             f"${alt.estimated_hourly_cost:.1f} | {alt.score:.3f} | {tradeoff} |"
         )

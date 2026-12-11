@@ -180,7 +180,25 @@ class TestPlanReporter:
         report = self._render(_plan(), alts=[fp8, auto])
         assert "KV Dtype" in report
         assert "| fp8 |" in report
-        assert "| auto |" in report
+        assert "| auto(→bf16) |" in report
+
+    def test_alternatives_auto_kv_resolved_to_weight_precision(self):
+        """回归: 备选行 KV dtype 为 auto 时须标注按权重精度解析后的实际 dtype，
+        否则运维无法从备选表看出实际显存占用口径。
+        """
+        report = self._render(_plan(), alts=[_plan()])
+        assert "auto(→bf16)" in report
+
+    def test_alternatives_explicit_kv_dtype_not_annotated(self):
+        """显式 dtype（如 fp8）不追加解析标注。"""
+        report = self._render(_plan(), alts=[_plan(kv_cache_dtype="fp8")])
+        assert "| fp8 |" in report
+        assert "auto(" not in report
+
+    def test_alternatives_auto_kv_int4_precision(self):
+        """int4 权重下 auto 解析为 int4 KV（0.5 字节/元素），标注须跟随。"""
+        report = self._render(_plan(), alts=[_plan(precision="int4")])
+        assert "auto(→int4)" in report
 
     def test_describe_tradeoff_variants(self):
         rec = _plan(replicas=2, estimated_p95_ttft_ms=300.0)
