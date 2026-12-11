@@ -158,6 +158,34 @@ class TestProfileLookup:
                 base_itl_ms=1,
             )
 
+    def test_source_confidence_mapping_matches_docs(self, profiles):
+        """回归: source→confidence 映射须与 docs/plan.md §4.6 一致.
+
+        文档曾把标注写成 fact/estimated/assumed/unverified，与代码实际的
+        exact/interpolated/scaled/default 不符。此用例把四档映射钉死，避免
+        文档或代码再次单方面漂移。
+        """
+        lookup = ProfileLookup(profiles=profiles)
+        assert lookup.lookup("H800-80GB", "vllm", "fp8", 4).confidence == 1.0
+        assert lookup.lookup("H800-80GB", "vllm", "bf16", 4).confidence == 0.7
+        assert lookup.lookup("L40S-48GB", "vllm", "bf16", 2).confidence == 0.5
+        assert lookup.lookup("UNKNOWN", "unknown", "int4", 16).confidence == 0.3
+
+        expected = {
+            "exact": 1.0,
+            "interpolated": 0.7,
+            "scaled": 0.5,
+            "default": 0.3,
+        }
+        for gpu, backend, precision, tp in [
+            ("H800-80GB", "vllm", "fp8", 4),
+            ("H800-80GB", "vllm", "bf16", 4),
+            ("L40S-48GB", "vllm", "bf16", 2),
+            ("UNKNOWN", "unknown", "int4", 16),
+        ]:
+            r = lookup.lookup(gpu, backend, precision, tp)
+            assert expected[r.source] == r.confidence
+
 
 class TestCommunicationPenalty:
     """communication_penalty 校验.

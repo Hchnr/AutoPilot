@@ -178,11 +178,11 @@ for gpu_pool in cluster.gpu_pools:
 3. 同代 GPU 缩放：H800 无数据但 A100 有 → 按保守系数缩放（吞吐 ×0.8、延迟 ×1.2）
 4. 保守默认：完全无数据 → 使用悲观估计，标注低置信度
 
-**置信度标注**:
-- `fact`: 精确匹配 profile
-- `estimated`: 插值或缩放
-- `assumed`: 无数据，使用工程假设
-- `unverified`: 高不确定性，建议上线前验证
+**置信度标注**（`ProfileLookupResult.source` 的实际取值与置信度）:
+- `exact`: 精确匹配 profile（confidence = 1.0）
+- `interpolated`: 同 GPU/后端/精度下按 TP 插值或缩放（confidence = 0.7）
+- `scaled`: 跨 GPU 类型保守缩放（confidence = 0.5）
+- `default`: 完全无数据，使用保守默认值（confidence = 0.3）
 
 ### 4.7 Reconciler (`src/autopilot/reconciler/`)
 
@@ -345,6 +345,7 @@ AutoPilot/
 │   ├── test_loader.py
 │   ├── test_reporter.py
 │   ├── test_cli.py
+│   ├── test_backend_extensibility.py
 │   └── test_e2e.py
 ├── examples/
 │   ├── scenario_1_customer_service/
