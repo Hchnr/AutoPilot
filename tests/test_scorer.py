@@ -220,6 +220,51 @@ class TestScorer:
         # 严格 SLO 下应过滤大部分或全部方案
         assert len(ranked) < len(candidates)
 
+    def test_communication_penalty_affects_scoring(self, profiles, workload):
+        """回归: docs/plan.md 评估重点覆盖表声明「GPU 拓扑对并行方案的影响」由
+        test_scorer.py 验证——本测试补齐该声明：同一方案在 PCIe 拓扑下应比
+        NVLink 拓扑得到更差（或至少不同）的延迟估算与得分，使通信惩罚在
+        评分路径上可观测，而非仅作为 profile 字段校验存在。
+        """
+        from autopilot.planner.scorer import _estimate_latency, _resolve_profile
+
+        nvlink_cluster = ClusterSpec(
+            gpu_pools=[
+                GpuPool(
+                    id="h800",
+                    gpu_type="H800-80GB",
+                    count=8,
+                    memory_gb=80,
+                    topology="nvlink",
+                    hourly_cost_per_gpu=3.5,
+                ),
+            ]
+        )
+        pcie_cluster = nvlink_cluster.model_copy(deep=True)
+        pcie_cluster.gpu_pools[0].topology = "pcie"
+
+        plan = _make_plan(replicas=1)
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                p95_ttft_ms=800, p95_itl_ms=45, minimum_capacity_headroom=0.0
+            ),
+        )
+
+        gp_nv, pr_nv = _resolve_profile(plan, ProfileLookup(profiles=profiles), nvlink_cluster)
+        gp_pcie, pr_pcie = _resolve_profile(plan, ProfileLookup(profiles=profiles), pcie_cluster)
+        ttft_nv, itl_nv, _ = _estimate_latency(plan, workload, gp_nv, pr_nv)
+        ttft_pcie, itl_pcie, _ = _estimate_latency(plan, workload, gp_pcie, pr_pcie)
+
+        # PCIe 通信惩罚使延迟估算变差（惩罚因子 > 1，严格增大）
+        assert ttft_pcie > ttft_nv
+        assert itl_pcie > itl_nv
+        # 排序结果随之不同：两侧都通过硬约束时分数不同，pcie 侧也可能直接被淘汰
+        rank_nv = score_and_rank([plan.model_copy(deep=True)], workload, slo, ProfileLookup(profiles=profiles), nvlink_cluster)
+        rank_pcie = score_and_rank([plan.model_copy(deep=True)], workload, slo, ProfileLookup(profiles=profiles), pcie_cluster)
+        if rank_nv and rank_pcie:
+            assert rank_nv[0].score != rank_pcie[0].score
+
     def test_low_confidence_still_pruned_by_slo(self, profiles, cluster, workload):
         """验证: 低置信度(scaled=0.5)方案也必须受 SLO 硬约束约束（不得免检）."""
         # profile 仅有 H800-80GB；簇使用未知 GPU 类型 A100-40GB → 跨 GPU 缩放 conf=0.5
