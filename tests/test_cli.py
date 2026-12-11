@@ -263,6 +263,31 @@ class TestCliErrors:
         finally:
             ro.chmod(stat.S_IRWXU)
 
+    def test_reconcile_state_path_is_directory_reports_clean_error(self, tmp_path):
+        """回归: reconcile_state.json 被外部创建为目录时不应泄漏 traceback."""
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        recon = tmp_path / "recon"
+        recon.mkdir()
+        # 用目录占位状态文件；scenario_1 的 telemetry 会触发一次操作，
+        # 从而走到 save_last_action_window 的写入分支。
+        (recon / "reconcile_state.json").mkdir()
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(EXAMPLES / "telemetry.jsonl"),
+                "--output",
+                str(recon),
+            ],
+        )
+        assert result.exit_code != 0
+        assert "Traceback" not in result.output
+        assert "写入跨周期状态文件失败" in result.output
+
 
 class TestCliReconcileOutput:
     """reconcile CLI 输出格式."""

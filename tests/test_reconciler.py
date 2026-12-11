@@ -604,3 +604,10 @@ class TestReconcileStateLoading:
             json.dumps({"last_action_window": None}), encoding="utf-8"
         )
         assert load_last_action_window(tmp_path) is None
+
+    def test_state_path_is_directory_raises_value_error(self, tmp_path):
+        """回归: 状态文件路径被外部创建为目录时，写入应抛 ValueError 而非
+        泄漏 IsADirectoryError traceback（CLI 才能转成友好错误）."""
+        (tmp_path / "reconcile_state.json").mkdir()
+        with pytest.raises(ValueError, match="写入跨周期状态文件失败"):
+            save_last_action_window(tmp_path, 12345, "2026-06-20T10:00:00Z")

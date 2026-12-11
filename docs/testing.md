@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 335 个测试，主链路有 E2E 覆盖，覆盖率 98%
+# 337 个测试，主链路有 E2E 覆盖，覆盖率 98%
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -26,7 +26,7 @@ python -m mypy  # 类型检查门禁
 | Profile 缺失降级 | test_profile_lookup | 精确/插值/缩放/默认四级 |
 | 连续窗口判断 | test_reconciler | 精确边界（2 窗口不触发、3 窗口触发） |
 | Cooldown 和防震荡 | test_safeguards + test_e2e | 冷却期阻断、单次单操作、跨周期状态 |
-| 跨周期状态文件健壮性 | test_reconciler | 损坏/非 dict/非数值状态文件优雅降级 |
+| 跨周期状态文件健壮性 | test_reconciler | 损坏/非 dict/非数值状态文件优雅降级；状态文件路径为目录时写入转清晰错误 |
 | 决策优先级与 SLO 同源 | test_reconciler | OOM 优先、自定义 SLO 阈值、风险分级单一来源 |
 | 高风险操作识别 | test_safeguards | 各类操作风险分级 |
 | CLI 入口 | test_cli | version/plan(dry-run)/reconcile/错误输入/输出路径为文件或不可写目录/空 telemetry 区分「无数据」与「无需调整」 |

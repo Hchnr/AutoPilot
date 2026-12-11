@@ -52,13 +52,22 @@ def load_last_action_window(output_dir: str | Path) -> int | None:
 def save_last_action_window(
     output_dir: str | Path, last_action_window: int, timestamp: str
 ) -> None:
-    """记录本次操作所在窗口序号（原子写入）."""
+    """记录本次操作所在窗口序号（原子写入）.
+
+    写入失败时转为 ``ValueError``，CLI 才能给出清晰错误：状态文件路径若被
+    外部创建为目录（或目录不可写），``replace`` 会抛 ``IsADirectoryError``/
+    ``PermissionError`` 裸 traceback 而非友好提示。此处与 orchestrator 的
+    原子写入保持一致的错误处理口径。
+    """
     path = Path(output_dir) / STATE_FILENAME
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "last_action_window": last_action_window,
         "last_action_timestamp": timestamp,
     }
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
+    except OSError as e:
+        raise ValueError(f"写入跨周期状态文件失败: {path}: {e}") from e
