@@ -211,6 +211,13 @@ class TestReconciler:
         actions = decide_actions(current_plan, telemetry, analysis)
         assert len(actions) > 0
 
+    def test_ttft_exactly_at_slo_not_violation(self, current_plan):
+        """验证: TTFT 恰好等于 SLO 800ms 不算违反（严格 >，与 docs「超过」措辞一致）."""
+        telemetry = _make_telemetry(count=5, ttft=800)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert len(actions) == 0
+
     def test_four_windows_low_util_no_scale_down(self, current_plan):
         """验证: 4 个窗口低利用率（未达 5 窗口阈值）不触发缩容."""
         telemetry = _make_telemetry(count=4, gpu_util=0.15)

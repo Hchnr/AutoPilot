@@ -9,18 +9,12 @@ import yaml
 from autopilot.orchestrator import plan_workflow, reconcile_workflow
 
 EXAMPLES_DIR = Path(__file__).parent.parent / "examples"
-OUTPUTS_DIR = Path(__file__).parent.parent / "outputs" / "test_e2e"
 
 
-@pytest.fixture(autouse=True)
-def clean_outputs():
-    """测试前清理输出目录."""
-    import shutil
-
-    if OUTPUTS_DIR.exists():
-        shutil.rmtree(OUTPUTS_DIR)
-    yield
-    # 不清理方便查看
+@pytest.fixture
+def output_dir(tmp_path):
+    """使用 pytest 临时目录作为输出，不污染项目目录."""
+    return tmp_path
 
 
 class TestEndToEndScenario1:
@@ -28,9 +22,9 @@ class TestEndToEndScenario1:
 
     SCENARIO = EXAMPLES_DIR / "scenario_1_customer_service"
 
-    def test_plan_generates_output(self):
+    def test_plan_generates_output(self, output_dir):
         """验证: plan 生成完整输出."""
-        output = OUTPUTS_DIR / "scenario_1" / "plan"
+        output = output_dir / "scenario_1"
         plan_workflow(
             model_path=str(self.SCENARIO / "model.yaml"),
             cluster_path=str(self.SCENARIO / "cluster.yaml"),
@@ -74,10 +68,9 @@ class TestEndToEndScenario1:
         ]:
             assert section.lower() in report.lower(), f"报告缺少章节: {section}"
 
-    def test_reconcile_detects_slo_violation(self):
+    def test_reconcile_detects_slo_violation(self, output_dir):
         """验证: reconcile 检测到 SLO 违反并建议扩容."""
-        # 先生成 plan
-        plan_output = OUTPUTS_DIR / "scenario_1" / "plan"
+        output = output_dir / "scenario_1"
         plan_workflow(
             model_path=str(self.SCENARIO / "model.yaml"),
             cluster_path=str(self.SCENARIO / "cluster.yaml"),
@@ -85,21 +78,19 @@ class TestEndToEndScenario1:
             traffic_path=str(self.SCENARIO / "traffic.jsonl"),
             profiles_path=str(self.SCENARIO / "runtime_profiles.yaml"),
             slo_path=str(self.SCENARIO / "slo.yaml"),
-            output_dir=str(plan_output),
+            output_dir=str(output),
         )
 
-        # 运行 reconcile
-        recon_output = OUTPUTS_DIR / "scenario_1" / "reconcile"
         result = reconcile_workflow(
-            plan_path=str(plan_output / "deployment_plan.yaml"),
+            plan_path=str(output / "deployment_plan.yaml"),
             telemetry_path=str(self.SCENARIO / "telemetry.jsonl"),
-            output_dir=str(recon_output),
+            output_dir=str(output),
         )
 
         # Telemetry 有 SLO 违反，应产生操作
         assert len(result.actions) > 0
-        assert (recon_output / "actions.json").exists()
-        assert (recon_output / "decision_log.md").exists()
+        assert (output / "actions.json").exists()
+        assert (output / "decision_log.md").exists()
 
     def test_reconcile_cooldown_across_cycles(self):
         """验证: 跨周期 cooldown 生效 — 连续两次 reconcile，第二次被冷却阻断."""
@@ -252,9 +243,9 @@ class TestEndToEndScenario2:
 
     SCENARIO = EXAMPLES_DIR / "scenario_2_long_generation"
 
-    def test_plan_disables_prefix_cache(self):
+    def test_plan_disables_prefix_cache(self, output_dir):
         """验证: 低 prefix 复用时关闭 prefix cache."""
-        output = OUTPUTS_DIR / "scenario_2" / "plan"
+        output = output_dir / "scenario_2"
         result = plan_workflow(
             model_path=str(self.SCENARIO / "model.yaml"),
             cluster_path=str(self.SCENARIO / "cluster.yaml"),
@@ -266,9 +257,9 @@ class TestEndToEndScenario2:
         )
         assert result.recommended.enable_prefix_cache is False
 
-    def test_reconcile_stable(self):
+    def test_reconcile_stable(self, output_dir):
         """验证: 稳定运行时不产生操作."""
-        plan_output = OUTPUTS_DIR / "scenario_2" / "plan"
+        output = output_dir / "scenario_2"
         plan_workflow(
             model_path=str(self.SCENARIO / "model.yaml"),
             cluster_path=str(self.SCENARIO / "cluster.yaml"),
@@ -276,13 +267,12 @@ class TestEndToEndScenario2:
             traffic_path=str(self.SCENARIO / "traffic.jsonl"),
             profiles_path=str(self.SCENARIO / "runtime_profiles.yaml"),
             slo_path=str(self.SCENARIO / "slo.yaml"),
-            output_dir=str(plan_output),
+            output_dir=str(output),
         )
-        recon_output = OUTPUTS_DIR / "scenario_2" / "reconcile"
         result = reconcile_workflow(
-            plan_path=str(plan_output / "deployment_plan.yaml"),
+            plan_path=str(output / "deployment_plan.yaml"),
             telemetry_path=str(self.SCENARIO / "telemetry.jsonl"),
-            output_dir=str(recon_output),
+            output_dir=str(output),
         )
         assert len(result.actions) == 0
 
@@ -291,9 +281,14 @@ class TestEndToEndScenario3:
     """场景三: 成本敏感混合流量."""
 
     SCENARIO = EXAMPLES_DIR / "scenario_3_mixed_traffic"
+<<<<<<< Updated upstream
     def test_plan_cost_sensitive(self):
+=======
+
+    def test_plan_cost_sensitive(self, output_dir):
+>>>>>>> Stashed changes
         """验证: 成本敏感场景产出方案."""
-        output = OUTPUTS_DIR / "scenario_3" / "plan"
+        output = output_dir / "scenario_3"
         result = plan_workflow(
             model_path=str(self.SCENARIO / "model.yaml"),
             cluster_path=str(self.SCENARIO / "cluster.yaml"),

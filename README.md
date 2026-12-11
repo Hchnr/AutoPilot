@@ -25,7 +25,7 @@ autopilot plan \
   --traffic examples/scenario_1_customer_service/traffic.jsonl \
   --profiles examples/scenario_1_customer_service/runtime_profiles.yaml \
   --slo examples/scenario_1_customer_service/slo.yaml \
-  --output outputs/plan/
+  --output outputs/scenario_1/
 ```
 
 输出：
@@ -39,9 +39,9 @@ autopilot plan \
 
 ```bash
 autopilot reconcile \
-  --plan outputs/plan/deployment_plan.yaml \
+  --plan outputs/scenario_1/deployment_plan.yaml \
   --telemetry examples/scenario_1_customer_service/telemetry.jsonl \
-  --output outputs/reconcile/
+  --output outputs/scenario_1/
 ```
 
 输出：
@@ -207,7 +207,7 @@ backends:
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 412 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 413 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 ```
 
 静态检查（CI 门禁）：
@@ -232,13 +232,13 @@ autopilot plan \
   --traffic examples/scenario_1_customer_service/traffic.jsonl \
   --profiles examples/scenario_1_customer_service/runtime_profiles.yaml \
   --slo examples/scenario_1_customer_service/slo.yaml \
-  --output outputs/scenario_1/plan/
+  --output outputs/scenario_1/
 
 # Reconcile
 autopilot reconcile \
-  --plan outputs/scenario_1/plan/deployment_plan.yaml \
+  --plan outputs/scenario_1/deployment_plan.yaml \
   --telemetry examples/scenario_1_customer_service/telemetry.jsonl \
-  --output outputs/scenario_1/reconcile/
+  --output outputs/scenario_1/
 ```
 
 **场景二：长文本生成**（decode 密集、低 prefix 复用）
@@ -252,13 +252,13 @@ autopilot plan \
   --traffic examples/scenario_2_long_generation/traffic.jsonl \
   --profiles examples/scenario_2_long_generation/runtime_profiles.yaml \
   --slo examples/scenario_2_long_generation/slo.yaml \
-  --output outputs/scenario_2/plan/
+  --output outputs/scenario_2/
 
 # Reconcile
 autopilot reconcile \
-  --plan outputs/scenario_2/plan/deployment_plan.yaml \
+  --plan outputs/scenario_2/deployment_plan.yaml \
   --telemetry examples/scenario_2_long_generation/telemetry.jsonl \
-  --output outputs/scenario_2/reconcile/
+  --output outputs/scenario_2/
 ```
 
 **场景三：混合流量**（Chat + RAG + 长文本、成本敏感）
@@ -272,13 +272,13 @@ autopilot plan \
   --traffic examples/scenario_3_mixed_traffic/traffic.jsonl \
   --profiles examples/scenario_3_mixed_traffic/runtime_profiles.yaml \
   --slo examples/scenario_3_mixed_traffic/slo.yaml \
-  --output outputs/scenario_3/plan/
+  --output outputs/scenario_3/
 
 # Reconcile
 autopilot reconcile \
-  --plan outputs/scenario_3/plan/deployment_plan.yaml \
+  --plan outputs/scenario_3/deployment_plan.yaml \
   --telemetry examples/scenario_3_mixed_traffic/telemetry.jsonl \
-  --output outputs/scenario_3/reconcile/
+  --output outputs/scenario_3/
 ```
 
 详见：[docs/testing.md](docs/testing.md)
