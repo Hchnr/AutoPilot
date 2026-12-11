@@ -82,6 +82,15 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 "**Insufficient data.** No telemetry available to assess "
                 "the current deployment; no action can be recommended.\n"
             )
+        elif analysis.get("cooldown_blocked"):
+            # 有信号触发但被冷却期压制：不能声称「在可接受范围内」，
+            # 否则同一条违反 SLO 的 telemetry 第二次会被误报为部署健康。
+            lines.append(
+                "**Action suppressed by cooldown.** A signal triggered a change, "
+                "but it falls within the post-action cooldown window; the "
+                "suggested action will be reconsidered in a later cycle. This is "
+                "not a statement that the deployment is healthy.\n"
+            )
         else:
             lines.append(
                 "**No action needed.** Current deployment is within acceptable parameters.\n"

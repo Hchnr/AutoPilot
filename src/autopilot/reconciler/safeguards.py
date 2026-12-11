@@ -46,6 +46,9 @@ class SafeguardEngine:
         self.last_action_window = last_action_window
         self.current_window = current_window
         self._action_count = 0
+        # 记录「有信号触发但被冷却期压制」：调用方据此区分「一切正常」与
+        # 「本该调整但处于冷却」，避免把被压制的告警误报为部署健康。
+        self.blocked_by_cooldown = False
 
     def is_allowed(self, action: ReconcileAction) -> bool:
         """检查操作是否被允许.
@@ -58,6 +61,7 @@ class SafeguardEngine:
         # Cooldown 检查
         if self.last_action_window is not None:
             if (self.current_window - self.last_action_window) < self.cooldown_windows:
+                self.blocked_by_cooldown = True
                 return False
 
         # 单次只允许一个操作

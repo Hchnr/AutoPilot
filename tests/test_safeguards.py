@@ -33,6 +33,27 @@ class TestSafeguards:
         action = _make_action()
         assert engine.is_allowed(action) is False
 
+    def test_cooldown_blocked_flag_set_on_suppression(self):
+        """回归: 被冷却期压制时须置位 blocked_by_cooldown.
+
+        否则调用方无法区分「一切正常」与「本该调整但处于冷却」，会把同一条
+        违反 SLO 的 telemetry 第二次 reconcile 误报为部署健康。
+        """
+        engine = SafeguardEngine(
+            cooldown_windows=3, last_action_window=8, current_window=10
+        )
+        assert engine.blocked_by_cooldown is False
+        assert engine.is_allowed(_make_action()) is False
+        assert engine.blocked_by_cooldown is True
+
+    def test_cooldown_flag_not_set_when_allowed(self):
+        """对照: 冷却期满、操作被允许时不得置位 blocked_by_cooldown."""
+        engine = SafeguardEngine(
+            cooldown_windows=3, last_action_window=5, current_window=10
+        )
+        assert engine.is_allowed(_make_action()) is True
+        assert engine.blocked_by_cooldown is False
+
     def test_cooldown_allows_after_period(self):
         """验证: cooldown 过后允许操作."""
         engine = SafeguardEngine(

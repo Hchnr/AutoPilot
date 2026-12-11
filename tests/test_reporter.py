@@ -212,6 +212,24 @@ class TestReconcileReporter:
         assert "No action needed" in report
         assert "Insufficient data" not in report
 
+    def test_cooldown_suppressed_action_not_reported_as_healthy(self):
+        """回归: 有触发信号但被冷却期压制时，不得声称「在可接受范围内」.
+
+        否则同一条违反 SLO 的 telemetry 第二次 reconcile 会被误报为部署健康。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 6,
+                "cooldown_blocked": True,
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "within acceptable parameters" not in report
+        assert "No action needed" not in report
+        assert "suppressed by cooldown" in report
+
     def test_action_with_restart(self):
         action = ReconcileAction(
             action="change_kv_cache_dtype",

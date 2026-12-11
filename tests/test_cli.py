@@ -126,6 +126,30 @@ class TestCli:
         assert "无需调整" in result.output
         assert "无可用 telemetry 数据" not in result.output
 
+    def test_reconcile_cooldown_suppressed_reports_not_healthy(self, tmp_path):
+        """回归: 同一批违反 SLO 的 telemetry 第二次因冷却被压制时，不得报「可接受范围」."""
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        recon = str(tmp_path / "recon")
+        args = [
+            "reconcile",
+            "--plan",
+            str(plan_out / "deployment_plan.yaml"),
+            "--telemetry",
+            str(EXAMPLES / "telemetry.jsonl"),
+            "--output",
+            recon,
+        ]
+        first = CliRunner().invoke(main, args)
+        assert first.exit_code == 0, first.output
+        assert "建议操作" in first.output
+
+        # 第二次：同一批 telemetry，当前窗口未变 → 被 cooldown 压制
+        second = CliRunner().invoke(main, args)
+        assert second.exit_code == 0, second.output
+        assert "冷却期" in second.output
+        assert "可接受范围" not in second.output
+
 
 class TestCliErrors:
     """CLI 输入错误处理."""

@@ -224,6 +224,10 @@ def reconcile_workflow(
         constraints=constraints,
         safeguard=safeguard,
     )
+    # 有触发信号但被冷却期压制：与「一切正常」是两回事，需在输出中区分，
+    # 否则同一条 SLO 违反的 telemetry 第二次 reconcile 会被误报为部署健康。
+    if not actions and safeguard.blocked_by_cooldown:
+        analysis["cooldown_blocked"] = True
     logger.info(
         "Reconcile 完成: 窗口=%d, 上次操作窗口=%s, 当前窗口=%d, 操作数=%d",
         len(telemetry),

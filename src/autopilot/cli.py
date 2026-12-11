@@ -116,10 +116,13 @@ def reconcile(plan_path, telemetry, slo_path, output):
         # 输入非法（如 plan 字段缺失/越界）时给出清晰错误，而非 traceback
         raise click.ClickException(str(e)) from e
     if not result.actions:
-        # 区分「无数据」与「数据正常」：零 telemetry 时声称部署在可接受范围内
-        # 是从零证据得出的结论，会误导运维；这里显式提示缺少数据。
+        # 区分「无数据」「被冷却期压制」「数据正常」三种情况：零 telemetry 时
+        # 声称部署在可接受范围内是从零证据得出的结论；有触发信号但被 cooldown
+        # 压制时同理，都不是「健康」的证据。
         if result.analysis_summary.get("status") == "no_data":
             click.echo("无可用 telemetry 数据：无法判断是否需要调整。")
+        elif result.analysis_summary.get("cooldown_blocked"):
+            click.echo("检测到需调整的信号，但处于上次操作的冷却期内：本次不操作，后续周期重试。")
         else:
             click.echo("无需调整：当前部署在可接受范围内。")
     else:
