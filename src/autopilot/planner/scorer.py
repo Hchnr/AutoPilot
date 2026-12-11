@@ -119,9 +119,7 @@ def _compute_capacity_headroom(
 
     decode_capacity = profile.maximum_decode_tokens_per_second * replicas
     prefill_capacity = profile.maximum_prefill_tokens_per_second * replicas
-
-    if decode_capacity <= 0 or prefill_capacity <= 0:
-        return 0.0
+    # 吞吐字段在 RuntimeProfile 上有 gt=0 校验，二者恒为正
 
     decode_demand = workload.peak_rps * workload.output_tokens_p50
     prefill_demand = workload.peak_rps * workload.input_tokens_p90

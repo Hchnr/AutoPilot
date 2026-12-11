@@ -1,18 +1,21 @@
 """Reconciler 决策引擎测试."""
 
 import json
+from pathlib import Path
 
 import pytest
 
 from autopilot.models import DeploymentPlan
 from autopilot.models.slo import SloConstraints
 from autopilot.models.telemetry import TelemetryRecord
+from autopilot.orchestrator import _atomic_write_text
 from autopilot.reconciler.analyzer import analyze_telemetry
 from autopilot.reconciler.decision_engine import decide_actions, is_error_rate_elevated
 from autopilot.reconciler.safeguards import SafeguardEngine
 from autopilot.reconciler.state import (
     load_last_action_window,
     save_last_action_window,
+    window_index,
 )
 
 
@@ -836,3 +839,26 @@ class TestReconcileStateLoading:
         (tmp_path / "reconcile_state.json").mkdir()
         with pytest.raises(ValueError, match="写入跨周期状态文件失败"):
             save_last_action_window(tmp_path, 12345, "2026-06-20T10:00:00Z")
+
+
+class TestWindowStateParsing:
+    """状态文件窗口序号的时间戳解析边界."""
+
+    def test_naive_timestamp_treated_as_utc(self):
+        """回归: 无时区后缀的时间戳按 UTC 处理，不崩溃."""
+        assert isinstance(window_index("2026-06-20T10:00:00"), int)
+
+    def test_offset_and_z_equivalent(self):
+        """显式偏移与 Z 后缀换算出同一窗口序号."""
+        assert window_index("2026-06-20T10:00:00Z") == window_index(
+            "2026-06-20T18:00:00+08:00"
+        )
+
+
+class TestAtomicWriteGuard:
+    """原子写入的 OSError→ValueError 转换."""
+
+    def test_write_failure_raises_value_error(self):
+        """目标目录不存在时写入失败，须抛 ValueError 而非裸 OSError."""
+        with pytest.raises(ValueError, match="写入文件失败"):
+            _atomic_write_text(Path("/nonexistent_dir_xyz_no_perm/f.md"), "x")

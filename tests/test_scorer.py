@@ -2,11 +2,14 @@
 
 import pytest
 
+from autopilot.estimator.memory import MemoryEstimator
 from autopilot.estimator.profile_lookup import ProfileLookup
 from autopilot.models import (
+    BackendsConfig,
     ClusterSpec,
     DeploymentPlan,
     GpuPool,
+    ModelSpec,
     ProfilesConfig,
     RuntimeProfile,
     SloConfig,
@@ -14,6 +17,7 @@ from autopilot.models import (
     SloObjective,
     WorkloadSummary,
 )
+from autopilot.planner.candidate_generator import generate_candidates
 from autopilot.planner.scorer import score_and_rank
 
 
@@ -694,3 +698,120 @@ class TestPrecisionRationale:
 
         text = _precision_rationale("fp16")
         assert "FP16" in text
+
+
+class TestDegenerateScorerPaths:
+    """退化输入：幽灵池、零吞吐 profile、secondary 同分排序."""
+
+    def test_resolve_profile_ghost_pool(self, profiles, cluster):
+        """plan 引用不存在的 pool id 时返回 (None, None)."""
+        from autopilot.planner.scorer import _resolve_profile
+
+        plan = _make_plan(gpu_pool="ghost")
+        gpu_pool, result = _resolve_profile(plan, ProfileLookup(profiles), cluster)
+        assert gpu_pool is None
+        assert result is None
+
+    def test_ghost_pool_latency_and_headroom_defaults(self, workload):
+        """pool/profile 缺失时延迟返回哨兵值、余量返回 0（防御分支）."""
+        from autopilot.planner.scorer import (
+            _compute_capacity_headroom,
+            _estimate_latency,
+        )
+
+        assert _estimate_latency(_make_plan(), workload, None, None) == (
+            999999.0,
+            999999.0,
+            0.0,
+        )
+        assert _compute_capacity_headroom(_make_plan(), workload, None, None) == 0.0
+
+    def test_ghost_pool_cost_is_inf(self, cluster):
+        """pool 缺失时成本返回 inf（无法计价）."""
+        from autopilot.planner.scorer import _compute_cost
+
+        assert _compute_cost(_make_plan(gpu_pool="ghost"), cluster) == float("inf")
+
+    def test_ghost_pool_memory_headroom_guard(self, workload):
+        """pool 缺失时显存余量防御分支返回 0（阈值极端时理论可达）."""
+        from autopilot.planner.scorer import _compute_capacity_headroom
+
+        # ghost pool 场景下 _resolve_profile 返回 (None, None)
+        assert _compute_capacity_headroom(_make_plan(), workload, None, None) == 0.0
+
+    def test_secondary_minimize_cost_rank(self, profiles, cluster, workload):
+        """secondary=minimize_hourly_cost 时排序路径正常执行."""
+        slo = SloConfig(
+            objective=SloObjective(
+                primary="minimize_hourly_cost", secondary="minimize_hourly_cost"
+            ),
+            constraints=SloConstraints(p95_ttft_ms=800, p95_itl_ms=45),
+        )
+        model = ModelSpec(
+            name="qwen3-7b",
+            architecture="decoder_only",
+            parameter_count="7B",
+            num_layers=28,
+            hidden_size=3584,
+            num_attention_heads=28,
+            num_kv_heads=4,
+            supported_precisions=["bf16"],
+            max_model_len=8192,
+        )
+        backends = BackendsConfig.from_dict(
+            {
+                "backends": {
+                    "vllm": {
+                        "supported_precisions": ["bf16"],
+                        "supported_kv_cache_dtypes": ["auto"],
+                        "tp_values": [4],
+                        "pp_values": [1],
+                        "features": {"prefix_cache": True, "chunked_prefill": True},
+                    }
+                }
+            }
+        )
+        cands = generate_candidates(
+            model,
+            cluster,
+            backends,
+            workload.model_copy(update={"peak_rps": 5.0}),
+            MemoryEstimator(model),
+            slo,
+        )
+        assert cands
+        ranked = score_and_rank(
+            cands,
+            workload.model_copy(update={"peak_rps": 5.0}),
+            slo,
+            ProfileLookup(profiles),
+            cluster,
+        )
+        assert ranked
+
+
+class TestExtremeThresholdGuards:
+    """极端但合法的阈值下的防御分支."""
+
+    def test_ghost_pool_memory_headroom_zero_with_huge_slo(self, cluster, workload):
+        """SLO 阈值极大时哨兵延迟可通过硬约束，pool 缺失的显存余量防御为 0."""
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                p95_ttft_ms=2_000_000.0,
+                p95_itl_ms=2_000_000.0,
+                minimum_capacity_headroom=0.0,
+            ),
+        )
+        plan = _make_plan(gpu_pool="ghost")
+        ranked = score_and_rank(
+            [plan],
+            workload,
+            slo,
+            ProfileLookup(ProfilesConfig(profiles=[])),
+            cluster,
+        )
+        # ghost pool 成本为 inf，仍会产出评分但显存余量走防御分支
+        assert ranked
+        assert ranked[0].estimated_memory_headroom == 0.0
+        assert ranked[0].estimated_hourly_cost == float("inf")

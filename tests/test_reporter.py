@@ -295,6 +295,37 @@ class TestReconcileReporter:
         assert "No action needed" not in report
         assert "Elevated error rate" in report
 
+    def test_kv_high_unactionable_not_reported_as_healthy(self):
+        """回归: KV 偏高但生效 dtype 已是最低占用时，不得声称「可接受范围」."""
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 5,
+                "kv_high_unactionable": True,
+                "kv_cache_utilization": {"avg": 0.92},
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "within acceptable parameters" not in report
+        assert "No action needed" not in report
+        assert "no automated relief available" in report
+
+    def test_low_util_unactionable_not_reported_as_healthy(self):
+        """回归: GPU 低利用但副本数已为 1 时，不得声称「可接受范围」."""
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 5,
+                "low_util_unactionable": True,
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "within acceptable parameters" not in report
+        assert "No action needed" not in report
+        assert "single replica" in report
+
     def test_action_with_restart(self):
         action = ReconcileAction(
             action="change_kv_cache_dtype",

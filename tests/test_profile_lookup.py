@@ -304,3 +304,13 @@ class TestProfilePrecision:
 
         with pytest.raises(ValidationError):
             self._make(bad)
+
+
+def test_lookup_with_no_profiles_falls_back_to_conservative_default():
+    """回归: profile 列表为空时走保守默认回退（source=default），不抛 IndexError."""
+    lookup = ProfileLookup(ProfilesConfig(profiles=[]))
+    result = lookup.lookup(
+        gpu_type="H800-80GB", backend="vllm", precision="bf16", tp=4
+    )
+    assert result.source == "default"
+    assert result.confidence == 0.3

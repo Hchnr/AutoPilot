@@ -1,5 +1,7 @@
 """Loader 健壮性测试."""
 
+import json
+
 import pytest
 from pydantic import ValidationError
 
@@ -1045,3 +1047,30 @@ class TestTelemetryRecordBounds:
         assert result.exit_code != 0
         assert "Traceback" not in result.output
 
+
+
+class TestNaiveTimestamps:
+    """无时区后缀的时间戳按 UTC 处理."""
+
+    def test_naive_timestamp_in_telemetry(self, tmp_path):
+        """回归: telemetry 无时区后缀时按 UTC 排序，不崩溃."""
+        data = "\n".join(
+            json.dumps(
+                {
+                    "timestamp": f"2026-06-20T10:00:0{i}",
+                    "request_rate": 10.0,
+                    "queue_depth": 2,
+                    "p95_ttft_ms": 300.0,
+                    "p95_itl_ms": 20.0,
+                    "gpu_utilization": 0.5,
+                    "kv_cache_utilization": 0.5,
+                    "oom_count": 0,
+                    "error_rate": 0.001,
+                }
+            )
+            for i in range(5)
+        )
+        path = tmp_path / "t.jsonl"
+        path.write_text(data + "\n", encoding="utf-8")
+        recs = load_telemetry(path)
+        assert len(recs) == 5

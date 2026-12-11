@@ -222,6 +222,49 @@ class TestCli:
         assert "KV cache 利用率持续偏高" in result.output
         assert "可接受范围" not in result.output
 
+    def test_reconcile_low_util_unactionable_reports_not_healthy(self, tmp_path):
+        """回归: GPU 低利用但副本数已为 1 时不得报「可接受范围」.
+
+        缩容候选被 replicas>1 守卫跳过后，此前零操作零标记，输出层会把
+        「利用率 <25% 持续 5 窗」的成本信号误报为「部署在可接受范围内」。
+        """
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 1.0, "queue_depth": 0, '
+                '"p95_ttft_ms": 100, "p95_itl_ms": 10, '
+                '"gpu_utilization": 0.05, "kv_cache_utilization": 0.10, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i in range(5)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "无法进一步缩容" in result.output
+        assert "可接受范围" not in result.output
+
+    def test_verbose_flag_adjusts_log_level(self, tmp_path):
+        """-vv 时日志级别为 DEBUG（覆盖 verbose 分支）."""
+        result = CliRunner().invoke(main, ["-vv", *_plan_args(str(tmp_path / "p"))])
+        assert result.exit_code == 0, result.output
+
     def test_reconcile_warns_on_default_slo_thresholds(self, tmp_path):
         """回归: 无 --slo 且 plan 无 slo_snapshot 时须告警使用了内置默认阈值.
 

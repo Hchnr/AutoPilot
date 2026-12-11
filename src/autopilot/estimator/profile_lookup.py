@@ -128,10 +128,9 @@ class ProfileLookup:
                 upper = p
 
         if lower is None or upper is None or lower.tp == upper.tp:
-            # 只有一侧，用最近的
+            # 只有一侧，用最近的（same_config 非空保证二者不同时为 None）
             nearest = lower or upper
-            if nearest is None:
-                return None
+            assert nearest is not None
             return self._scale_tp(nearest, tp)
 
         # 线性插值
