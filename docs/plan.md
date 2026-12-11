@@ -303,6 +303,7 @@ AutoPilot/
 │   └── autopilot/
 │       ├── __init__.py
 │       ├── cli.py                      # Click CLI 入口
+│       ├── loader.py                   # 统一加载边界：YAML/JSONL → 模型校验
 │       ├── orchestrator.py             # plan/reconcile 流程编排
 │       ├── models/
 │       │   ├── __init__.py
