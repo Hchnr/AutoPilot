@@ -8,6 +8,7 @@ from autopilot import __version__
 from autopilot.cli import main
 
 EXAMPLES = Path(__file__).parent.parent / "examples" / "scenario_1_customer_service"
+EXAMPLES_S2 = Path(__file__).parent.parent / "examples" / "scenario_2_long_generation"
 
 
 def _plan_args(output: str) -> list[str]:
@@ -81,6 +82,48 @@ class TestCli:
         out = tmp_path / "plan"
         result = CliRunner().invoke(main, ["-vv"] + _plan_args(str(out)))
         assert result.exit_code == 0, result.output
+
+    def test_reconcile_empty_telemetry_reports_no_data(self, tmp_path):
+        """回归: 空 telemetry 时不应声称「部署在可接受范围内」（零证据结论）."""
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        empty = tmp_path / "empty.jsonl"
+        empty.write_text("")
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(empty),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "无可用 telemetry 数据" in result.output
+        assert "可接受范围" not in result.output
+
+    def test_reconcile_healthy_telemetry_reports_acceptable(self, tmp_path):
+        """对照: 有正常 telemetry 且无需调整时，提示部署在可接受范围内."""
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(EXAMPLES_S2 / "telemetry.jsonl"),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "无需调整" in result.output
+        assert "无可用 telemetry 数据" not in result.output
 
 
 class TestCliErrors:

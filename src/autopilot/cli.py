@@ -116,7 +116,12 @@ def reconcile(plan_path, telemetry, slo_path, output):
         # 输入非法（如 plan 字段缺失/越界）时给出清晰错误，而非 traceback
         raise click.ClickException(str(e)) from e
     if not result.actions:
-        click.echo("无需调整：当前部署在可接受范围内。")
+        # 区分「无数据」与「数据正常」：零 telemetry 时声称部署在可接受范围内
+        # 是从零证据得出的结论，会误导运维；这里显式提示缺少数据。
+        if result.analysis_summary.get("status") == "no_data":
+            click.echo("无可用 telemetry 数据：无法判断是否需要调整。")
+        else:
+            click.echo("无需调整：当前部署在可接受范围内。")
     else:
         for action in result.actions:
             # change_gpu_pool 的目标池需人工选定，to_value 为空，避免打印成 "-> "
