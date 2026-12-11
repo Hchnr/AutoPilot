@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 369 个测试，主链路有 E2E 覆盖，覆盖率 98%
+# 372 个测试，主链路有 E2E 覆盖，覆盖率 98%
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -35,6 +35,7 @@ python -m mypy  # 类型检查门禁
 | CLI 入口 | test_cli | version/plan(dry-run)/reconcile/错误输入/输出路径为文件或不可写目录/空 telemetry 区分「无数据」与「无需调整」/冷却期压制不报「可接受范围」/错误率偏高不报「可接受范围」 |
 | 输入读取失败路径 | test_loader | 目录/非法 JSONL 行传入时抛 InputLoadError，CLI 无 traceback |
 | 非有限数值拒绝 | test_loader | telemetry/SLO/cluster/profile 的 ±Inf/NaN 在加载期拒绝，避免污染分析摘要与硬约束 |
+| 未知字段拒绝 | test_loader | 外部输入模型（含 reconcile 的 deployment_plan）字段名拼写偏差在加载期拒绝，避免静默回退默认值 |
 | Workload 峰谷识别 | test_workload_analyzer | 明显峰谷判为有时间模式；均匀流量（含跨窗口边界、完整窗口不足 3 个、低量整窗口计数差 ≤1 条）不误报 |
 | 报告生成 | test_reporter | plan 报告各分支、reconcile 报告（含无数据时区分「数据不足」与「无需调整」、冷却压制时区分「被压制」与「健康」、错误率偏高时区分「异常」与「健康」） |
 | 扩展性（新后端/新 GPU） | test_backend_extensibility | 仅改配置即可进入搜索空间，无硬编码后端名单 |

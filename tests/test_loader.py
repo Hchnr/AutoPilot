@@ -881,6 +881,64 @@ class TestDeploymentPlanDtypes:
         with pytest.raises(ValidationError):
             load_deployment_plan(p)
 
+    def test_plan_unknown_field_rejected(self):
+        """回归: DeploymentPlan 是唯一未设 extra=forbid 的外部输入模型.
+
+        reconcile 读取的是外部提供的 deployment_plan.yaml，字段名拼写偏差此前会被
+        静默忽略并回退到默认值（如 ``prefill_chunk`` → prefill_chunk_size 落回
+        2048），运维以为改了配置实则用的是默认参数——与 SLO/cluster/profile/
+        telemetry/backend 等所有兄弟模型的「加载期拒绝未知字段」口径不一致。
+        """
+        from autopilot.models import DeploymentPlan
+
+        with pytest.raises(ValidationError):
+            DeploymentPlan(
+                gpu_pool="p",
+                gpu_type="H800-80GB",
+                backend="vllm",
+                replicas=2,
+                tensor_parallel=1,
+                pipeline_parallel=1,
+                precision="bf16",
+                kv_cache_dtype="auto",
+                max_num_seqs=64,
+                max_num_batched_tokens=8192,
+                enable_prefix_cache=False,
+                enable_chunked_prefill=False,
+                prefill_chunk=8192,  # 拼写偏差（应为 prefill_chunk_size）
+            )
+
+    def test_reconcile_load_rejects_typo_prefill_chunk(self, tmp_path):
+        """回归: plan 文件里 prefill_chunk_size 写错不应静默回退到默认 2048."""
+        from autopilot.loader import load_deployment_plan
+
+        p = tmp_path / "plan.yaml"
+        p.write_text(
+            "gpu_pool: p\ngpu_type: H800-80GB\nbackend: vllm\nreplicas: 2\n"
+            "tensor_parallel: 1\npipeline_parallel: 1\nprecision: bf16\n"
+            "kv_cache_dtype: auto\nmax_num_seqs: 64\nmax_num_batched_tokens: 8192\n"
+            "enable_prefix_cache: false\nenable_chunked_prefill: true\n"
+            "prefill_chunk: 8192\n"  # 拼写偏差（应为 prefill_chunk_size）
+        )
+        with pytest.raises(ValidationError):
+            load_deployment_plan(p)
+
+    def test_reconcile_load_accepts_slo_snapshot_extras(self, tmp_path):
+        """对照: plan 文件携带 slo_snapshot 附加键时仍应正常加载（被显式剔除）."""
+        from autopilot.loader import load_deployment_plan
+
+        p = tmp_path / "plan.yaml"
+        p.write_text(
+            "gpu_pool: p\ngpu_type: H800-80GB\nbackend: vllm\nreplicas: 2\n"
+            "tensor_parallel: 1\npipeline_parallel: 1\nprecision: bf16\n"
+            "kv_cache_dtype: auto\nmax_num_seqs: 64\nmax_num_batched_tokens: 8192\n"
+            "enable_prefix_cache: false\nenable_chunked_prefill: false\n"
+            "slo_snapshot:\n  objective: {primary: minimize_hourly_cost}\n"
+            "  constraints: {p95_ttft_ms: 800, p95_itl_ms: 45}\n"
+        )
+        plan = load_deployment_plan(p)
+        assert plan.prefill_chunk_size == 2048  # 默认值，未受影响
+
 
 class TestTelemetryRecordBounds:
     """Telemetry 记录数值边界."""

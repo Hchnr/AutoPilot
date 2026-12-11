@@ -1,12 +1,21 @@
 """部署方案数据结构."""
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from autopilot.models.backend import VALID_KV_CACHE_DTYPES, VALID_PRECISIONS
 
 
 class DeploymentPlan(BaseModel):
-    """部署方案."""
+    """部署方案.
+
+    禁止未知字段：reconcile 读取的是外部提供的 deployment_plan.yaml，字段名拼写
+    偏差（如 ``prefill_chunk`` 误写为 ``prefill_chunk_size``）此前会被静默忽略并
+    回退到该字段默认值，使运维以为改了配置实则用的是默认参数。``slo_snapshot``
+    是 plan 文件里的附加键，由 ``load_deployment_plan`` 在构造前显式剔除，不属于
+    本模型字段。
+    """
+
+    model_config = ConfigDict(extra="forbid")
 
     gpu_pool: str
     gpu_type: str

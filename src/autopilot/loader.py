@@ -148,7 +148,13 @@ def load_telemetry(path: str | Path) -> list[TelemetryRecord]:
 
 
 def load_deployment_plan(path: str | Path) -> DeploymentPlan:
-    """加载已有部署方案（忽略未知的附加字段，如 slo_snapshot）."""
+    """加载已有部署方案.
+
+    plan 文件里会附带 ``slo_snapshot`` 键（供 reconcile 复用同源阈值），它不属于
+    ``DeploymentPlan`` 字段，故在构造前先剔除。其余未知字段不再静默忽略：字段名
+    拼写偏差会由 ``DeploymentPlan(extra="forbid")`` 在加载期拒绝，避免运维以为改了
+    配置实则回退到默认值。
+    """
     data = load_yaml(path)
     data.pop("slo_snapshot", None)
     return DeploymentPlan(**data)
