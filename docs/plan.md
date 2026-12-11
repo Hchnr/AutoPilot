@@ -863,6 +863,7 @@ def test_reconcile_action_schema():
 pytest tests/ -v --tb=short
 
 # 单模块验证
+pytest tests/test_loader.py -v
 pytest tests/test_workload_analyzer.py -v
 pytest tests/test_memory_estimator.py -v
 pytest tests/test_candidate_generator.py -v
@@ -870,6 +871,9 @@ pytest tests/test_scorer.py -v
 pytest tests/test_profile_lookup.py -v
 pytest tests/test_reconciler.py -v
 pytest tests/test_safeguards.py -v
+pytest tests/test_reporter.py -v
+pytest tests/test_cli.py -v
+pytest tests/test_backend_extensibility.py -v
 
 # 端到端（pytest 集成测试，覆盖 3 个场景串联）
 pytest tests/test_e2e.py -v
