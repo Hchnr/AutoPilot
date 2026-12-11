@@ -77,9 +77,9 @@
 
 | # | GPU Pool | Backend | TP | PP | Precision | KV Dtype | Replicas | Cost/hr | Score | Trade-off |
 |---|----------|---------|----|----|-----------|----------|----------|---------|-------|-----------|
-| 1 | h800-sxm | sglang | 4 | 1 | bf16 | fp8 | 1 | $14.0 | 0.847 | higher latency |
-| 2 | h800-sxm | sglang | 4 | 1 | bf16 | auto(→bf16) | 1 | $14.0 | 0.847 | higher latency |
-| 3 | h800-sxm | vllm | 4 | 1 | bf16 | fp8 | 1 | $14.0 | 0.841 | higher latency |
+| 1 | h800-sxm | sglang | 4 | 1 | bf16 | fp8 | 1 | $14.0 | 0.847 | higher latency, less headroom |
+| 2 | h800-sxm | sglang | 4 | 1 | bf16 | auto(→bf16) | 1 | $14.0 | 0.847 | higher latency, less headroom |
+| 3 | h800-sxm | vllm | 4 | 1 | bf16 | fp8 | 1 | $14.0 | 0.841 | higher latency, less headroom |
 
 ## Confidence Assessment
 

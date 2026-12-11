@@ -209,6 +209,12 @@ class TestPlanReporter:
         same = _plan(replicas=2)
         assert _describe_tradeoff(rec, same) == "similar profile"
 
+    def test_describe_tradeoff_less_headroom(self):
+        """回归: 备选 headroom 更低且成本/延迟持平时不得误写 similar profile。"""
+        rec = _plan(replicas=2, estimated_capacity_headroom=0.4)
+        worse = _plan(replicas=2, estimated_capacity_headroom=0.2)
+        assert _describe_tradeoff(rec, worse) == "less headroom"
+
 
 class TestReconcileReporter:
     """Reconcile 报告生成."""

@@ -242,5 +242,10 @@ def _describe_tradeoff(recommended: DeploymentPlan, alternative: DeploymentPlan)
         > recommended.estimated_capacity_headroom
     ):
         parts.append("more headroom")
+    elif (
+        alternative.estimated_capacity_headroom
+        < recommended.estimated_capacity_headroom
+    ):
+        parts.append("less headroom")
 
     return ", ".join(parts) if parts else "similar profile"
