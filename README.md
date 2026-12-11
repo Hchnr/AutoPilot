@@ -25,7 +25,7 @@ autopilot plan \
   --traffic examples/scenario_1_customer_service/traffic.jsonl \
   --profiles examples/scenario_1_customer_service/runtime_profiles.yaml \
   --slo examples/scenario_1_customer_service/slo.yaml \
-  --output outputs/scenario_1/
+  --output outputs/scenario_1/plan/
 ```
 
 输出：
@@ -39,9 +39,9 @@ autopilot plan \
 
 ```bash
 autopilot reconcile \
-  --plan outputs/scenario_1/deployment_plan.yaml \
+  --plan outputs/scenario_1/plan/deployment_plan.yaml \
   --telemetry examples/scenario_1_customer_service/telemetry.jsonl \
-  --output outputs/scenario_1/
+  --output outputs/scenario_1/reconcile/
 ```
 
 输出：
@@ -232,13 +232,13 @@ autopilot plan \
   --traffic examples/scenario_1_customer_service/traffic.jsonl \
   --profiles examples/scenario_1_customer_service/runtime_profiles.yaml \
   --slo examples/scenario_1_customer_service/slo.yaml \
-  --output outputs/scenario_1/
+  --output outputs/scenario_1/plan/
 
 # Reconcile
 autopilot reconcile \
-  --plan outputs/scenario_1/deployment_plan.yaml \
+  --plan outputs/scenario_1/plan/deployment_plan.yaml \
   --telemetry examples/scenario_1_customer_service/telemetry.jsonl \
-  --output outputs/scenario_1/
+  --output outputs/scenario_1/reconcile/
 ```
 
 **场景二：长文本生成**（decode 密集、低 prefix 复用）
@@ -252,13 +252,13 @@ autopilot plan \
   --traffic examples/scenario_2_long_generation/traffic.jsonl \
   --profiles examples/scenario_2_long_generation/runtime_profiles.yaml \
   --slo examples/scenario_2_long_generation/slo.yaml \
-  --output outputs/scenario_2/
+  --output outputs/scenario_2/plan/
 
 # Reconcile
 autopilot reconcile \
-  --plan outputs/scenario_2/deployment_plan.yaml \
+  --plan outputs/scenario_2/plan/deployment_plan.yaml \
   --telemetry examples/scenario_2_long_generation/telemetry.jsonl \
-  --output outputs/scenario_2/
+  --output outputs/scenario_2/reconcile/
 ```
 
 **场景三：混合流量**（Chat + RAG + 长文本、成本敏感）
@@ -272,13 +272,13 @@ autopilot plan \
   --traffic examples/scenario_3_mixed_traffic/traffic.jsonl \
   --profiles examples/scenario_3_mixed_traffic/runtime_profiles.yaml \
   --slo examples/scenario_3_mixed_traffic/slo.yaml \
-  --output outputs/scenario_3/
+  --output outputs/scenario_3/plan/
 
 # Reconcile
 autopilot reconcile \
-  --plan outputs/scenario_3/deployment_plan.yaml \
+  --plan outputs/scenario_3/plan/deployment_plan.yaml \
   --telemetry examples/scenario_3_mixed_traffic/telemetry.jsonl \
-  --output outputs/scenario_3/
+  --output outputs/scenario_3/reconcile/
 ```
 
 详见：[docs/testing.md](docs/testing.md)
