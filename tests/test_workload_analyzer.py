@@ -152,6 +152,29 @@ class TestWorkloadAnalyzer:
         # 均匀流量不应被识别为有明显时间模式
         assert result.has_time_pattern is False
 
+    def test_time_pattern_uniform_across_boundary_not_detected(self):
+        """回归: 均匀流量跨窗口边界且完整窗口不足 3 个时，不得误报时间模式.
+
+        早期在「完整窗口 < 3」时回退到全部桶（含首/末部分桶）。均匀流量落在
+        窗口边界附近时，首/末部分桶计数天然偏低，会被当成谷值，于是 peak 与
+        valley 相差可达 10 倍，把**完全均匀**的流量误判为存在明显峰谷。
+        """
+        wm = 300_000
+        n = 22
+        lo = int(0.9 * wm)  # 起点落在 0 号桶靠后位置，制造两端的部分桶
+        hi = int(3.1 * wm)
+        step = (hi - lo) / (n - 1)
+        records = [
+            TrafficRecord(
+                timestamp_ms=int(lo + i * step), input_tokens=100, output_tokens=50
+            )
+            for i in range(n)
+        ]
+        result = analyze_workload(records)
+        assert result.has_time_pattern is False
+        assert result.peak_window_rps == 0.0
+        assert result.valley_window_rps == 0.0
+
     def test_prefix_reuse_high(self):
         """验证高 prefix 复用率."""
         # 所有请求都用同一个 prefix

@@ -108,8 +108,15 @@ def _compute_time_pattern(
         and (bucket_id + 1) * window_ms <= max_ts
     ]
     if len(rps_values) < 3:
-        # 完整桶不足时回退到全部桶（仍按固定窗口时长归一化）
-        rps_values = [count / window_s for count in buckets.values()]
+        # 完整窗口不足 3 个：样本不足以可靠判断峰谷，直接判定无时间模式。
+        # 早期在此回退到「全部桶」，但首/末部分桶的请求数天然偏低，会被当作
+        # 谷值，使跨窗口边界的**均匀**流量被误报为存在明显峰谷（peak 与 valley
+        # 相差可达 10 倍，纯属分桶边界伪影），故不再回退。
+        return {
+            "has_time_pattern": False,
+            "peak_window_rps": 0.0,
+            "valley_window_rps": 0.0,
+        }
     peak_rps = max(rps_values)
     valley_rps = min(rps_values)
     mean_rps = statistics.mean(rps_values)
