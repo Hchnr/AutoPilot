@@ -809,7 +809,7 @@ echo "✅ All e2e scenarios passed"
 ```python
 def test_deployment_plan_schema():
     """验证 deployment_plan.yaml 至少包含 background.md 要求的字段"""
-    plan = load_yaml("outputs/plan/deployment_plan.yaml")
+    plan = load_yaml("outputs/scenario_1/plan/deployment_plan.yaml")
     required_fields = [
         "gpu_pool", "replicas", "tensor_parallel", "pipeline_parallel",
         "precision", "kv_cache_dtype", "max_num_seqs",  # batch 参数
@@ -820,14 +820,14 @@ def test_deployment_plan_schema():
 
 def test_alternatives_has_tradeoff():
     """验证备选方案包含权衡说明"""
-    alternatives = load_json("outputs/plan/alternatives.json")
+    alternatives = load_json("outputs/scenario_1/plan/alternatives.json")
     assert len(alternatives) >= 2
     for alt in alternatives:
         assert "tradeoff" in alt or "score" in alt
 
 def test_decision_report_completeness():
     """验证 decision_report.md 包含所有要求的章节"""
-    report = read_file("outputs/plan/decision_report.md")
+    report = read_file("outputs/scenario_1/plan/decision_report.md")
     required_sections = [
         "Workload",           # Workload 摘要
         "Resource",           # 关键资源约束
@@ -847,7 +847,7 @@ def test_decision_report_completeness():
 
 def test_reconcile_action_schema():
     """验证 actions.json 包含必要字段"""
-    actions = load_json("outputs/reconcile/actions.json")
+    actions = load_json("outputs/scenario_1/reconcile/actions.json")
     for action in actions:
         assert "action" in action
         assert "reason" in action
