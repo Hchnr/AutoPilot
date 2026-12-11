@@ -35,8 +35,6 @@ def _max_window_rps(timestamps: list[int], window_ms: int) -> float:
     right = 0
     peak = 0.0
     for left in range(n):
-        if right < left:
-            right = left
         while right < n and ts[right] < ts[left] + window_ms:
             right += 1
         count = right - left

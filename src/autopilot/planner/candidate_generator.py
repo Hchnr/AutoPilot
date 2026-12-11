@@ -205,10 +205,9 @@ def generate_candidates(
                             if not feasible:
                                 continue
 
-                            # 计算可用 replica 数
+                            # 计算可用 replica 数（gpus_per_replica <= pool.count
+                            # 已在上面守卫，故此处至少为 1）
                             max_replicas = pool.count // gpus_per_replica
-                            if max_replicas < 1:
-                                continue
 
                             # 根据吞吐需求估算需要的 replica
                             # 简化：确保有足够 headroom

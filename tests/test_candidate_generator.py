@@ -14,7 +14,10 @@ from autopilot.models import (
     SloObjective,
     WorkloadSummary,
 )
-from autopilot.planner.candidate_generator import generate_candidates
+from autopilot.planner.candidate_generator import (
+    _decide_prefill_chunk_size,
+    generate_candidates,
+)
 
 
 @pytest.fixture
@@ -497,3 +500,113 @@ class TestQualityRetentionPruning:
 
     def test_bf16_always_kept(self):
         assert self._precisions_for(["bf16"], 0.99) == ["bf16"]
+
+
+class TestPrefillChunkSize:
+    """_decide_prefill_chunk_size 全分支覆盖.
+
+    prefill-heavy 用更小分块降低 TTFT 阻塞，decode-heavy 用更大分块提吞吐。
+    """
+
+    @staticmethod
+    def _wl(p50: int, prefill_heavy: bool) -> WorkloadSummary:
+        return WorkloadSummary(
+            input_tokens_p50=p50,
+            input_tokens_p90=p50,
+            input_tokens_p99=p50,
+            output_tokens_p50=300,
+            output_tokens_p90=600,
+            output_tokens_p99=1000,
+            avg_rps=10.0,
+            peak_rps=20.0,
+            burst_ratio=2.0,
+            prefix_reuse_rate=0.0,
+            total_requests=100,
+            requests_with_prefix=0,
+            estimated_concurrency=8.0,
+            is_prefill_heavy=prefill_heavy,
+            is_latency_sensitive=True,
+            has_time_pattern=False,
+            peak_window_rps=0.0,
+            valley_window_rps=0.0,
+        )
+
+    def test_prefill_heavy_large_input_uses_2048(self):
+        assert _decide_prefill_chunk_size(self._wl(8192, True)) == 2048
+
+    def test_prefill_heavy_small_input_uses_1024(self):
+        assert _decide_prefill_chunk_size(self._wl(2000, True)) == 1024
+
+    def test_decode_heavy_large_input_uses_4096(self):
+        assert _decide_prefill_chunk_size(self._wl(8192, False)) == 4096
+
+    def test_decode_heavy_mid_input_uses_2048(self):
+        assert _decide_prefill_chunk_size(self._wl(3000, False)) == 2048
+
+    def test_decode_heavy_small_input_uses_1024(self):
+        assert _decide_prefill_chunk_size(self._wl(1000, False)) == 1024
+
+    def test_prefill_heavy_boundary_p50_is_4096_uses_1024(self):
+        """p50 恰为 4096（不大于阈值）时 prefill-heavy 仍取 1024."""
+        assert _decide_prefill_chunk_size(self._wl(4096, True)) == 1024
+
+
+class TestDivisibilityGuards:
+    """TP 整除 KV heads、PP 整除层数的剪枝守卫."""
+
+    @staticmethod
+    def _model() -> ModelSpec:
+        # 7B 量级，保证 tp=1/pp=1 显存可行
+        return ModelSpec(
+            name="qwen3-7b",
+            architecture="decoder_only",
+            parameter_count="7B",
+            num_layers=28,
+            hidden_size=3584,
+            num_attention_heads=28,
+            num_kv_heads=4,
+            supported_precisions=["bf16"],
+            max_model_len=8192,
+        )
+
+    @staticmethod
+    def _backends(tp_values: list, pp_values: list) -> BackendsConfig:
+        return BackendsConfig.from_dict(
+            {
+                "backends": {
+                    "vllm": {
+                        "supported_precisions": ["bf16"],
+                        "supported_kv_cache_dtypes": ["auto"],
+                        "tp_values": tp_values,
+                        "pp_values": pp_values,
+                        "features": {"prefix_cache": False, "chunked_prefill": False},
+                    }
+                }
+            }
+        )
+
+    def test_tp_not_dividing_kv_heads_excluded(self, cluster, workload, slo):
+        """num_kv_heads=4 时 tp=3 不整除，其组合不得出现在候选中."""
+        cands = generate_candidates(
+            self._model(),
+            cluster,
+            self._backends([1, 3], [1]),
+            workload,
+            MemoryEstimator(self._model()),
+            slo,
+        )
+        assert cands, "tp=1 基线候选不应为空"
+        assert {c.tensor_parallel for c in cands} == {1}
+
+    def test_pp_not_dividing_layers_excluded(self, cluster, workload, slo):
+        """num_layers=28 时 pp=3 不整除，其组合不得出现在候选中."""
+        cands = generate_candidates(
+            self._model(),
+            cluster,
+            self._backends([1], [1, 3]),
+            workload,
+            MemoryEstimator(self._model()),
+            slo,
+        )
+        assert cands, "pp=1 基线候选不应为空"
+        assert {c.pipeline_parallel for c in cands} == {1}

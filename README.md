@@ -207,7 +207,7 @@ backends:
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 383 个测试，主链路有 E2E 覆盖，覆盖率 98%
+# 396 个测试，主链路有 E2E 覆盖，覆盖率 98%
 ```
 
 静态检查（CI 门禁）：

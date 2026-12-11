@@ -2,7 +2,13 @@
 
 import pytest
 
-from autopilot.analyzer.workload import analyze_workload
+from autopilot.analyzer.workload import (
+    _compute_rps,
+    _compute_time_pattern,
+    _max_window_rps,
+    _percentile,
+    analyze_workload,
+)
 from autopilot.models.traffic import TrafficRecord
 
 
@@ -264,3 +270,62 @@ class TestWorkloadAnalyzer:
         """验证空记录报错."""
         with pytest.raises(ValueError):
             analyze_workload([])
+
+
+class TestDegenerateInputs:
+    """退化输入分支：空数据 / 零时长等极端输入不崩溃且语义合理."""
+
+    def test_empty_helpers_return_zero(self):
+        """空数据时各内部辅助函数应返回中性值."""
+        assert _percentile([], 50) == 0.0
+        assert _max_window_rps([], 60_000) == 0.0
+        assert _compute_rps([]) == {
+            "avg_rps": 0.0,
+            "peak_rps": 0.0,
+            "burst_ratio": 1.0,
+        }
+        assert _compute_time_pattern([]) == {
+            "has_time_pattern": False,
+            "peak_window_rps": 0.0,
+            "valley_window_rps": 0.0,
+        }
+
+    def test_all_same_timestamp_zero_duration(self):
+        """全部记录同时间戳（跨度为 0）时不得除零，退化为逐条计数.
+
+        duration_s <= 0 分支把 avg/peak 都置为记录数（等效 1 秒口径），
+        burst_ratio 为 1（无突发证据）。
+        """
+        records = [
+            TrafficRecord(timestamp_ms=1719100800000, input_tokens=100, output_tokens=50)
+            for _ in range(10)
+        ]
+        result = _compute_rps(records)
+        assert result["avg_rps"] == 10.0
+        assert result["peak_rps"] == 10.0
+        assert result["burst_ratio"] == 1.0
+
+    def test_same_timestamp_full_analysis(self):
+        """同时间戳流量走完整 analyze_workload 不崩溃且各字段有界."""
+        records = [
+            TrafficRecord(timestamp_ms=1719100800000, input_tokens=100, output_tokens=50)
+            for _ in range(10)
+        ]
+        result = analyze_workload(records)
+        assert result.avg_rps == 10.0
+        assert result.burst_ratio == 1.0
+        assert result.has_time_pattern is False
+
+    def test_time_pattern_below_min_records(self):
+        """记录数不足 10 时不检测时间模式，峰谷值归零."""
+        records = [
+            TrafficRecord(timestamp_ms=1719100800000 + i * 1000, input_tokens=100, output_tokens=50)
+            for i in range(5)
+        ]
+        assert _compute_time_pattern(records)["has_time_pattern"] is False
+
+    def test_percentile_interpolation(self):
+        """百分位插值：单元素与两元素边界的线性插值正确."""
+        assert _percentile([5.0], 50) == 5.0
+        assert _percentile([0.0, 10.0], 50) == 5.0
+        assert _percentile([0.0, 10.0], 100) == 10.0
