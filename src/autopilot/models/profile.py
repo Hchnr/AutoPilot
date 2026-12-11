@@ -16,9 +16,13 @@ class RuntimeProfile(BaseModel):
 
     禁止未知字段：字段名拼写偏差（如 ``runtime_memory_overhead``）会被静默
     忽略并回退到默认值，导致显存可行性估算错误却不报错。
+
+    禁止非有限数值：``maximum_decode_tokens_per_second: .inf`` 会让容量余量
+    算成 ``(inf - demand) / inf = nan``，而 ``nan < 阈值`` 恒为假，候选会带着
+    nan 余量与 nan 综合分悄悄通过硬约束。
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     gpu_type: str
     backend: str

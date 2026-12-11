@@ -12,9 +12,14 @@ class TelemetryRecord(BaseModel):
 
     禁止未知字段：字段名拼写偏差（如 ``omm_count``）会被静默忽略并回退到
     默认 0，悄悄丢弃真实存在的 OOM 信号，使决策引擎错过最高优先级的应急操作。
+
+    禁止非有限数值（±Inf/NaN）：JSON 允许 ``Infinity`` 字面量，而 ``ge``/``le``
+    边界拦不住 ``+Inf``（``inf >= 0`` 成立）。一条 ``p95_itl_ms=Infinity`` 会让
+    分析摘要输出 ``avg=inf``、并把本应上升的趋势误判为 ``decreasing``
+    （首段有限、末段为 inf 时 ``second/first`` 比值失真），污染下游决策。
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     timestamp: str  # ISO format
     request_rate: float = Field(ge=0)

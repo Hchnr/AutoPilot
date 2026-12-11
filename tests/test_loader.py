@@ -188,6 +188,78 @@ class TestSloValidation:
             load_slo(p)
 
 
+class TestNonFiniteValuesRejected:
+    """回归: 输入边界必须拒绝 ±Inf/NaN，避免静默污染下游判断.
+
+    JSON 允许 ``Infinity``、YAML 允许 ``.inf``/``.nan``，而 ``ge``/``gt`` 这类
+    区间边界拦不住 ``+Inf``（``inf >= 0`` 恒真）。一条 ``p95_itl_ms=Infinity``
+    会让分析摘要输出 ``avg=inf`` 并把上升趋势误报为 ``decreasing``；SLO 的
+    ``p95_ttft_ms: .inf`` 则让 TTFT 硬约束恒成立，静默关闭约束。
+    """
+
+    def test_telemetry_infinity_rejected(self, tmp_path):
+        p = tmp_path / "telem.jsonl"
+        p.write_text(
+            '{"timestamp": "2026-06-20T10:00:00Z", "request_rate": 1, '
+            '"p95_ttft_ms": 100, "p95_itl_ms": Infinity, "gpu_utilization": 0.5, '
+            '"kv_cache_utilization": 0.5}\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(ValidationError):
+            load_telemetry(p)
+
+    def test_telemetry_nan_rejected(self, tmp_path):
+        p = tmp_path / "telem.jsonl"
+        p.write_text(
+            '{"timestamp": "2026-06-20T10:00:00Z", "request_rate": NaN, '
+            '"p95_ttft_ms": 100, "p95_itl_ms": 10, "gpu_utilization": 0.5, '
+            '"kv_cache_utilization": 0.5}\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(ValidationError):
+            load_telemetry(p)
+
+    def test_slo_infinite_ttft_rejected(self, tmp_path):
+        p = tmp_path / "slo.yaml"
+        p.write_text(
+            "objective:\n  primary: minimize_hourly_cost\n"
+            "constraints:\n  p95_ttft_ms: .inf\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValidationError):
+            load_slo(p)
+
+    def test_cluster_infinite_memory_rejected(self):
+        """``memory_gb: .inf`` 会让显存可行性判断恒成立，必须加载期拒绝."""
+        from autopilot.models import GpuPool
+
+        with pytest.raises(ValidationError):
+            GpuPool(
+                id="p",
+                gpu_type="H800-80GB",
+                count=1,
+                memory_gb=float("inf"),
+                topology="nvlink",
+                hourly_cost_per_gpu=1.0,
+            )
+
+    def test_profile_infinite_throughput_rejected(self):
+        """``..._tokens_per_second: .inf`` 会让容量余量算成 nan 并绕过硬约束."""
+        from autopilot.models import RuntimeProfile
+
+        with pytest.raises(ValidationError):
+            RuntimeProfile(
+                gpu_type="H800-80GB",
+                backend="vllm",
+                precision="bf16",
+                tp=1,
+                maximum_prefill_tokens_per_second=1.0,
+                maximum_decode_tokens_per_second=float("inf"),
+                base_ttft_ms=1.0,
+                base_itl_ms=1.0,
+            )
+
+
 class TestClusterPoolIds:
     """GPU 池 id 唯一性校验."""
 

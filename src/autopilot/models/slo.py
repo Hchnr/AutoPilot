@@ -6,9 +6,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class SloConstraints(BaseModel):
-    """延迟和资源约束."""
+    """延迟和资源约束.
 
-    model_config = ConfigDict(extra="forbid")
+    禁止非有限数值：YAML/JSON 均允许 ``.inf``/``Infinity`` 字面量，而
+    ``gt``/``ge`` 边界拦不住 ``+Inf``（``inf > 0`` 成立）。``p95_ttft_ms: .inf``
+    会让 TTFT 硬约束恒为真（任何方案都「满足」SLO），静默关闭该约束。
+    """
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     p95_ttft_ms: float = Field(default=1000.0, gt=0)
     p95_itl_ms: float = Field(default=50.0, gt=0)

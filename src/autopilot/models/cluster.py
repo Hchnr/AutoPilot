@@ -14,9 +14,12 @@ class GpuPool(BaseModel):
 
     禁止未知字段：字段名拼写偏差（如 ``memory_g``）会被静默忽略并回退到
     默认值，导致显存可行性判断错误却不报错。
+
+    禁止非有限数值：``memory_gb: .inf`` 会让 ``total <= gpu_memory × 0.95``
+    恒成立，任何配置都被判为「装得下」，静默绕过显存可行性剪枝。
     """
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     id: str
     gpu_type: str  # e.g. "H800-80GB"
