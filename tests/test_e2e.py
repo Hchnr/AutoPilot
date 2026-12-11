@@ -92,9 +92,9 @@ class TestEndToEndScenario1:
         assert (output / "actions.json").exists()
         assert (output / "decision_log.md").exists()
 
-    def test_reconcile_cooldown_across_cycles(self):
+    def test_reconcile_cooldown_across_cycles(self, output_dir):
         """验证: 跨周期 cooldown 生效 — 连续两次 reconcile，第二次被冷却阻断."""
-        plan_output = OUTPUTS_DIR / "scenario_1" / "plan"
+        plan_output = output_dir / "scenario_1" / "plan"
         plan_workflow(
             model_path=str(self.SCENARIO / "model.yaml"),
             cluster_path=str(self.SCENARIO / "cluster.yaml"),
@@ -105,7 +105,7 @@ class TestEndToEndScenario1:
             output_dir=str(plan_output),
         )
 
-        recon_output = OUTPUTS_DIR / "scenario_1" / "reconcile_cooldown"
+        recon_output = output_dir / "scenario_1" / "reconcile_cooldown"
         # 第一次：产生操作并记录状态
         first = reconcile_workflow(
             plan_path=str(plan_output / "deployment_plan.yaml"),
@@ -123,9 +123,9 @@ class TestEndToEndScenario1:
         )
         assert second.actions == []
 
-    def test_reconcile_uses_plan_slo_snapshot(self):
+    def test_reconcile_uses_plan_slo_snapshot(self, output_dir):
         """验证: reconcile 从 plan 的 slo_snapshot 复用同源阈值."""
-        plan_output = OUTPUTS_DIR / "scenario_1" / "plan"
+        plan_output = output_dir / "scenario_1" / "plan"
         plan_workflow(
             model_path=str(self.SCENARIO / "model.yaml"),
             cluster_path=str(self.SCENARIO / "cluster.yaml"),
@@ -141,14 +141,14 @@ class TestEndToEndScenario1:
         assert "slo_snapshot" in data
         assert data["slo_snapshot"]["constraints"]["p95_ttft_ms"] == 800
 
-    def test_reconcile_explicit_slo_overrides_snapshot(self):
+    def test_reconcile_explicit_slo_overrides_snapshot(self, output_dir):
         """验证: 显式 --slo 优先于 plan 快照（文档承诺的阈值优先级）.
 
         README/closed-loop-control 承诺「显式文件 > plan 快照 > 默认」。用一个
         极宽松的显式 SLO（阈值远高于 telemetry）应抑制快照下会触发的扩容，
         从而证明显式文件确实覆盖了快照阈值。
         """
-        plan_output = OUTPUTS_DIR / "scenario_1" / "plan_ovr"
+        plan_output = output_dir / "scenario_1" / "plan_ovr"
         plan_workflow(
             model_path=str(self.SCENARIO / "model.yaml"),
             cluster_path=str(self.SCENARIO / "cluster.yaml"),
@@ -164,12 +164,12 @@ class TestEndToEndScenario1:
         baseline = reconcile_workflow(
             plan_path=str(plan_output / "deployment_plan.yaml"),
             telemetry_path=telemetry,
-            output_dir=str(OUTPUTS_DIR / "scenario_1" / "recon_snap"),
+            output_dir=str(output_dir / "scenario_1" / "recon_snap"),
         )
         assert len(baseline.actions) > 0
 
         # 显式极宽松 SLO：覆盖快照 → 无操作
-        loose = OUTPUTS_DIR / "scenario_1" / "loose_slo.yaml"
+        loose = output_dir / "scenario_1" / "loose_slo.yaml"
         loose.parent.mkdir(parents=True, exist_ok=True)
         loose.write_text(
             "objective: {primary: minimize_hourly_cost}\n"
@@ -178,18 +178,18 @@ class TestEndToEndScenario1:
         overridden = reconcile_workflow(
             plan_path=str(plan_output / "deployment_plan.yaml"),
             telemetry_path=telemetry,
-            output_dir=str(OUTPUTS_DIR / "scenario_1" / "recon_ovr"),
+            output_dir=str(output_dir / "scenario_1" / "recon_ovr"),
             slo_path=str(loose),
         )
         assert overridden.actions == []
 
-    def test_reconcile_corrupt_snapshot_falls_back_gracefully(self):
+    def test_reconcile_corrupt_snapshot_falls_back_gracefully(self, output_dir):
         """验证: plan 中 slo_snapshot 损坏时回退到内置默认，而非崩溃.
 
         回归: 外部编辑/旧版本产生的 deployment_plan.yaml 可能带非法快照，
         reconcile 应记录告警并退化为默认阈值，不能以 traceback 失败。
         """
-        plan_output = OUTPUTS_DIR / "scenario_1" / "plan_corrupt"
+        plan_output = output_dir / "scenario_1" / "plan_corrupt"
         plan_workflow(
             model_path=str(self.SCENARIO / "model.yaml"),
             cluster_path=str(self.SCENARIO / "cluster.yaml"),
@@ -212,15 +212,15 @@ class TestEndToEndScenario1:
         result = reconcile_workflow(
             plan_path=str(plan_file),
             telemetry_path=str(self.SCENARIO / "telemetry.jsonl"),
-            output_dir=str(OUTPUTS_DIR / "scenario_1" / "recon_corrupt"),
+            output_dir=str(output_dir / "scenario_1" / "recon_corrupt"),
         )
         assert result is not None
         # 快照损坏等价于无快照：必须标记阈值来源为 default，供输出层告警
         assert result.analysis_summary.get("slo_source") == "default"
 
-    def test_reconcile_marks_snapshot_source(self):
+    def test_reconcile_marks_snapshot_source(self, output_dir):
         """对照: plan 快照有效时阈值来源应标记为 snapshot（不触发默认告警）."""
-        plan_output = OUTPUTS_DIR / "scenario_1" / "plan_src"
+        plan_output = output_dir / "scenario_1" / "plan_src"
         plan_workflow(
             model_path=str(self.SCENARIO / "model.yaml"),
             cluster_path=str(self.SCENARIO / "cluster.yaml"),
@@ -233,7 +233,7 @@ class TestEndToEndScenario1:
         result = reconcile_workflow(
             plan_path=str(plan_output / "deployment_plan.yaml"),
             telemetry_path=str(self.SCENARIO / "telemetry.jsonl"),
-            output_dir=str(OUTPUTS_DIR / "scenario_1" / "recon_src"),
+            output_dir=str(output_dir / "scenario_1" / "recon_src"),
         )
         assert result.analysis_summary.get("slo_source") == "snapshot"
 
@@ -281,12 +281,8 @@ class TestEndToEndScenario3:
     """场景三: 成本敏感混合流量."""
 
     SCENARIO = EXAMPLES_DIR / "scenario_3_mixed_traffic"
-<<<<<<< Updated upstream
-    def test_plan_cost_sensitive(self):
-=======
 
     def test_plan_cost_sensitive(self, output_dir):
->>>>>>> Stashed changes
         """验证: 成本敏感场景产出方案."""
         output = output_dir / "scenario_3"
         result = plan_workflow(
