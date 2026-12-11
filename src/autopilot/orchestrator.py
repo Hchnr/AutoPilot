@@ -218,6 +218,18 @@ def reconcile_workflow(
 
     last_action_window = load_last_action_window(output)
     current_window = window_index(telemetry[-1].timestamp) if telemetry else 0
+    # 状态文件可能被外部编辑（load 侧已容忍格式损坏）：窗口号不可能大于当前
+    # 窗口（窗口序号随时间单调递增）。出现「未来窗口」说明状态已被篡改/损坏，
+    # 若照单全收，(current - last) 恒为负会让冷却永不结束，且「后续周期重试」
+    # 的提示成为虚假承诺。此时视为无历史状态并记录警告，与 docstring 的优雅
+    # 降级承诺一致。
+    if last_action_window is not None and last_action_window > current_window:
+        logger.warning(
+            "状态文件中的 last_action_window=%d 大于当前窗口=%d，视为损坏数据并忽略",
+            last_action_window,
+            current_window,
+        )
+        last_action_window = None
     safeguard = SafeguardEngine(
         last_action_window=last_action_window,
         current_window=current_window,

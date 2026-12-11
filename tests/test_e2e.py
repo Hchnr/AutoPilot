@@ -123,6 +123,40 @@ class TestEndToEndScenario1:
         )
         assert second.actions == []
 
+    def test_reconcile_future_state_window_treated_as_corrupt(self, output_dir):
+        """验证: 状态文件被外部篡改出「未来窗口」时优雅降级，而非永久冷却.
+
+        last_action_window 不可能大于当前窗口（窗口序号随时间单调递增）。
+        若照单全收，(current - last) 恒为负会让冷却永不结束，「后续周期重试」
+        成为虚假承诺。
+        """
+        plan_output = output_dir / "scenario_1" / "plan"
+        plan_workflow(
+            model_path=str(self.SCENARIO / "model.yaml"),
+            cluster_path=str(self.SCENARIO / "cluster.yaml"),
+            backends_path=str(self.SCENARIO / "backends.yaml"),
+            traffic_path=str(self.SCENARIO / "traffic.jsonl"),
+            profiles_path=str(self.SCENARIO / "runtime_profiles.yaml"),
+            slo_path=str(self.SCENARIO / "slo.yaml"),
+            output_dir=str(plan_output),
+        )
+
+        recon_output = output_dir / "scenario_1" / "reconcile_future_window"
+        state_path = recon_output / "reconcile_state.json"
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        # 预置一个「未来窗口」状态（远超任何真实窗口序号）
+        state_path.write_text(
+            json.dumps({"last_action_window": 999_999_999}), encoding="utf-8"
+        )
+
+        result = reconcile_workflow(
+            plan_path=str(plan_output / "deployment_plan.yaml"),
+            telemetry_path=str(self.SCENARIO / "telemetry.jsonl"),
+            output_dir=str(recon_output),
+        )
+        # 未来窗口被忽略：不再被冷却阻断，正常产出操作
+        assert len(result.actions) > 0
+
     def test_reconcile_uses_plan_slo_snapshot(self, output_dir):
         """验证: reconcile 从 plan 的 slo_snapshot 复用同源阈值."""
         plan_output = output_dir / "scenario_1" / "plan"
