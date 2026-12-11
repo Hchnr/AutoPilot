@@ -128,10 +128,10 @@ Reconciler 监控运行时 Telemetry 并决定是否调整：
 |------|------|------|
 | TTFT SLO 违反 | ≥3 个连续窗口超阈值 | 队列平稳且可降并发则降 `max_num_seqs`，队列持续增长则扩容 |
 | ITL SLO 违反 | ≥3 个连续窗口 | GPU 接近饱和（util > 90%）或不可降并发（`max_num_seqs` ≤ 32）则扩容，否则降低 `max_num_seqs` |
-| KV Cache 临界 | 平均利用率 > 95% | 降低 `max_num_seqs` |
+| KV Cache 临界 | 平均利用率 > 95% | 降低 `max_num_seqs`；并发已在下限则切 FP8 KV / 建议换池 |
 | KV Cache 偏高 | 平均利用率 > 90% | 切换 FP8 KV Cache（仅当现有 KV dtype 占用更多字节时）|
 | GPU 低利用率 | ≥5 个连续窗口 < 25% | 缩容 |
-| OOM 事件 | 任何 OOM | 激进降低 `max_num_seqs` |
+| OOM 事件 | 任何 OOM | 激进降低 `max_num_seqs`；并发已在下限则切 FP8 KV / 建议换池 |
 
 **安全机制：**
 - **连续窗口确认** — 单次波动不触发操作

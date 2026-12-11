@@ -202,9 +202,9 @@ for gpu_pool in cluster.gpu_pools:
 |------|----------|------|----------|
 | TTFT > SLO（队列平稳且可降并发则降 batch，否则扩容） | ≥3 | adjust_max_num_seqs 或 scale_replicas +1 | low |
 | ITL > SLO（GPU util ≤ 0.9 且可降并发则降 batch，否则扩容） | ≥3 | adjust_max_num_seqs 或 scale_replicas +1 | low |
-| KV Cache util > 0.95（临界，预防 OOM） | 1（立即） | adjust_max_num_seqs（仅当确能降低） | low |
+| KV Cache util > 0.95（临界，预防 OOM） | 1（立即） | adjust_max_num_seqs（可降并发时）；并发已在下限则升级 change_kv_cache_dtype / change_gpu_pool | low / medium / high |
 | KV Cache util > 0.90（偏高，切换 FP8 KV） | 1（立即） | change_kv_cache_dtype（仅当现有 dtype 每元素占用比 fp8 更多） | medium |
-| OOM count > 0 | 1（立即） | adjust_max_num_seqs（仅当确能降低） | low |
+| OOM count > 0 | 1（立即） | adjust_max_num_seqs（可降并发时）；并发已在下限则升级 change_kv_cache_dtype / change_gpu_pool | low / medium / high |
 | GPU util < 0.25（连续） | ≥5 | scale_replicas -1 | low |
 | 持续 SLO 违规, scale 已到 GPU 上限 | ≥3 | change_tp（TP>1）或 change_gpu_pool（TP=1） | high (需重启) |
 
