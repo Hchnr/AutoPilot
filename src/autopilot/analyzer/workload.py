@@ -121,8 +121,11 @@ def _compute_time_pattern(
     valley_rps = min(rps_values)
     mean_rps = statistics.mean(rps_values)
 
-    # 如果峰谷差异超过均值的 50%，认为有时间模式
-    has_pattern = (peak_rps - valley_rps) > mean_rps * 0.5
+    # 如果峰谷差异超过均值的 50%，认为有时间模式。
+    # 但绝对差还必须超过「1 条记录」的量化下限：均匀间隔的流量按整窗口分桶时，
+    # 各桶计数最多相差 1 条（floor/ceil 取整），低量时这会占均值很大比例，
+    # 把**完全均匀**的流量误判为有明显峰谷。1.0 条记录以下的差异属分桶伪影。
+    has_pattern = (peak_rps - valley_rps) > max(mean_rps * 0.5, 1.0 / window_s)
 
     return {
         "has_time_pattern": has_pattern,

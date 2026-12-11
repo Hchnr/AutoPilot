@@ -175,6 +175,29 @@ class TestWorkloadAnalyzer:
         assert result.peak_window_rps == 0.0
         assert result.valley_window_rps == 0.0
 
+    def test_time_pattern_low_volume_uniform_not_detected(self):
+        """回归: 低量均匀流量的整窗口计数差（最多 1 条）不得被误判为峰谷.
+
+        均匀间隔的请求按整窗口分桶时，各桶计数最多相差 1 条（取整误差）。
+        当流量很低时，这 1 条差异会占均值很大比例（如 1 条 vs 2 条 → 相对差
+        100%），使**完全均匀**的流量被误报为存在时间模式。绝对差小于 1 条记录
+        的差异属分桶量化伪影，应判定为无时间模式。
+        """
+        # 20 条均匀分布在 1 小时（12 个 5 分钟窗口），各桶计数仅 1~2 条
+        n = 20
+        span = 3_600_000
+        base = 1_700_000_000_000
+        records = [
+            TrafficRecord(
+                timestamp_ms=base + int(i * span / (n - 1)),
+                input_tokens=500,
+                output_tokens=200,
+            )
+            for i in range(n)
+        ]
+        result = analyze_workload(records)
+        assert result.has_time_pattern is False
+
     def test_prefix_reuse_high(self):
         """验证高 prefix 复用率."""
         # 所有请求都用同一个 prefix
