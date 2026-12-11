@@ -940,6 +940,34 @@ class TestDeploymentPlanDtypes:
         assert plan.prefill_chunk_size == 2048  # 默认值，未受影响
 
 
+class TestP99E2EReservedField:
+    """p99_e2e_ms 保留字段：随 SLO 加载并透传到快照，但不参与硬约束.
+
+    回归背景: 该字段被接受但评分器不使用，此前仅 slo.py 内联注释声明，
+    README/docs 未披露（docs/key-considerations.md §6 现已声明）。
+    本测试锁定「加载透传 + 快照携带」的行为，防止未来静默变更。
+    """
+
+    def _slo_with(self, constraints_yaml: str, tmp_path):
+        from autopilot.loader import load_slo
+
+        p = tmp_path / "slo.yaml"
+        p.write_text(
+            "objective: {primary: minimize_hourly_cost}\n"
+            f"constraints: {constraints_yaml}\n"
+        )
+        return load_slo(p)
+
+    def test_p99_e2e_ms_loaded_and_snapshotted(self, tmp_path):
+        slo = self._slo_with("{p95_ttft_ms: 800, p95_itl_ms: 45, p99_e2e_ms: 8000}", tmp_path)
+        assert slo.constraints.p99_e2e_ms == 8000.0
+        assert slo.constraints.p95_ttft_ms == 800.0
+
+    def test_p99_e2e_ms_default_when_absent(self, tmp_path):
+        slo = self._slo_with("{p95_ttft_ms: 800, p95_itl_ms: 45}", tmp_path)
+        assert slo.constraints.p99_e2e_ms == 10000.0
+
+
 class TestTelemetryRecordBounds:
     """Telemetry 记录数值边界."""
 
