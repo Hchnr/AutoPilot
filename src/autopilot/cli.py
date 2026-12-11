@@ -123,19 +123,37 @@ def reconcile(plan_path, telemetry, slo_path, output):
             "（TTFT 800ms / ITL 45ms）。以下判定基于假设阈值，请核对实际 SLO。"
         )
     if not result.actions:
-        # 区分「无数据」「被冷却期压制」「数据正常」三种情况：零 telemetry 时
-        # 声称部署在可接受范围内是从零证据得出的结论；有触发信号但被 cooldown
-        # 压制时同理，都不是「健康」的证据。
-        if result.analysis_summary.get("status") == "no_data":
+        # 区分「无数据」「被冷却期压制」「错误率异常」「有信号但无自动手段」
+        # 「数据正常」多种情况：零 telemetry 时声称部署在可接受范围内是从零证据
+        # 得出的结论；有触发信号但被 cooldown 压制、或信号因配置已达边界而无法
+        # 自动执行时同理，都不是「健康」的证据。
+        summary = result.analysis_summary
+        if summary.get("status") == "no_data":
             click.echo("无可用 telemetry 数据：无法判断是否需要调整。")
-        elif result.analysis_summary.get("cooldown_blocked"):
+        elif summary.get("cooldown_blocked"):
             click.echo("检测到需调整的信号，但处于上次操作的冷却期内：本次不操作，后续周期重试。")
-        elif result.analysis_summary.get("error_rate_elevated"):
+        elif summary.get("error_rate_elevated"):
             click.echo(
                 "延迟指标正常，但错误率偏高：无自动配置操作建议，请排查应用层/上游故障。"
             )
         else:
-            click.echo("无需调整：当前部署在可接受范围内。")
+            if summary.get("kv_high_unactionable"):
+                kv_avg = summary.get("kv_cache_utilization", {}).get("avg", 0)
+                click.echo(
+                    f"⚠️ KV cache 利用率持续偏高（均值 {kv_avg:.0%}），但生效的 KV dtype "
+                    "已是最低占用，无自动可执行的缓解手段：请关注容量风险，"
+                    "必要时人工评估扩容或更换更大显存的 GPU 池。"
+                )
+            if summary.get("low_util_unactionable"):
+                click.echo(
+                    "⚠️ GPU 利用率持续偏低，但副本数已为 1，无法进一步缩容："
+                    "如需节省成本请人工评估更换更小的 GPU 池。"
+                )
+            if not (
+                summary.get("kv_high_unactionable")
+                or summary.get("low_util_unactionable")
+            ):
+                click.echo("无需调整：当前部署在可接受范围内。")
     else:
         for action in result.actions:
             # change_gpu_pool 的目标池需人工选定，to_value 为空，避免打印成 "-> "

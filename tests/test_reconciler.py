@@ -747,6 +747,53 @@ class TestErrorRateHealth:
         actions = decide_actions(current_plan, telemetry, analysis)
         assert actions == []
 
+    def test_kv_high_with_fp8_flags_unactionable(self):
+        """回归: KV 偏高但生效 dtype 已是最低占用时须显式标记，不得静默.
+
+        此前该场景产出零操作且无任何标记，输出层会声称「部署在可接受范围内」，
+        把 KV 92% 的活跃风险信号误报为健康。
+        """
+        plan = _build_plan("fp8", "auto")  # auto→fp8，已是最低占用
+        telemetry = _make_telemetry(count=5, kv_util=0.92)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert actions == []
+        assert analysis.get("kv_high_unactionable") is True
+        assert "low_util_unactionable" not in analysis
+
+    def test_kv_high_with_bf16_still_produces_action(self):
+        """对照: KV 偏高且 dtype 可优化（bf16）时仍产出切换操作，不加标记."""
+        plan = _build_plan("bf16", "auto")  # auto→bf16（2 字节），可切 fp8
+        telemetry = _make_telemetry(count=5, kv_util=0.92)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "change_kv_cache_dtype"
+        assert "kv_high_unactionable" not in analysis
+
+    def test_low_util_at_single_replica_flags_unactionable(self):
+        """回归: GPU 持续低利用但副本数已为 1 时须显式标记，不得静默.
+
+        此前 scale_replicas 候选被 replicas>1 守卫直接跳过，输出层会把
+        「利用率 <25% 持续 5 窗」的成本信号误报为「在可接受范围内」。
+        """
+        plan = _build_plan("bf16", "auto").model_copy(update={"replicas": 1})
+        telemetry = _make_telemetry(count=5, gpu_util=0.10)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert actions == []
+        assert analysis.get("low_util_unactionable") is True
+        assert "kv_high_unactionable" not in analysis
+
+    def test_low_util_multi_replica_still_scales_down(self, current_plan):
+        """对照: 副本数 >1 时低利用仍产出缩容操作，不加标记."""
+        telemetry = _make_telemetry(count=5, gpu_util=0.10)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+        assert "low_util_unactionable" not in analysis
+
 
 class TestReconcileStateLoading:
     """跨周期状态文件读取的健壮性（损坏文件不应让 reconcile 崩溃）."""

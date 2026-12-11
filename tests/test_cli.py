@@ -183,6 +183,45 @@ class TestCli:
         assert "错误率" in result.output
         assert "可接受范围" not in result.output
 
+    def test_reconcile_kv_high_unactionable_reports_not_healthy(self, tmp_path):
+        """回归: KV 偏高但生效 dtype 已是最低占用时不得报「可接受范围」.
+
+        推荐方案为 fp8 权重 + auto KV（等效 fp8，最低占用），KV 利用率 92%
+        高于 0.90 告警线却无自动缓解手段；此前该场景零操作零标记，输出层
+        会把活跃风险信号误报为「部署在可接受范围内」。
+        """
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 15.0, "queue_depth": 3, '
+                '"p95_ttft_ms": 300, "p95_itl_ms": 20, '
+                '"gpu_utilization": 0.5, "kv_cache_utilization": 0.92, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i in range(3)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "KV cache 利用率持续偏高" in result.output
+        assert "可接受范围" not in result.output
+
     def test_reconcile_warns_on_default_slo_thresholds(self, tmp_path):
         """回归: 无 --slo 且 plan 无 slo_snapshot 时须告警使用了内置默认阈值.
 

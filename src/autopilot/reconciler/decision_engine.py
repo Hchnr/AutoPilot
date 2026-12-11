@@ -60,6 +60,10 @@ def decide_actions(
     Args:
         constraints: SLO 约束，用于推导 TTFT/ITL 阈值；缺省时使用内置保守默认值。
         safeguard: 防震荡守卫；缺省时新建（无跨周期状态）。
+
+    存在风险信号但无自动可执行手段时（KV dtype 已是最低占用、副本数已为 1），
+    会在 ``analysis`` 中写入 ``kv_high_unactionable`` / ``low_util_unactionable``
+    标记，供输出层如实提示而非误报部署健康。
     """
     if not telemetry or analysis.get("status") == "no_data":
         return []
@@ -213,33 +217,43 @@ def decide_actions(
     # - int8 与 fp8 同为 1 字节（空操作）
     # - int4 仅 0.5 字节，切到 fp8 会翻倍占用（有害）
     current_kv_bytes = KV_DTYPE_BYTES.get(_effective_kv_dtype(plan), 2.0)
-    if avg_kv > KV_CACHE_HIGH_THRESHOLD and current_kv_bytes > _FP8_KV_BYTES:
-        candidates.append(
-            ReconcileAction(
-                action="change_kv_cache_dtype",
-                field="kv_cache_dtype",
-                from_value=plan.kv_cache_dtype,
-                to_value="fp8",
-                reason=f"KV cache utilization high ({avg_kv:.0%}), switching to fp8 KV cache to save memory",
-                confidence=0.75,
+    if avg_kv > KV_CACHE_HIGH_THRESHOLD:
+        if current_kv_bytes > _FP8_KV_BYTES:
+            candidates.append(
+                ReconcileAction(
+                    action="change_kv_cache_dtype",
+                    field="kv_cache_dtype",
+                    from_value=plan.kv_cache_dtype,
+                    to_value="fp8",
+                    reason=f"KV cache utilization high ({avg_kv:.0%}), switching to fp8 KV cache to save memory",
+                    confidence=0.75,
+                )
             )
-        )
+        else:
+            # 有风险信号但无自动可执行的缓解手段（KV dtype 已是最低占用）：
+            # 不能静默吞掉，否则输出层会把「KV 已 92%」误报为部署健康。
+            analysis["kv_high_unactionable"] = True
 
     # 5. GPU 低利用率（成本节省，最保守）
-    if consecutive_low >= CONSECUTIVE_WINDOWS_SCALE_DOWN and plan.replicas > 1:
-        candidates.append(
-            ReconcileAction(
-                action="scale_replicas",
-                field="replicas",
-                from_value=plan.replicas,
-                to_value=plan.replicas - 1,
-                reason=(
-                    f"GPU utilization below {GPU_UTIL_LOW_THRESHOLD:.0%} for "
-                    f"{consecutive_low} consecutive windows, scaling down"
-                ),
-                confidence=0.70,
+    if consecutive_low >= CONSECUTIVE_WINDOWS_SCALE_DOWN:
+        if plan.replicas > 1:
+            candidates.append(
+                ReconcileAction(
+                    action="scale_replicas",
+                    field="replicas",
+                    from_value=plan.replicas,
+                    to_value=plan.replicas - 1,
+                    reason=(
+                        f"GPU utilization below {GPU_UTIL_LOW_THRESHOLD:.0%} for "
+                        f"{consecutive_low} consecutive windows, scaling down"
+                    ),
+                    confidence=0.70,
+                )
             )
-        )
+        else:
+            # 副本数已为 1，无法进一步缩容：同样是「有信号但不可执行」，
+            # 需显式标记供输出层如实提示人工评估，而非误报部署健康。
+            analysis["low_util_unactionable"] = True
 
     # --- 取优先级最高且被守卫允许的操作 ---
     for action in candidates:
