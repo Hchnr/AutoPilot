@@ -100,11 +100,22 @@ def decide_actions(
                     confidence=0.95,
                 )
             )
+        else:
+            # 并发已在下限：不能降并发，也无法静默地什么都不做——否则报告会把
+            # 「正在发生 OOM」误报为「部署健康」。依次尝试更廉价的显存缓解手段，
+            # 仍不可行时升级为高风险换池建议（人工确认）。
+            candidates.append(
+                _memory_relief_action(
+                    plan,
+                    reason=f"OOM detected ({total_oom} events)",
+                )
+            )
 
     # 2. KV Cache 临界（预防 OOM）
     if avg_kv > KV_CACHE_CRITICAL_THRESHOLD:
         reduced = max(int(plan.max_num_seqs * 0.75), 16)
-        # 仅当确实能降低 max_num_seqs 时才产出操作，避免空操作独占冷却窗口
+        # 仅当确实能降低 max_num_seqs 时才产出操作，避免空操作独占冷却窗口；
+        # 无法降并发时同上，退化为显存缓解/换池建议。
         if reduced < plan.max_num_seqs:
             candidates.append(
                 ReconcileAction(
@@ -114,6 +125,13 @@ def decide_actions(
                     to_value=reduced,
                     reason=f"KV cache utilization critical ({avg_kv:.0%}), reducing max_num_seqs to prevent OOM",
                     confidence=0.90,
+                )
+            )
+        else:
+            candidates.append(
+                _memory_relief_action(
+                    plan,
+                    reason=f"KV cache utilization critical ({avg_kv:.0%})",
                 )
             )
 
@@ -252,6 +270,41 @@ def _count_consecutive_below(values: list[float], threshold: float) -> int:
 def _can_adjust_batch(plan: DeploymentPlan) -> bool:
     """是否还有调整 batch 参数的空间."""
     return plan.max_num_seqs > 32
+
+
+def _memory_relief_action(plan: DeploymentPlan, reason: str) -> ReconcileAction:
+    """并发已达下限时的显存缓解建议（降并发不可行时的兜底）.
+
+    OOM / KV 临界本应通过降低 max_num_seqs 缓解，但并发已在下限无法再降。
+    此时若什么都不产出，报告会把「正在发生 OOM」误报为「部署健康」。
+    依次尝试更廉价的缓解手段：
+    - 生效 KV dtype 每元素占用比 fp8 更多 → 切 fp8（中风险，重启短暂）
+    - 否则升级为更换 GPU 池建议（高风险，需人工选定目标池）
+    """
+    current_kv_bytes = KV_DTYPE_BYTES.get(_effective_kv_dtype(plan), 2.0)
+    if current_kv_bytes > _FP8_KV_BYTES:
+        return ReconcileAction(
+            action="change_kv_cache_dtype",
+            field="kv_cache_dtype",
+            from_value=plan.kv_cache_dtype,
+            to_value="fp8",
+            reason=(
+                f"{reason}; max_num_seqs already at floor, "
+                "switching to fp8 KV cache to relieve memory pressure"
+            ),
+            confidence=0.75,
+        )
+    return ReconcileAction(
+        action="change_gpu_pool",
+        field="gpu_pool",
+        from_value=plan.gpu_pool,
+        to_value="",
+        reason=(
+            f"{reason}; max_num_seqs already at floor and KV cache already fp8, "
+            "suggesting a larger-memory GPU pool instead"
+        ),
+        confidence=0.60,
+    )
 
 
 def _append_scale_up(

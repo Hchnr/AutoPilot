@@ -50,9 +50,15 @@ KV 偏高    → 切换 FP8 KV Cache（仅当生效 dtype 每元素占用比 fp8
               auto 在 fp8 权重下已等价、int8 与 fp8 同为 1B、int4 更小，均不切换）
 GPU 低     → 缩容（最小 1 副本）
 OOM        → 激进降低 max_num_seqs（× 0.6）
+并发已在下限（OOM/KV 临界无法再降 max_num_seqs）→ 不静默无操作，依次升级：
+              生效 dtype 比 fp8 占用更多则切 FP8 KV（中风险）；
+              已是 fp8 则建议换更大显存 GPU 池（高风险，人工确认）
 扩容至上限 → 达 maximum_gpu_count 时升级为高风险建议（人工确认）：
               TP>1 建议 change_tp；TP=1 建议 change_gpu_pool
 ```
+
+> OOM/KV 临界在并发已到下限时若什么都不产出，报告会把「正在发生 OOM」误报为
+> 「部署健康」，因此这两条安全关键分支必须给出可执行的缓解建议（降 KV 精度或换池）。
 
 ### 优先级
 

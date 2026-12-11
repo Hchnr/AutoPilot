@@ -517,6 +517,78 @@ class TestDecisionPriority:
             for a in actions
         )
 
+    def test_oom_at_floor_escalates_kv_switch(self):
+        """回归: OOM 且并发已在下限时，须升级为降 KV 精度（不能静默无操作）.
+
+        此前该情况返回空操作，报告会把「正在发生 OOM」误报为「部署健康」。
+        """
+        plan = DeploymentPlan(
+            gpu_pool="h800",
+            gpu_type="H800-80GB",
+            backend="vllm",
+            replicas=1,
+            tensor_parallel=4,
+            pipeline_parallel=1,
+            precision="bf16",  # auto KV → bf16 (2B)，切 fp8 可省一半
+            kv_cache_dtype="auto",
+            max_num_seqs=8,
+            max_num_batched_tokens=8192,
+            enable_prefix_cache=True,
+            enable_chunked_prefill=True,
+        )
+        telemetry = _make_telemetry(count=3, oom=2)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "change_kv_cache_dtype"
+        assert actions[0].to_value == "fp8"
+
+    def test_oom_at_floor_kv_already_fp8_escalates_pool_switch(self):
+        """回归: OOM 且并发在下限、KV 已是 fp8 时，升级为换池建议（高风险）."""
+        plan = DeploymentPlan(
+            gpu_pool="h800",
+            gpu_type="H800-80GB",
+            backend="vllm",
+            replicas=1,
+            tensor_parallel=4,
+            pipeline_parallel=1,
+            precision="fp8",  # auto KV → fp8，无法再降
+            kv_cache_dtype="auto",
+            max_num_seqs=8,
+            max_num_batched_tokens=8192,
+            enable_prefix_cache=True,
+            enable_chunked_prefill=True,
+        )
+        telemetry = _make_telemetry(count=3, oom=2)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "change_gpu_pool"
+        assert actions[0].risk_level == "high"
+
+    def test_kv_critical_at_floor_escalates_kv_switch(self):
+        """回归: KV 临界且并发在下限时，同样升级为降 KV 精度而非静默无操作."""
+        plan = DeploymentPlan(
+            gpu_pool="h800",
+            gpu_type="H800-80GB",
+            backend="vllm",
+            replicas=1,
+            tensor_parallel=4,
+            pipeline_parallel=1,
+            precision="bf16",
+            kv_cache_dtype="auto",
+            max_num_seqs=16,  # 0.75*16=12 -> 被下限抬回 16 = 无变化
+            max_num_batched_tokens=8192,
+            enable_prefix_cache=True,
+            enable_chunked_prefill=True,
+        )
+        telemetry = _make_telemetry(count=1, kv_util=0.97)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "change_kv_cache_dtype"
+        assert actions[0].to_value == "fp8"
+
     def test_oom_reduces_when_room(self, current_plan):
         """验证: 并发仍有下调空间时 OOM 产出激进降并发操作."""
         telemetry = _make_telemetry(count=1, oom=3)
