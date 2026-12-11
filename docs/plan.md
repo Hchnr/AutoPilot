@@ -104,7 +104,7 @@ kv_cache_per_token = 2 * num_layers * num_kv_heads * head_dim * kv_dtype_bytes /
 kv_cache_memory = kv_cache_per_token * max_num_seqs * max_context_length
   (保守取 max_model_len 或根据 P99 input+output 动态调整)
 
-runtime_overhead = from profile (runtime_memory_overhead_gb) or default 5-8 GB
+runtime_overhead = from profile (runtime_memory_overhead_gb) or default 7 GB
 safety_margin = 10% of subtotal (权重 + KV + 运行时开销)
 ```
 

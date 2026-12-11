@@ -86,6 +86,26 @@ class TestProfileLookup:
         assert result.confidence <= 0.3
         assert result.profile is not None
 
+    def test_default_overhead_matches_shared_constant(self, profiles):
+        """回归: 「无匹配 profile」的默认运行时开销须与全局默认同源.
+
+        此前 _default_profile 硬编码 8.0，而候选生成器在未提供 profile_lookup
+        时回退 DEFAULT_RUNTIME_OVERHEAD_GB=7.0：同一个「无数据」场景下，显存
+        可行性/峰值估算会随调用路径（是否传入 lookup）给出两个不同的默认开销。
+        """
+        from autopilot.estimator.memory import DEFAULT_RUNTIME_OVERHEAD_GB
+        from autopilot.planner.candidate_generator import _resolve_runtime_overhead
+
+        lookup = ProfileLookup(profiles=profiles)
+        result = lookup.lookup("UNKNOWN-GPU", "unknown_backend", "int4", 16)
+        assert result.source == "default"
+        assert result.profile.runtime_memory_overhead_gb == DEFAULT_RUNTIME_OVERHEAD_GB
+        # 传入 lookup 与不传 lookup 的两条回退路径必须得到同一默认开销
+        assert (
+            _resolve_runtime_overhead(lookup, "UNKNOWN-GPU", "unknown_backend", "int4", 16)
+            == _resolve_runtime_overhead(None, "UNKNOWN-GPU", "unknown_backend", "int4", 16)
+        )
+
     def test_single_config_scales_tp_not_cross_gpu(self):
         """验证: 同 GPU/后端/精度仅 1 档 profile 时，应按 TP 缩放（高可信）
         而非落到跨 GPU 缩放（低可信 + 错误地乘 0.8）。"""

@@ -2,6 +2,7 @@
 
 import logging
 
+from autopilot.estimator.memory import DEFAULT_RUNTIME_OVERHEAD_GB
 from autopilot.models.profile import ProfilesConfig, RuntimeProfile
 
 logger = logging.getLogger(__name__)
@@ -240,7 +241,13 @@ class ProfileLookup:
     def _default_profile(
         self, gpu_type: str, backend: str, precision: str, tp: int
     ) -> RuntimeProfile:
-        """完全无数据时的保守默认值."""
+        """完全无数据时的保守默认值.
+
+        运行时开销复用 ``DEFAULT_RUNTIME_OVERHEAD_GB``（与无 profile_lookup
+        时的回退值同一来源）：此前此处硬编码 8.0，而候选生成器在未提供
+        profile_lookup 时回退 7.0，同一个「无数据」场景出现两个不同的默认显存
+        开销，使显存可行性与峰值估算随调用路径漂移。
+        """
         return RuntimeProfile(
             gpu_type=gpu_type,
             backend=backend,
@@ -250,6 +257,6 @@ class ProfileLookup:
             maximum_decode_tokens_per_second=1000.0,
             base_ttft_ms=300.0,
             base_itl_ms=30.0,
-            runtime_memory_overhead_gb=8.0,
+            runtime_memory_overhead_gb=DEFAULT_RUNTIME_OVERHEAD_GB,
             communication_penalty={"nvlink": 1.0, "pcie": 1.5},
         )
