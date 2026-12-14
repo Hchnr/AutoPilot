@@ -824,6 +824,58 @@ class TestDecisionPriority:
         assert "80% used" in actions[0].reason
         assert actions[0].to_value == ""
 
+    def test_scale_up_over_budget_does_not_claim_scaled_to_limit(self, current_plan):
+        """回归: 部署已超卡数上限时不能说「已扩到上限（8/4 GPUs used）」.
+
+        预算被下调（或实际部署与 plan 不一致）时当前占用会大于上限。此时
+        "(8/4 GPUs used)" 读起来像「8 个里用了 8 个」，读者看不出这是一个需要
+        立即处置的合规问题，「scaled to ...」也暗示扩容已经发生过。必须直说
+        「已用 8 卡，超过预算 4 卡」，再给减半 TP 的建议（减半后 4 卡正好回到预算内）。
+        """
+        plan = current_plan.model_copy(
+            update={
+                "replicas": 2,
+                "gpu_pool_capacity": 8,
+                "estimated_peak_memory_per_gpu_gb": 32.0,
+                "estimated_memory_headroom": 0.6,
+            }
+        )
+        telemetry = _make_growing_queue_telemetry(ttft=920, kv=0.3)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(
+            p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=4
+        )
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert len(actions) == 1
+        assert actions[0].action == "change_tp"
+        assert "already uses 8 GPUs, above the GPU budget of 4" in actions[0].reason
+        assert "/4 GPUs used" not in actions[0].reason
+
+    def test_scale_up_over_budget_pool_change_asks_to_raise_budget(self, current_plan):
+        """超预算且减半 TP 会 OOM 时：换池只改卡型不改卡数，必须说明预算本身要调.
+
+        否则读者会以为「换一个更大显存的池」就同时解决了超预算问题——换池后仍是
+        8 卡，依然在 4 卡预算之外。
+        """
+        plan = current_plan.model_copy(
+            update={
+                "replicas": 2,
+                "gpu_pool_capacity": 8,
+                "estimated_peak_memory_per_gpu_gb": 32.0,
+                "estimated_memory_headroom": 0.6,
+            }
+        )
+        telemetry = _make_growing_queue_telemetry(ttft=920, kv=0.92)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(
+            p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=4
+        )
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert len(actions) == 1
+        assert actions[0].action == "change_gpu_pool"
+        assert "already uses 8 GPUs, above the GPU budget of 4" in actions[0].reason
+        assert "keeps the same 8 GPUs, so GPU budget must be raised" in actions[0].reason
+
     def test_scale_up_at_budget_keeps_tp_halving_when_memory_fits(self, current_plan):
         """对照: 显存有余量（已占 40%）时仍给 TP 减半建议（减半后约 80%）."""
         plan = current_plan.model_copy(

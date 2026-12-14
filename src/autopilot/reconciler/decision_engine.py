@@ -506,9 +506,19 @@ def _append_scale_up(
     # 已达卡数上限：扩容不可行，升级为高风险重配置建议
     # TP 已最小(1)时无法再降 TP，改建议切换更高算力/更大显存的 GPU 池
     limit_name, max_gpus = limit
-    budget_note = (
-        f"scaled to {limit_name} ({plan.replicas * gpus_per_replica}/{max_gpus} GPUs used)"
-    )
+    usage = plan.replicas * gpus_per_replica
+    # 「已达上限」有两种截然不同的情形，此前都写成 "scaled to X (N/M GPUs used)"：
+    # - N == M：确实用满了上限，扩容不可行；
+    # - N > M：部署本身**已经超出**上限（预算被下调、或实际部署与 plan 不一致）。
+    # 后者的 "8/4 GPUs used" 读起来像「8 个里用了 8 个」，读者无法看出这是一个需要
+    # 立即处置的合规问题；而且「已扩到上限」的措辞暗示扩容已经发生过。
+    if usage > max_gpus:
+        budget_note = (
+            f"the deployment already uses {usage} GPUs, above the {limit_name} "
+            f"of {max_gpus}"
+        )
+    else:
+        budget_note = f"scaled to {limit_name} ({usage}/{max_gpus} GPUs used)"
     can_halve = plan.tensor_parallel > 1 and plan.tensor_parallel % 2 == 0
     overflows, memory_note = (
         _tp_halving_overflows_memory(plan, kv_utilization) if can_halve else (False, "")
@@ -535,6 +545,14 @@ def _append_scale_up(
                 f"{reason}; {budget_note}, halving TP={plan.tensor_parallel} would "
                 f"roughly double per-GPU memory ({memory_note}) "
                 "and would not fit, suggesting a larger-memory GPU pool instead"
+                # 换池只换卡型、不改卡数：超预算时这一步仍然无法让部署回到预算内，
+                # 必须同时说明「预算本身要调整」，否则读者会以为换池就解决了。
+                + (
+                    f"; the pool change keeps the same {usage} GPUs, so "
+                    f"{limit_name} must be raised (or capacity freed)"
+                    if usage > max_gpus
+                    else ""
+                )
             ),
             confidence=min(confidence, 0.6),
         )

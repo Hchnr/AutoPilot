@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 594 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 596 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -357,6 +357,7 @@ python -m mypy  # 类型检查门禁
 | `test_candidates_respect_backend_declared_capabilities`（test_invariants） | 属性测试：30 组变异配置下，推荐与备选方案的精度/TP/PP/KV dtype 必须落在**自己选中的后端**声明内，prefix cache 与 chunked prefill 只在后端 features 支持时启用（否则产物拿去启动会直接失败）；沿用固定种子，失败可复现 |
 | `test_scale_up_at_budget_rejects_tp_halving_that_would_oom` / `..._keeps_tp_halving_when_memory_fits` / `..._keeps_tp_halving_for_legacy_plan`（test_reconciler） | 扩容撞上限时，「TP 减半」建议必须先过显存关：已占 80%（headroom=0.2）时减半约 160% → 改建议换更大显存池并写明占用百分比；已占 40% 时仍给 change_tp；旧产物缺显存字段时保留原建议（未知即不阻断） |
 | `test_scale_up_at_budget_uses_observed_kv_over_stale_plan_estimate`（test_reconciler） | 回归：plan 快照说「放得下」（headroom=0.6，减半后 80%）但观测 `avg_kv` 已达 60% 时，仍必须判否——TP 减半令每卡 KV 需求翻倍到 120%，必然 OOM。改建议换更大显存池，理由写 `observed KV cache utilization 60%` 而不是 plan 估计；否则报告会一边告警 KV 偏高一边建议放大 KV 占用 |
+| `test_scale_up_over_budget_does_not_claim_scaled_to_limit` / `..._pool_change_asks_to_raise_budget`（test_reconciler） | 回归：当前占用（2 副本 × TP4 = 8 卡）大于 `maximum_gpu_count=4` 时，理由必须写 `already uses 8 GPUs, above the GPU budget of 4` 而不是自相矛盾的 `8/4 GPUs used`；若因减半 TP 会 OOM 而改建议换池，还要写明「换池不改卡数，预算本身要调」 |
 | `test_current_deployment_shows_pp_and_pool_capacity` / `test_current_deployment_omits_capacity_for_legacy_plan`（test_reporter） | `Current Deployment` 必须列出 PP 与 GPU 池容量（总卡数 = 副本 × TP × PP，扩容上限取预算/池容量较小者）；旧产物无 `gpu_pool_capacity` 时不写该行 |
 | `test_concurrency_uses_documented_per_token_serving_time`（test_workload_analyzer） | 并发估算可被 `ASSUMED_DECODE_MS_PER_TOKEN` / `ASSUMED_PREFILL_MS_PER_TOKEN` 精确复现，且这两个对外披露的数值固定为 20ms / 0.5ms——改常量必须同步报告与文档 |
 | `test_concurrency_line_states_serving_time_assumption` / `test_unverified_assumptions_disclose_per_token_serving_time`（test_reporter） | 并发数字旁必须写明「按 20ms decode + 0.5ms prefill 假设推得」，`## Unverified Assumptions` 必须说明该假设同时决定 `max_num_seqs`（并发 × 1.5）以及真实延迟更高时批量与并发都会更大 |
