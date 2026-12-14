@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 565 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 567 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -37,7 +37,7 @@ python -m mypy  # 类型检查门禁
 | 输入读取失败路径 | test_loader + test_reconciler | 目录/非法 JSONL 行/非 UTF-8 编码（GBK、二进制垃圾）传入时抛 InputLoadError，CLI 无 traceback；UTF-16/UTF-32 BOM 报错时点名具体编码并提示另存为 UTF-8；UTF-8 BOM 与 `\r` 单换行被容忍且 YAML/JSONL 行为一致；状态文件被写坏成非 UTF-8 时按无历史状态降级 |
 | 非有限数值拒绝 | test_loader | telemetry/SLO/cluster/profile 的 ±Inf/NaN 在加载期拒绝，避免污染分析摘要与硬约束 |
 | 未知字段拒绝 | test_loader | 外部输入模型（含 reconcile 的 deployment_plan）字段名拼写偏差在加载期拒绝，避免静默回退默认值；同一个量不允许在两份输入里各配一份（`minimum_quality_retention` 只在 slo.yaml，写进 model.yaml 会在加载期报错）；配置文件也不能承诺不会被执行的字段（`default_args` 曾宣称是「后端默认启动参数」，实际无人读取，写进 backends.yaml 会在加载期报错） |
-| 未建模取值拒绝 | test_loader | 字段存在但代码只对一种取值建模时，其他取值必须在加载期报错而不是静默按已建模的那种算：`architecture` 只接受 `decoder_only`（KV/权重估算按 decoder-only 硬编码，写 `moe` 曾得到逐字节相同的产物、零告警） |
+| 未建模取值拒绝 | test_loader | 字段存在但代码只对一种取值建模时，其他取值必须在加载期报错而不是静默按已建模的那种算：`architecture` 只接受 `decoder_only`（KV/权重估算按 decoder-only 硬编码，写 `moe` 曾得到逐字节相同的产物、零告警）；`features` 只接受候选生成器读取的两个键（拼写偏差曾静默关闭前缀缓存，未被读取的 `cuda_graph` 是空承诺） |
 | 声明而未校验的输入必须披露 | test_reporter + test_e2e | 无法校验的输入（后端版本下限）不能只进不出：`backends.yaml` 声明 `version` 后，plan 报告的 `## Unverified Assumptions` 必须逐后端列出「declared, not verified」；未声明时不凭空生成默认值（曾默认 `>=0.1.0`） |
 | 字段校验错误可定位 | test_loader | 字段校验失败时错误消息指明文件、JSONL 还给出行号（`path:3:`），按 pydantic 错误类型译成中文并带边界值（`应大于等于 0`），不再出现 pydantic 原始英文输出、`Value error, ` 前缀与文档链接；单次最多列 3 条并汇总总条数 |
 | 时间戳格式可定位 | test_loader | telemetry 的 `timestamp` 必须在模型边界可解析为 ISO 8601：坏时间戳的报错带文件与行号（此前要等到排序阶段才暴露，只有路径没有行号） |
@@ -351,6 +351,7 @@ python -m mypy  # 类型检查门禁
 | `test_oom_reduction_never_goes_below_planner_floor`（test_reconciler）+ `test_invariants` 中的 `adjust_max_num_seqs` 断言 | 降批量建议不得低于 `MIN_MAX_NUM_SEQS`（=16，与规划器同源）：OOM 分支曾硬编码下限 8，把 `max_num_seqs=16` 降到 9，而规划器不会产出 <16 的配置，下一轮 plan 又抬回去 → OOM→9→16→OOM 震荡；已在下限时应升级为降 KV 精度/换池（与 KV 临界分支一致） |
 | `test_model_yaml_quality_retention_is_rejected_loudly`（test_loader） | `minimum_quality_retention` 只能配在 `slo.yaml` 的 `constraints` 下：`ModelSpec` 曾保留一个同名但无人读取的字段（三个示例 model.yaml 也写着它），用户在 model.yaml 改值完全不生效，真正生效的是 slo.yaml（scenario_3 是 0.98）。字段已删除，写进 model.yaml 会在加载期报「不支持的字段」 |
 | `test_backends_yaml_default_args_is_rejected_loudly`（test_loader） | `BackendSpec.default_args` 曾自称「后端默认启动参数」，三个示例 backends.yaml 与 docs 示例都写着 `disable-log-requests: true` 之类的真实 flag，但 `src` 中无任何读取点：AutoPilot 不生成启动命令，用户设的值既不生效、也不在产物留痕、更无告警。字段已删除，写进 backends.yaml 会在加载期报「不支持的字段」 |
+| `test_backends_yaml_unknown_feature_key_is_rejected` / `test_backends_yaml_unread_feature_key_is_rejected`（test_loader） | `features` 只允许候选生成器真正读取的键（`prefix_cache` / `chunked_prefill`）：键拼成 `prefix_cach` 会被 `.get(key, False)` 静默当成「不支持」，方案里直接关掉前缀缓存（实测 `enable_prefix_cache` 由 true 变 false）；三个示例里的 `cuda_graph: true` 则从未被读取过（估算无条件包含 CUDA graph 开销），属空承诺。两者现在都在加载期报「不支持的 feature」 |
 | `test_model_yaml_unsupported_architecture_is_rejected`（test_loader） | `ModelSpec.architecture` 曾是自由字符串且无读取点：改成 `moe` 或 `encoder_decoder` 后 plan 产物与 `decoder_only` **逐字节相同**（零告警），因为 KV cache 与权重估算都按 decoder-only 公式硬编码。现在只接受 `decoder_only`，其他取值在加载期报「不支持的架构」 |
 | `test_unverified_assumptions_disclose_backend_version_floor` / `test_backend_version_floor_omitted_when_not_declared`（test_reporter） | `backends.yaml` 的 `version` 只是声明：AutoPilot 不读实际部署版本，此前它在任何产物里都不出现，运维会以为版本已被校验（而 prefix cache / chunked prefill 的能力正是按版本假设的）。现在按方案实际用到的后端在 `## Unverified Assumptions` 里披露「declared, not verified」；字段默认值由凭空编造的 `>=0.1.0` 改为 `None`，未声明时不产生该条 |
 

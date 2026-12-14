@@ -1370,6 +1370,54 @@ class TestFieldValidationErrorMessage:
         with pytest.raises(InputLoadError, match="不支持的架构: moe"):
             load_model_spec(p)
 
+    def test_backends_yaml_unknown_feature_key_is_rejected(self, tmp_path):
+        """回归: features 键拼写偏差会静默关闭对应能力.
+
+        候选生成器用 features.get("prefix_cache", False) 判定能力，把键写成
+        prefix_cach 既不报错也不告警，方案里直接少了前缀缓存（实测
+        enable_prefix_cache 由 true 变 false，理由写成「当前后端未声明支持」）。
+        因此 features 只允许候选生成器真正读取的键。
+        """
+        from autopilot.loader import load_backends
+
+        p = tmp_path / "backends.yaml"
+        p.write_text(
+            "backends:\n"
+            "  vllm:\n"
+            "    supported_precisions: [bf16]\n"
+            "    tp_values: [1]\n"
+            "    pp_values: [1]\n"
+            "    features:\n"
+            "      prefix_cach: true\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(InputLoadError, match="不支持的 feature: \\['prefix_cach'\\]"):
+            load_backends(p)
+
+    def test_backends_yaml_unread_feature_key_is_rejected(self, tmp_path):
+        """回归: cuda_graph 这类从未被读取的 feature 是空承诺.
+
+        三个示例 backends.yaml 都写着 cuda_graph: true，但代码里没有任何读取点
+        （估算无条件包含 CUDA graph 开销），写 false 也不会改变任何估算。
+        这类键已从示例与文档中删除，写进 backends.yaml 会在加载期报错。
+        """
+        from autopilot.loader import load_backends
+
+        p = tmp_path / "backends.yaml"
+        p.write_text(
+            "backends:\n"
+            "  vllm:\n"
+            "    supported_precisions: [bf16]\n"
+            "    tp_values: [1]\n"
+            "    pp_values: [1]\n"
+            "    features:\n"
+            "      prefix_cache: true\n"
+            "      cuda_graph: true\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(InputLoadError, match="不支持的 feature: \\['cuda_graph'\\]"):
+            load_backends(p)
+
     def test_many_field_errors_are_truncated(self, tmp_path):
         """回归: 一次报出十几条 pydantic 错误会淹没有效信息，最多列 3 条."""
         from autopilot.loader import load_model_spec

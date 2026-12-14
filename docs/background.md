@@ -153,7 +153,6 @@ backends:
     features:
       prefix_cache: true
       chunked_prefill: true
-      cuda_graph: true
 
     constraints:
       - "tp * pp <= gpu_count"

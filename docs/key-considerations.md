@@ -185,6 +185,17 @@ declared, not verified`）。同时删掉了 `version` 的默认值 `">=0.1.0"`�
 替用户凭空声明一个从未校验过的版本，未声明就不该有这条假设。判据：字段若无法被
 校验，就必须在产物里显式标注「未校验」，否则沉默会被读成「已通过」。
 
+**自由映射的键也是取值，同样要在边界收窄**：`BackendSpec.features` 是
+`dict[str, bool]`，候选生成器只读 `prefix_cache` 与 `chunked_prefill`，但字段本身
+不限制键名。把 `prefix_cache` 拼成 `prefix_cach`，加载期一声不响，`features.get(
+"prefix_cach", False)` 返回 False，方案里就少了前缀缓存——实测 `enable_prefix_cache`
+由 true 变成 false，决策理由还写着「当前后端未声明支持 Prefix Cache」，看上去像
+后端能力不足，其实是自己拼错了。三个示例里还写着 `cuda_graph: true`，代码里同样
+没有读取点（CUDA graph 开销是无条件计入估算的），写 false 也不会改变任何数字。
+现在 `features` 只接受这两个键，其余（含拼写偏差与未实现的键）在加载期报「不支持的
+feature: ['cuda_graph'], 可选: ['chunked_prefill', 'prefix_cache']」。判据：字典类型
+的配置项必须给出键的允许集合，`extra="forbid"` 只挡字段名，挡不住字典里的键。
+
 **输入结构性缺失在边界就拒绝**：`cluster.yaml` 里 `gpu_pools: []` 与空 `profiles` 同类——能通过字段校验，但候选空间从第一步就是空的。此时淘汰分布各项全为 0，报错只有「无法生成任何可行部署方案」，运维会去放宽 SLO 或加显存，而该做的是补一个 GPU 池。因此 `ClusterSpec` 直接拒绝空列表（`gpu_pools 不能为空：至少需要一个 GPU 资源池`）。另一个零组合路径是「模型与后端的 `supported_precisions` 无交集」或「后端 `tp_values`/`pp_values` 与模型 `num_kv_heads`/`num_layers` 全不兼容」——这类组合必须在输入里改，因此当 `diagnostics.considered == 0` 时，无解报错追加「候选空间为空：……请检查 supported_precisions 是否有交集、tp_values/pp_values 是否与 num_kv_heads/num_layers 兼容」。
 
 **样本不足时不许报「稳定」**：`reconcile` 的趋势用前后两段均值比较（比值 > 1.15 升、< 0.85 降），这个比较在窗口数 < 3 时没有意义——1 个窗口切不出前后两段，2 个窗口各段只有 1 个点。此前的实现让 `_trend` 在样本不足时返回 `stable`，`decision_log.md` 于是写着 `trend=stable`，与同文件里「未达确认阈值不代表部署健康」的声明自相矛盾。现在样本不足返回 `unknown`，报告写 `trend=unknown` 并说明「a trend needs at least 3 windows」；分析字典里缺 `trend` 字段时兜底也是 `unknown`。阈值取 `MIN_TREND_SAMPLES`（analyzer 与 reporter 同源），避免两边各写一个数字。
@@ -383,7 +394,7 @@ dtype、换更大显存池）就不置位；缩容与减半 TP 会抬高单卡�
 **被拒绝的建议**：Prefix Cache 单阈值判断 — AI 最初只检查 `prefix_reuse_rate > 0.3`，在场景二中 9% 覆盖率 + 50% 复用率会错误启用。修正为覆盖率 × 复用率双重检查。
 
 **验证策略**：
-- 565 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+- 567 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 - 对抗性测试（空数据、极端输入）
 - 固定种子属性测试（`tests/test_invariants.py`）：随机变异 40 组配置/40 组遥测，统一校验「可行方案真的满足 SLO/显存/卡数上限」「动作不空转、扩容不越池容量与预算」「冷却期不重复动作」「健康声明不得与风险信号同屏」——逐条用例只能覆盖写测试时想到的场景，性质断言能兜住后续改动
 - 人工审查决策报告的推理自洽性

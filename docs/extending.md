@@ -83,8 +83,6 @@ backends:
     features:
       prefix_cache: true
       chunked_prefill: true
-      cuda_graph: true
-      in_flight_batching: true
     constraints:
       - "tp <= gpu_count"
       - "fp8 requires gpu_arch >= sm_89"
@@ -94,7 +92,10 @@ backends:
 - `supported_precisions` — 与模型支持的精度取交集
 - `supported_kv_cache_dtypes` — 在候选方案生成时穷举
 - `tp_values` / `pp_values` — 定义并行度搜索空间
-- `features` — 用于判断 prefix_cache 和 chunked_prefill 的可用性
+- `features` — 只接受 `prefix_cache` / `chunked_prefill` 两个键（候选生成器真正读取
+  的能力）；其他键（含拼写偏差 `prefix_cach`、以及从未被读取的 `cuda_graph` /
+  `in_flight_batching`）一律在加载期报「不支持的 feature」，因为 `.get(key, False)`
+  会把拼错或未实现的键静默当成「不支持」，方案里凭空少掉该能力
 - `version` — 版本下限只是**声明**：AutoPilot 无法读取实际部署的后端版本，因此
   不拿它做任何可行性判断；声明后会在 plan 报告的 `## Unverified Assumptions` 中
   列出「已声明但未校验」，避免让人以为版本差异已被考虑（省略该字段则不披露）

@@ -203,7 +203,6 @@ backends:
     features:
       prefix_cache: true
       chunked_prefill: false
-      cuda_graph: true
 ```
 
 然后添加对应 runtime profile。候选方案生成器会自动将新后端纳入搜索空间。
@@ -219,7 +218,7 @@ backends:
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 565 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 567 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 ```
 
 静态检查（CI 门禁）：

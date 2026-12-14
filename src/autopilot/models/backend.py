@@ -8,6 +8,10 @@ from pydantic import BaseModel, ConfigDict, field_validator
 VALID_PRECISIONS = {"bf16", "fp16", "fp8", "int8", "int4"}
 # auto 表示跟随权重精度，故比 precision 多一个取值
 VALID_KV_CACHE_DTYPES = {"auto", "bf16", "fp16", "fp8", "int8", "int4"}
+# features 里被候选生成器真正读取的键（单一来源）。拼写偏差（如 "prefix_cach"）
+# 会让 .get(key, False) 静默返回 False，即「用户以为开了、方案里关闭」；
+# 声明了但没人读的键（如 cuda_graph）同样是空承诺，故两者都在加载期拒绝。
+SUPPORTED_BACKEND_FEATURES = {"prefix_cache", "chunked_prefill"}
 
 
 class BackendSpec(BaseModel):
@@ -61,6 +65,25 @@ class BackendSpec(BaseModel):
                 raise ValueError(
                     f"不支持的精度: {p}, 可选: {VALID_PRECISIONS}"
                 )
+        return v
+
+    @field_validator("features")
+    @classmethod
+    def validate_features(cls, v: dict[str, bool]) -> dict[str, bool]:
+        """features 只接受候选生成器真正读取的键.
+
+        候选生成器用 ``features.get("prefix_cache", False)`` 判定能力，所以拼写
+        偏差（``prefix_cach``）会被静默当成「不支持」，方案里凭空去掉前缀缓存；
+        而从未被读取的键（``cuda_graph``、``in_flight_batching``）让人以为这些
+        能力已被计入估算。两种情况都只在加载期报错才不会误导。
+        """
+        unknown = sorted(set(v) - SUPPORTED_BACKEND_FEATURES)
+        if unknown:
+            raise ValueError(
+                f"不支持的 feature: {unknown}, 可选: {sorted(SUPPORTED_BACKEND_FEATURES)}"
+                "（features 只允许候选生成器会读取的键，拼写偏差会静默关闭该能力，"
+                "未被读取的键则是空承诺）"
+            )
         return v
 
     @field_validator("supported_kv_cache_dtypes")

@@ -472,7 +472,6 @@ backends:
     features:
       prefix_cache: true
       chunked_prefill: true
-      cuda_graph: true
       speculative_decoding: false
     constraints:
       - "tp * pp <= gpu_count"
@@ -492,7 +491,6 @@ backends:
     features:
       prefix_cache: true
       chunked_prefill: true
-      cuda_graph: true
       speculative_decoding: false
     constraints:
       - "tp <= gpu_count"
