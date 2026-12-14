@@ -70,6 +70,20 @@ def generate_plan_report(
             "cost below — is overstated; re-export the trace with real per-request "
             "timestamps before acting on this plan."
         )
+    # 候选生成器把 KV cache 的上下文长度取 min(P99 input + P99 output, max_model_len)，
+    # 即超过上下文窗口的部分被静默截掉：这类请求在后端根本跑不完一整轮（会被截断
+    # 或拒绝），方案的延迟/吞吐只对「装得下」的那部分流量成立，必须说明。
+    p99_context = workload.input_tokens_p99 + workload.output_tokens_p99
+    if p99_context > model.max_model_len:
+        lines.append(
+            "- ⚠️ **Part of the trace exceeds the model context window**: P99 input + "
+            f"P99 output = {p99_context:.0f} tokens > max_model_len = "
+            f"{model.max_model_len}. Requests longer than the window cannot be served in "
+            "one pass (the backend truncates or rejects them), so the latency, throughput "
+            "and KV-cache sizing below only describe the requests that fit — the KV "
+            "estimate assumes the context is capped at max_model_len. Measure the share of "
+            "oversized requests (or raise max_model_len) before acting on this plan"
+        )
     lines.append(f"- Burst ratio: {workload.burst_ratio:.2f}")
     lines.append(f"- Prefix reuse rate: {workload.prefix_reuse_rate:.2%}")
     lines.append(

@@ -196,6 +196,16 @@ declared, not verified`）。同时删掉了 `version` 的默认值 `">=0.1.0"`�
 feature: ['cuda_graph'], 可选: ['chunked_prefill', 'prefix_cache']」。判据：字典类型
 的配置项必须给出键的允许集合，`extra="forbid"` 只挡字段名，挡不住字典里的键。
 
+**超出能力的输入被截断时，必须声明剩下的是什么**：候选生成器把 KV cache 的上下文
+长度取 `min(P99 input + P99 output, max_model_len)`。当 P99 请求比上下文窗口更长时，
+这个 `min` 会静默把超出的部分截掉：真实后端对这类请求要么截断、要么直接拒绝，也就
+是说 trace 里有一部分流量根本跑不完一轮，但报告、yaml、日志里一个字都不提，容量与
+延迟估算被当成「全量流量」的结论。现在 Workload Summary 里显式告警：`P99 input +
+P99 output = 5465 tokens > max_model_len = 4096`，说明这些请求无法一次服务完、
+下面的延迟/吞吐与 KV 估算只对装得下的流量成立（KV 按窗口封顶）。判据：估算里任何
+`min`/`max`/`clamp` 把用户输入压回模型能力范围内时，产物必须写明「被压掉的是什么、
+结论的适用范围随之缩小」，否则读者会把局部结论当全局结论。
+
 **输入结构性缺失在边界就拒绝**：`cluster.yaml` 里 `gpu_pools: []` 与空 `profiles` 同类——能通过字段校验，但候选空间从第一步就是空的。此时淘汰分布各项全为 0，报错只有「无法生成任何可行部署方案」，运维会去放宽 SLO 或加显存，而该做的是补一个 GPU 池。因此 `ClusterSpec` 直接拒绝空列表（`gpu_pools 不能为空：至少需要一个 GPU 资源池`）。另一个零组合路径是「模型与后端的 `supported_precisions` 无交集」或「后端 `tp_values`/`pp_values` 与模型 `num_kv_heads`/`num_layers` 全不兼容」——这类组合必须在输入里改，因此当 `diagnostics.considered == 0` 时，无解报错追加「候选空间为空：……请检查 supported_precisions 是否有交集、tp_values/pp_values 是否与 num_kv_heads/num_layers 兼容」。
 
 **样本不足时不许报「稳定」**：`reconcile` 的趋势用前后两段均值比较（比值 > 1.15 升、< 0.85 降），这个比较在窗口数 < 3 时没有意义——1 个窗口切不出前后两段，2 个窗口各段只有 1 个点。此前的实现让 `_trend` 在样本不足时返回 `stable`，`decision_log.md` 于是写着 `trend=stable`，与同文件里「未达确认阈值不代表部署健康」的声明自相矛盾。现在样本不足返回 `unknown`，报告写 `trend=unknown` 并说明「a trend needs at least 3 windows」；分析字典里缺 `trend` 字段时兜底也是 `unknown`。阈值取 `MIN_TREND_SAMPLES`（analyzer 与 reporter 同源），避免两边各写一个数字。
@@ -394,7 +404,7 @@ dtype、换更大显存池）就不置位；缩容与减半 TP 会抬高单卡�
 **被拒绝的建议**：Prefix Cache 单阈值判断 — AI 最初只检查 `prefix_reuse_rate > 0.3`，在场景二中 9% 覆盖率 + 50% 复用率会错误启用。修正为覆盖率 × 复用率双重检查。
 
 **验证策略**：
-- 567 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+- 569 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 - 对抗性测试（空数据、极端输入）
 - 固定种子属性测试（`tests/test_invariants.py`）：随机变异 40 组配置/40 组遥测，统一校验「可行方案真的满足 SLO/显存/卡数上限」「动作不空转、扩容不越池容量与预算」「冷却期不重复动作」「健康声明不得与风险信号同屏」——逐条用例只能覆盖写测试时想到的场景，性质断言能兜住后续改动
 - 人工审查决策报告的推理自洽性

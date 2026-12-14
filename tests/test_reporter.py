@@ -163,6 +163,28 @@ class TestPlanReporter:
         assert "0.5ms/token for prefill" in section
         assert "max num seqs" in section
 
+    def test_oversized_context_is_disclosed(self):
+        """回归: P99 上下文超过 max_model_len 时曾静默截断.
+
+        候选生成器把 KV cache 的上下文取 min(P99 input + P99 output,
+        max_model_len)，超出窗口的部分被静默截掉：这些请求在后端根本跑不完一轮
+        （被截断或拒绝），但报告里既没有告警也没有「只对装得下的流量成立」的限定，
+        运维会把这份容量/延迟当成全量流量的结论。
+        """
+        short_ctx = _model().model_copy(update={"max_model_len": 4096})
+        result = PlanResult(recommended=_plan(), alternatives=[], memory_details={})
+        report = generate_plan_report(
+            result, _workload(), _slo(), short_ctx, _backends()
+        )
+        assert "exceeds the model context window" in report
+        # _workload(): P99 input 5000 + P99 output 800 = 5800 > 4096
+        assert "P99 input + P99 output = 5800 tokens > max_model_len = 4096" in report
+
+    def test_normal_context_has_no_oversize_warning(self):
+        """对照: 装得下的流量不得出现该告警，避免噪声."""
+        report = self._render(_plan())
+        assert "exceeds the model context window" not in report
+
     def test_unverified_assumptions_disclose_backend_version_floor(self):
         """回归: backends.yaml 的 version 只是声明，AutoPilot 从不校验实际版本.
 
