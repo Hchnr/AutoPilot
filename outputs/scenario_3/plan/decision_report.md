@@ -9,7 +9,7 @@
 - Burst ratio: 2.24
 - Prefix reuse rate: 98.52%
 - Prefix coverage: 50.75%
-- Estimated concurrency: 1.8
+- Estimated concurrency: 1.8 (Little's law with an assumed 20ms decode + 0.5ms prefill per token — an assumption, not a measurement; see Unverified Assumptions)
 - Workload type: decode-heavy
 - Latency sensitivity: high
 - Time pattern: yes (peak=0.13 RPS, valley=0.07 RPS)
@@ -93,6 +93,7 @@
 - Activation memory is assumed negligible relative to model weights and KV cache
 - CUDA graph memory is included in runtime overhead estimate
 - Communication penalty factors are based on historical profiles, not measured for this specific deployment
+- Per-token serving time is assumed to be 20ms/token for decode plus 0.5ms/token for prefill, not measured on this GPU. It drives both the estimated concurrency above and the batch size derived from it (max num seqs ≈ concurrency × 1.5): if real per-token latency is higher, the true concurrency and the batch size needed to serve it are larger than reported, and throughput/SLO estimates below are optimistic
 
 ## Pre-deployment Verification Recommendations
 

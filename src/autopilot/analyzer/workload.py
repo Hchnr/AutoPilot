@@ -6,6 +6,14 @@ from collections.abc import Sequence
 
 from autopilot.models.traffic import TrafficRecord, WorkloadSummary
 
+# 并发估算 (Little's Law: L = λ × W) 里「单 token 服务时间」的假设值。
+# 这些数字不是任何一台 GPU 上的实测值，却直接决定了 estimated_concurrency，进而
+# 通过「并发 × 1.5」决定生产配置里的 max_num_seqs（见 candidate_generator），
+# 所以报告必须显式声明（plan_reporter 的 Estimated concurrency 与 Unverified
+# Assumptions 两处引用这两个常量，避免文档与实现漂移）。
+ASSUMED_DECODE_MS_PER_TOKEN = 20.0
+ASSUMED_PREFILL_MS_PER_TOKEN = 0.5
+
 
 def _percentile(data: Sequence[float], p: float) -> float:
     """计算百分位数."""
@@ -172,8 +180,12 @@ def analyze_workload(records: list[TrafficRecord]) -> WorkloadSummary:
     # 并发估算 (Little's Law: L = λ * W)
     avg_input = statistics.mean(input_tokens)
     avg_output = statistics.mean(output_tokens)
-    # 假设处理时间约为 output_tokens * 20ms (decode) + input_tokens * 0.5ms (prefill)
-    estimated_processing_time_s = avg_output * 0.02 + avg_input * 0.0005
+    # 假设处理时间约为 output_tokens * ASSUMED_DECODE_MS_PER_TOKEN
+    # + input_tokens * ASSUMED_PREFILL_MS_PER_TOKEN（未在当前 GPU 上实测）
+    estimated_processing_time_s = (
+        avg_output * (ASSUMED_DECODE_MS_PER_TOKEN / 1000.0)
+        + avg_input * (ASSUMED_PREFILL_MS_PER_TOKEN / 1000.0)
+    )
     estimated_concurrency = rps_info["avg_rps"] * estimated_processing_time_s
 
     # Workload 分类

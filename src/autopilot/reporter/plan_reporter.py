@@ -1,5 +1,9 @@
 """Plan 报告生成器."""
 
+from autopilot.analyzer.workload import (
+    ASSUMED_DECODE_MS_PER_TOKEN,
+    ASSUMED_PREFILL_MS_PER_TOKEN,
+)
 from autopilot.models import (
     DeploymentPlan,
     ModelSpec,
@@ -69,7 +73,12 @@ def generate_plan_report(
     lines.append(
         f"- Prefix coverage: {workload.requests_with_prefix / max(workload.total_requests, 1):.2%}"
     )
-    lines.append(f"- Estimated concurrency: {workload.estimated_concurrency:.1f}")
+    lines.append(
+        f"- Estimated concurrency: {workload.estimated_concurrency:.1f} "
+        f"(Little's law with an assumed {ASSUMED_DECODE_MS_PER_TOKEN:g}ms decode + "
+        f"{ASSUMED_PREFILL_MS_PER_TOKEN:g}ms prefill per token — an assumption, not a "
+        "measurement; see Unverified Assumptions)"
+    )
     lines.append(
         f"- Workload type: {'prefill-heavy' if workload.is_prefill_heavy else 'decode-heavy'}"
     )
@@ -249,6 +258,16 @@ def generate_plan_report(
     lines.append("- CUDA graph memory is included in runtime overhead estimate")
     lines.append(
         "- Communication penalty factors are based on historical profiles, not measured for this specific deployment"
+    )
+    # 并发与 max_num_seqs 都由「单 token 服务时间」推出，而这个服务时间没有任何实测
+    # 依据；不声明会让人把 max_num_seqs 当成按实测并发算出的结论。
+    lines.append(
+        f"- Per-token serving time is assumed to be {ASSUMED_DECODE_MS_PER_TOKEN:g}ms/token "
+        f"for decode plus {ASSUMED_PREFILL_MS_PER_TOKEN:g}ms/token for prefill, not measured "
+        "on this GPU. It drives both the estimated concurrency above and the batch size "
+        "derived from it (max num seqs ≈ concurrency × 1.5): if real per-token latency is "
+        "higher, the true concurrency and the batch size needed to serve it are larger than "
+        "reported, and throughput/SLO estimates below are optimistic"
     )
     if plan.confidence < 0.7:
         lines.append(

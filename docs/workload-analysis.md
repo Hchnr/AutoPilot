@@ -72,6 +72,12 @@ Workload 分析器将原始请求日志（`traffic.jsonl`）转化为结构化�
 - λ = avg_rps
 - W = 估算处理时间 = output_tokens × 20ms（decode）+ input_tokens × 0.5ms（prefill）
 
+这两个「单 token 服务时间」是**假设值**，代码里由 `ASSUMED_DECODE_MS_PER_TOKEN` /
+`ASSUMED_PREFILL_MS_PER_TOKEN` 单一来源提供，报告在 `Estimated concurrency` 行旁与
+`## Unverified Assumptions` 段两处声明：它并非任何一台 GPU 上的实测值。写法必须披露，
+是因为它不只是展示数字——`max_num_seqs` 直接按「并发 × 1.5」推出，真实单 token 延迟
+更高时，所需并发与批量都比报告值大，读者若把它当实测结论就会低估所需批量与成本。
+
 估算结果用于设定 `max_num_seqs` 的初始值（`_decide_max_num_seqs`：并发 × 1.5，下限 16，上限按显存容量分档 64/128/256）和计算容量需求。
 
 初始值只按显存**容量档位**粗分，真正的 KV 占用还取决于 `max_num_seqs × 上下文长度`，因此生成候选时还会按「显存实际放得下的最大值」收敛（`_fit_max_num_seqs`）：先试初始值，放不下则在 `[16, 初始值)` 上二分（显存随 `max_num_seqs` 单调不减），连 16 都放不下才判定该 `(pool, backend, precision, tp, pp, kv_dtype)` 组合不可行。缺少这一步时，高并发 + 长上下文会出现「压低并发明明能跑，却报无可行方案」的假阴性。

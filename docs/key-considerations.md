@@ -232,6 +232,16 @@ SLO」而不写阈值，等于让读者无法复核结论。
 影响范围（容量/GPU 数/成本被高估）和补救动作（用带真实时间戳的 trace 重新导出）。
 判断标准是「这句话读者会不会当成实测值」，而不是「代码有没有除零」。
 
+**喂给配置的假设必须写在配置旁边**：并发（`estimated_concurrency`）是用 Little 定律
+`λ × W` 推的，其中 `W = output×20ms + input×0.5ms` 完全是假设值，没有任何一台 GPU
+的实测依据；而它不只用于展示——`max_num_seqs` 直接取「并发 × 1.5」。此前报告只写
+`Estimated concurrency: 1.1`，`## Unverified Assumptions` 也没提服务时间，读者会把它
+当成实测并发，并顺带信任由它推出的批量上限。现在两个常量收敛为单一来源
+（`ASSUMED_DECODE_MS_PER_TOKEN` / `ASSUMED_PREFILL_MS_PER_TOKEN`），报告在数字行内
+写明「assumed … not a measurement」，并在假设清单里说明它同时决定 `max_num_seqs`、
+真实单 token 延迟更高时所需并发与批量都偏大（报告值偏小）。判据同前一条：看这个数字
+会不会被拿去落地配置，而不是看它出现在报告的哪一节。
+
 **输入错误必须能定位**：外部输入（model/cluster/backends/runtime_profiles/slo/deployment_plan 与
 traffic/telemetry）的字段校验失败统一转成 `InputLoadError`，消息形如
 `Telemetry 数据 字段校验失败: /path/telemetry.jsonl:3: p95_ttft_ms: 缺少必填字段; ...`——
@@ -315,7 +325,7 @@ input_value=...] For further information visit https://errors.pydantic.dev/...`�
 **被拒绝的建议**：Prefix Cache 单阈值判断 — AI 最初只检查 `prefix_reuse_rate > 0.3`，在场景二中 9% 覆盖率 + 50% 复用率会错误启用。修正为覆盖率 × 复用率双重检查。
 
 **验证策略**：
-- 555 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+- 558 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 - 对抗性测试（空数据、极端输入）
 - 固定种子属性测试（`tests/test_invariants.py`）：随机变异 40 组配置/40 组遥测，统一校验「可行方案真的满足 SLO/显存/卡数上限」「动作不空转、扩容不越池容量与预算」「冷却期不重复动作」「健康声明不得与风险信号同屏」——逐条用例只能覆盖写测试时想到的场景，性质断言能兜住后续改动
 - 人工审查决策报告的推理自洽性
@@ -340,6 +350,7 @@ input_value=...] For further information visit https://errors.pydantic.dev/...`�
 - 激活内存相对权重和 KV Cache 可忽略
 - CUDA Graph 内存包含在运行时开销估算中
 - 通信惩罚因子基于历史 profile，未针对当前部署实测
+- 单 token 服务时间按 20ms（decode）+ 0.5ms（prefill）估算，未在当前 GPU 上实测；该假设同时决定并发与由此推出的 `max_num_seqs`（并发 × 1.5），真实延迟更高时二者都偏小，报告在并发数字旁与假设清单两处声明
 
 **风险缓解建议**（在报告中明确给出）：
 1. 用代表性流量跑压测验证 TTFT/ITL

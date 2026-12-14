@@ -3,6 +3,8 @@
 import pytest
 
 from autopilot.analyzer.workload import (
+    ASSUMED_DECODE_MS_PER_TOKEN,
+    ASSUMED_PREFILL_MS_PER_TOKEN,
     _compute_rps,
     _compute_time_pattern,
     _max_window_rps,
@@ -308,6 +310,31 @@ class TestWorkloadAnalyzer:
         records = _make_records(200)
         result = analyze_workload(records)
         assert result.estimated_concurrency > 0
+
+    def test_concurrency_uses_documented_per_token_serving_time(self):
+        """验证: 并发估算可被公式复现——它由「单 token 服务时间」假设直接决定.
+
+        该假设既决定报告里的 Estimated concurrency，也通过「并发 × 1.5」决定生产
+        配置的 max_num_seqs，所以必须能从常量精确复现，否则文档与实现会漂移。
+        """
+        records = [
+            TrafficRecord(
+                timestamp_ms=1719100800000 + i * 1000,
+                input_tokens=1000,
+                output_tokens=100,
+            )
+            for i in range(10)
+        ]
+        result = analyze_workload(records)
+        expected_s = (
+            ASSUMED_DECODE_MS_PER_TOKEN * 100 + ASSUMED_PREFILL_MS_PER_TOKEN * 1000
+        ) / 1000.0
+        assert result.estimated_concurrency == pytest.approx(
+            result.avg_rps * expected_s, rel=1e-9
+        )
+        # 文档与报告对外承诺的就是这两个数值，改动需同步报告与文档
+        assert ASSUMED_DECODE_MS_PER_TOKEN == 20.0
+        assert ASSUMED_PREFILL_MS_PER_TOKEN == 0.5
 
     def test_empty_records_raises(self):
         """验证空记录报错."""

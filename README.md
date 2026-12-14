@@ -98,6 +98,8 @@ Workload 分析器从请求日志中提取流量特征：
 
 > trace 的时间跨度是 RPS 的前提：若所有记录同一时间戳（或只有一条记录），系统无法测量速率，会按「记录数 / 1 秒」给出假设值，并在决策报告里显式声明 `RPS basis is assumed, not measured`——此时容量、卡数与成本都被高估，请用带真实时间戳的 trace 重新导出后再据此下单。
 
+> 并发数同样是假设值：`estimated_concurrency` 由 Little 定律推出，其中单 token 服务时间按 20ms（decode）+ 0.5ms（prefill）估算，未在当前 GPU 上实测。该数字还会经「× 1.5」直接决定 `max_num_seqs`，所以报告在并发行内与 `## Unverified Assumptions` 两处声明它是假设；真实单 token 延迟更高时，所需并发与批量都更大。
+
 ## 显存估算
 
 单卡 GPU 显存按如下公式计算：
@@ -216,7 +218,7 @@ backends:
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 555 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 558 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 ```
 
 静态检查（CI 门禁）：

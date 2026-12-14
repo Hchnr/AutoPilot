@@ -128,6 +128,25 @@ class TestPlanReporter:
         """验证: 旧 plan（无该字段）不凭空写出池容量."""
         assert "GPU Pool Capacity" not in self._render(_plan())
 
+    def test_concurrency_line_states_serving_time_assumption(self):
+        """验证: 并发数字旁必须写明它是假设值，而不是实测.
+
+        并发由「单 token 服务时间」推算，再经「并发 × 1.5」决定 max_num_seqs；
+        只给数字会让运维把它当成实测并发，并据此信任批量上限。
+        """
+        report = self._render(_plan())
+        assert "Estimated concurrency: 6.0" in report
+        assert "assumed 20ms decode + 0.5ms prefill per token" in report
+        assert "see Unverified Assumptions" in report
+
+    def test_unverified_assumptions_disclose_per_token_serving_time(self):
+        """验证: 假设清单覆盖服务时间假设，并说明它对批量上限的影响方向."""
+        report = self._render(_plan())
+        section = report.split("## Unverified Assumptions")[1].split("\n## ")[0]
+        assert "Per-token serving time is assumed to be 20ms/token for decode" in section
+        assert "0.5ms/token for prefill" in section
+        assert "max num seqs" in section
+
     def test_no_alternatives_explained(self):
         """回归: 只有推荐方案时旧报告只渲染一张表头，读者无法区分
         「其余候选都被硬约束淘汰」与「报告生成出错/数据缺失」。
