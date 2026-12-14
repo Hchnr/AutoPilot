@@ -91,33 +91,34 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 "**Insufficient data.** No telemetry available to assess "
                 "the current deployment; no action can be recommended.\n"
             )
-        elif analysis.get("cooldown_blocked"):
-            # 有信号触发但被冷却期压制：不能声称「在可接受范围内」，
-            # 否则同一条违反 SLO 的 telemetry 第二次会被误报为部署健康。
-            lines.append(
-                "**Action suppressed by cooldown.** A signal triggered a change, "
-                "but it falls within the post-action cooldown window; the "
-                "suggested action will be reconsidered in a later cycle. This is "
-                "not a statement that the deployment is healthy.\n"
-            )
-        elif analysis.get("error_rate_elevated"):
-            # 延迟/SLO 正常但错误率偏高：没有安全的自动配置操作（高错误率多为
-            # 应用层/上游问题），但不能因此声称部署健康，需如实提示人工排查。
-            err = analysis.get("errors", {}).get("avg_error_rate", 0)
-            lines.append(
-                f"**Elevated error rate ({err:.1%}).** Latency and SLO metrics are "
-                "within bounds, but the error rate is abnormal. No automated "
-                "configuration change is recommended (high error rates usually "
-                "indicate application or upstream faults); investigate manually. "
-                "This is not a statement that the deployment is healthy.\n"
-            )
-        elif analysis.get("kv_high_unactionable") or analysis.get(
-            "low_util_unactionable"
-        ):
-            # 两个「有信号但无自动手段」标记可以**同时**成立（例如 KV 已 92%、
-            # GPU 连续 5 窗 < 25% 且副本数已为 1）。此前用 elif 串联，两个标记
-            # 同时置位时只会输出 KV 那条，低利用率/成本信号被静默丢弃——而 CLI
-            # 会两条都打印，导致留档的 decision_log.md 与终端提示不一致。
+        else:
+            # 「被冷却期压制」「错误率偏高」「有信号但无自动手段」是**互相独立**
+            # 的提示，可以同时成立（例如错误率 37% 且 KV 已 92% 却无自动缓解手段）。
+            # 此前用 elif 串联，靠前的提示会把靠后的整条吞掉——KV 容量风险在
+            # 「错误率偏高」场景下完全不出现在 decision_log.md 里。
+            noticed = False
+            if analysis.get("cooldown_blocked"):
+                # 有信号触发但被冷却期压制：不能声称「在可接受范围内」，
+                # 否则同一条违反 SLO 的 telemetry 第二次会被误报为部署健康。
+                lines.append(
+                    "**Action suppressed by cooldown.** A signal triggered a change, "
+                    "but it falls within the post-action cooldown window; the "
+                    "suggested action will be reconsidered in a later cycle. This is "
+                    "not a statement that the deployment is healthy.\n"
+                )
+                noticed = True
+            if analysis.get("error_rate_elevated"):
+                # 延迟/SLO 正常但错误率偏高：没有安全的自动配置操作（高错误率多为
+                # 应用层/上游问题），但不能因此声称部署健康，需如实提示人工排查。
+                err = analysis.get("errors", {}).get("avg_error_rate", 0)
+                lines.append(
+                    f"**Elevated error rate ({err:.1%}).** Latency and SLO metrics are "
+                    "within bounds, but the error rate is abnormal. No automated "
+                    "configuration change is recommended (high error rates usually "
+                    "indicate application or upstream faults); investigate manually. "
+                    "This is not a statement that the deployment is healthy.\n"
+                )
+                noticed = True
             if analysis.get("kv_high_unactionable"):
                 # KV 偏高但生效 dtype 已是最低占用：无自动手段，不能声称部署健康。
                 kv_avg = analysis.get("kv_cache_utilization", {}).get("avg", 0)
@@ -129,6 +130,7 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                     "or moving to a larger-memory pool manually. This is not a "
                     "statement that the deployment is healthy.\n"
                 )
+                noticed = True
             if analysis.get("low_util_unactionable"):
                 # 低利用但副本数已为 1：无法缩容，不能声称部署健康（成本信号仍在）。
                 lines.append(
@@ -137,10 +139,12 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                     "evaluate a smaller/cheaper GPU pool manually if cost savings "
                     "matter. This is not a statement that the deployment is healthy.\n"
                 )
-        else:
-            lines.append(
-                "**No action needed.** Current deployment is within acceptable parameters.\n"
-            )
+                noticed = True
+            if not noticed:
+                lines.append(
+                    "**No action needed.** Current deployment is within "
+                    "acceptable parameters.\n"
+                )
     else:
         for i, action in enumerate(result.actions, 1):
             lines.append(f"### Action {i}: {action.action}\n")

@@ -127,16 +127,25 @@ def reconcile(plan_path, telemetry, slo_path, output):
         # 「数据正常」多种情况：零 telemetry 时声称部署在可接受范围内是从零证据
         # 得出的结论；有触发信号但被 cooldown 压制、或信号因配置已达边界而无法
         # 自动执行时同理，都不是「健康」的证据。
+        #
+        # 这些提示彼此独立：错误率异常、KV 偏高不可缓解、低利用不可缩容可以
+        # 同时成立，必须全部输出。此前用 elif 串联，错误率偏高会把「KV 已 92%
+        # 但无自动缓解手段」的容量风险整条吞掉，运维只看到错误率。
         summary = result.analysis_summary
         if summary.get("status") == "no_data":
             click.echo("无可用 telemetry 数据：无法判断是否需要调整。")
-        elif summary.get("cooldown_blocked"):
-            click.echo("检测到需调整的信号，但处于上次操作的冷却期内：本次不操作，后续周期重试。")
-        elif summary.get("error_rate_elevated"):
-            click.echo(
-                "延迟指标正常，但错误率偏高：无自动配置操作建议，请排查应用层/上游故障。"
-            )
         else:
+            noticed = False
+            if summary.get("cooldown_blocked"):
+                click.echo(
+                    "检测到需调整的信号，但处于上次操作的冷却期内：本次不操作，后续周期重试。"
+                )
+                noticed = True
+            if summary.get("error_rate_elevated"):
+                click.echo(
+                    "延迟指标正常，但错误率偏高：无自动配置操作建议，请排查应用层/上游故障。"
+                )
+                noticed = True
             if summary.get("kv_high_unactionable"):
                 kv_avg = summary.get("kv_cache_utilization", {}).get("avg", 0)
                 click.echo(
@@ -144,15 +153,14 @@ def reconcile(plan_path, telemetry, slo_path, output):
                     "已是最低占用，无自动可执行的缓解手段：请关注容量风险，"
                     "必要时人工评估扩容或更换更大显存的 GPU 池。"
                 )
+                noticed = True
             if summary.get("low_util_unactionable"):
                 click.echo(
                     "⚠️ GPU 利用率持续偏低，但副本数已为 1，无法进一步缩容："
                     "如需节省成本请人工评估更换更小的 GPU 池。"
                 )
-            if not (
-                summary.get("kv_high_unactionable")
-                or summary.get("low_util_unactionable")
-            ):
+                noticed = True
+            if not noticed:
                 click.echo("无需调整：当前部署在可接受范围内。")
     else:
         for action in result.actions:

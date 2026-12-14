@@ -222,6 +222,45 @@ class TestCli:
         assert "KV cache 利用率持续偏高" in result.output
         assert "可接受范围" not in result.output
 
+    def test_reconcile_error_rate_does_not_mask_kv_risk(self, tmp_path):
+        """回归: 错误率偏高时不得吞掉「KV 偏高且无自动缓解手段」的容量风险.
+
+        两者是独立提示：此前用 elif 串联，错误率那条会把 KV 92% 的容量风险整条
+        吞掉，运维只看到「排查错误率」，而忽略马上要 OOM 的信号。
+        """
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 15.0, "queue_depth": 3, '
+                '"p95_ttft_ms": 300, "p95_itl_ms": 20, '
+                '"gpu_utilization": 0.5, "kv_cache_utilization": 0.92, '
+                '"oom_count": 0, "error_rate": 0.4'
+                "}"
+                for i in range(3)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "错误率" in result.output
+        assert "KV cache 利用率持续偏高" in result.output
+        assert "可接受范围" not in result.output
+
     def test_reconcile_low_util_unactionable_reports_not_healthy(self, tmp_path):
         """回归: GPU 低利用但副本数已为 1 时不得报「可接受范围」.
 

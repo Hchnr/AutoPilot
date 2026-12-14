@@ -370,6 +370,46 @@ class TestReconcileReporter:
         assert "no automated relief available" in report
         assert "single replica" in report
 
+    def test_error_rate_does_not_mask_kv_unactionable(self):
+        """回归: 错误率偏高与 KV 偏高不可缓解同时成立时，两条提示都要输出.
+
+        此前用 elif 串联，错误率那条会整条吞掉 KV 容量风险，decision_log.md 里
+        看不到「KV 92% 且无自动缓解手段」——与 CLI 修复前同样的问题。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 4,
+                "errors": {"total_oom": 0, "avg_error_rate": 0.37},
+                "error_rate_elevated": True,
+                "kv_high_unactionable": True,
+                "kv_cache_utilization": {"avg": 0.92},
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "within acceptable parameters" not in report
+        assert "No action needed" not in report
+        assert "Elevated error rate" in report
+        assert "no automated relief available" in report
+
+    def test_cooldown_does_not_mask_error_rate(self):
+        """回归: 冷却期压制操作时，错误率偏高的提示仍须输出."""
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 4,
+                "cooldown_blocked": True,
+                "errors": {"total_oom": 0, "avg_error_rate": 0.37},
+                "error_rate_elevated": True,
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "suppressed by cooldown" in report
+        assert "Elevated error rate" in report
+        assert "within acceptable parameters" not in report
+
     def test_action_with_restart(self):
         action = ReconcileAction(
             action="change_kv_cache_dtype",
