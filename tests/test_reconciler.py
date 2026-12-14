@@ -762,6 +762,61 @@ class TestDecisionPriority:
         assert actions[0].risk_level == "high"
         assert actions[0].requires_restart is True
 
+    def test_scale_up_at_budget_rejects_tp_halving_that_would_oom(self, current_plan):
+        """回归: 显存放不下「TP 减半」时不给出该建议（会直接把 OOM 放大）。
+
+        权重与 KV 都按 1/tp 切分，TP 减半 → 每卡占用约翻倍。当前已占 80%
+        （memory_headroom=0.2）时减半后约 160%，必然 OOM；而 OOM 正是触发扩容的
+        症状。此时应改建议换更大显存的池，而不是原地放大问题。
+        """
+        plan = current_plan.model_copy(
+            update={
+                "gpu_pool_capacity": 8,
+                "estimated_peak_memory_per_gpu_gb": 64.0,
+                "estimated_memory_headroom": 0.2,
+            }
+        )
+        telemetry = _make_growing_queue_telemetry(ttft=920)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(
+            p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=16
+        )
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert len(actions) == 1
+        assert actions[0].action == "change_gpu_pool"
+        assert "roughly double per-GPU memory" in actions[0].reason
+        assert "80% used" in actions[0].reason
+        assert actions[0].to_value == ""
+
+    def test_scale_up_at_budget_keeps_tp_halving_when_memory_fits(self, current_plan):
+        """对照: 显存有余量（已占 40%）时仍给 TP 减半建议（减半后约 80%）."""
+        plan = current_plan.model_copy(
+            update={
+                "gpu_pool_capacity": 8,
+                "estimated_peak_memory_per_gpu_gb": 32.0,
+                "estimated_memory_headroom": 0.6,
+            }
+        )
+        telemetry = _make_growing_queue_telemetry(ttft=920)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(
+            p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=16
+        )
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert actions[0].action == "change_tp"
+        assert actions[0].to_value == 2
+
+    def test_scale_up_at_budget_keeps_tp_halving_for_legacy_plan(self, current_plan):
+        """对照: 旧产物缺显存字段（默认 0）时无法判断，不因此静默改变建议."""
+        plan = current_plan.model_copy(update={"gpu_pool_capacity": 8})
+        telemetry = _make_growing_queue_telemetry(ttft=920)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(
+            p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=16
+        )
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert actions[0].action == "change_tp"
+
     def test_scale_up_at_budget_with_odd_tp_suggests_pool(self):
         """回归: TP 为奇数时不给出「减半 TP」建议.
 

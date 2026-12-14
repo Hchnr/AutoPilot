@@ -63,9 +63,19 @@ OOM        → 激进降低 max_num_seqs（× 0.6）
 并发已在下限（OOM/KV 临界无法再降 max_num_seqs）→ 不静默无操作，依次升级：
               生效 dtype 比 fp8 占用更多则切 FP8 KV（中风险）；
               已是 fp8 则建议换更大显存 GPU 池（高风险，人工确认）
-扩容至上限 → 达 maximum_gpu_count 时升级为高风险建议（人工确认）：
-              TP>1 且为偶数时建议 change_tp；TP=1 或 TP 为奇数时建议 change_gpu_pool
+扩容至上限 → 达 maximum_gpu_count / 池容量时升级为高风险建议（人工确认）：
+              TP>1、为偶数且减半后显存放得下 → 建议 change_tp；
+              减半后每卡显存约翻倍超出物理显存 → 改建议 change_gpu_pool（更大显存池）；
+              TP=1 或 TP 为奇数 → 建议 change_gpu_pool
 ```
+
+> **「减半 TP」必须先过显存关。** 权重与 KV 都按 1/tp 切分，TP 减半意味着每卡占用
+> 约翻倍：当前已占 80%（`estimated_memory_headroom=0.2`）时减半后约 160%，必然 OOM
+> ——而 OOM 正是触发扩容的那类症状，给出这种建议等于把问题原地放大。因此判定时用
+> `1 - memory_headroom` 估算当前占用，超过 50% 就不再建议 `change_tp`，改为建议换
+> 更大显存的池，并在理由里写明当前占用百分比。旧产物缺
+> `estimated_peak_memory_per_gpu_gb` / `estimated_memory_headroom`（默认 0）时无法
+> 判断，按「未知即不阻断」保留原建议。
 
 > **扩容上限有两个口径，取较小者。** `maximum_gpu_count` 是 SLO 给的**预算**，
 > `deployment_plan.yaml` 里的 `gpu_pool_capacity`（生成方案时该池的可用卡数）是

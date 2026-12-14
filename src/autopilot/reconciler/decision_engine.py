@@ -380,6 +380,22 @@ def _memory_relief_action(plan: DeploymentPlan, reason: str) -> ReconcileAction:
     )
 
 
+def _tp_halving_overflows_memory(plan: DeploymentPlan) -> bool:
+    """TP 减半后单卡显存是否放不下.
+
+    权重与 KV 都按 1/tp 切分，TP 减半意味着每卡占用约翻倍。若当前已占用
+    (1 - memory_headroom)，减半后约 2 倍——超过 100% 就必然 OOM，而 OOM 恰好是
+    触发扩容的那类症状，给出这种建议等于把问题原地放大。
+
+    旧 plan 文件没有 estimated_peak_memory_per_gpu_gb / estimated_memory_headroom
+    （反序列化为 0），无法判断，按「未知即不阻断」处理，仍给 change_tp 建议。
+    """
+    if plan.estimated_peak_memory_per_gpu_gb <= 0 or plan.estimated_memory_headroom <= 0:
+        return False
+    used_ratio = 1.0 - plan.estimated_memory_headroom
+    return used_ratio * 2 > 1.0
+
+
 def _append_scale_up(
     candidates: list[ReconcileAction],
     plan: DeploymentPlan,
@@ -424,7 +440,11 @@ def _append_scale_up(
     budget_note = (
         f"scaled to {limit_name} ({plan.replicas * gpus_per_replica}/{max_gpus} GPUs used)"
     )
-    if plan.tensor_parallel > 1 and plan.tensor_parallel % 2 == 0:
+    if (
+        plan.tensor_parallel > 1
+        and plan.tensor_parallel % 2 == 0
+        and not _tp_halving_overflows_memory(plan)
+    ):
         action = ReconcileAction(
             action="change_tp",
             field="tensor_parallel",
@@ -432,6 +452,23 @@ def _append_scale_up(
             to_value=plan.tensor_parallel // 2,
             reason=f"{reason}; {budget_note}, suggesting smaller TP instead",
             confidence=min(confidence, 0.7),
+        )
+    elif plan.tensor_parallel > 1 and plan.tensor_parallel % 2 == 0:
+        # 显存放不下减半后的配置：TP 减半令每卡权重+KV 翻倍，若当前已占用超过
+        # 50%，减半后必然 OOM——而 OOM 正是触发扩容的症状。此时不给出该建议，
+        # 改建议换更大显存的池（高风险，需人工确认）。
+        used_pct = (1.0 - plan.estimated_memory_headroom) * 100
+        action = ReconcileAction(
+            action="change_gpu_pool",
+            field="gpu_pool",
+            from_value=plan.gpu_pool,
+            to_value="",
+            reason=(
+                f"{reason}; {budget_note}, halving TP={plan.tensor_parallel} would "
+                f"roughly double per-GPU memory (currently {used_pct:.0f}% used) "
+                "and would not fit, suggesting a larger-memory GPU pool instead"
+            ),
+            confidence=min(confidence, 0.6),
         )
     elif plan.tensor_parallel > 1:
         # TP 为奇数时 tp//2 **不整除** tp，也就不保证整除 KV head 数：例如

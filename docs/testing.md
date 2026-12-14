@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 552 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 555 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -28,7 +28,7 @@ python -m mypy  # 类型检查门禁
 | 连续窗口判断 | test_reconciler | 精确边界（2 窗口不触发、3 窗口触发）；防震荡文档示例序列与操作映射一致；ITL 达并发下限时扩容；连续窗口按「窗口」计数：同窗口重复行只算 1 窗、缺窗口中断连续、未达阈值标记「确认中」而非报健康 |
 | Cooldown 和防震荡 | test_safeguards + test_e2e | 冷却期阻断、单次单操作、跨周期状态 |
 | 跨周期状态文件健壮性 | test_reconciler + test_e2e | 损坏/非 dict/非数值状态文件优雅降级；状态文件路径为目录时写入转清晰错误；输出目录产物集合与 README 清单一致（有操作 3 个文件、无操作 2 个文件）；状态文件记录的上次操作窗口在未来（时钟回拨/telemetry 回放）时忽略冷却历史，并在产物中披露「冷却期本次不生效、可能与上次操作重复」 |
-| 决策优先级与 SLO 同源 | test_reconciler | OOM 优先、自定义 SLO 阈值、风险分级单一来源、OOM/KV 临界在并发下限时升级为降 KV/换池（不静默无操作）；达 GPU 上限时 TP 为偶数才减半，奇数 TP 改换池（避免给出 KV head 无法均分的非法 TP）；换池建议的 reason 引用生效 KV dtype（int4/int8/fp8），不误称 fp8 |
+| 决策优先级与 SLO 同源 | test_reconciler | OOM 优先、自定义 SLO 阈值、风险分级单一来源、OOM/KV 临界在并发下限时升级为降 KV/换池（不静默无操作）；达 GPU 上限时 TP 为偶数才减半，奇数 TP 改换池（避免给出 KV head 无法均分的非法 TP）；减半后显存约翻倍放不下（占用 >50%）时不给 change_tp 改换池；换池建议的 reason 引用生效 KV dtype（int4/int8/fp8），不误称 fp8 |
 | 错误率健康判定 | test_reconciler | 平均错误率 > 5% 判为异常；边界/缺字段保守；高错误率不产出配置操作 |
 | 不可操作信号披露 | test_reconciler + test_reporter + test_cli + test_e2e | KV 偏高但 dtype 已最低占用、GPU 低利用但副本数已为 1 时标记而非静默；两标记可同时成立且 CLI/decision_log 逐条输出，不合并也不退化为「可接受范围」；错误率偏高/冷却期压制等提示彼此独立，可同时输出（错误率 37% + KV 92% 时 KV 容量风险不被吞掉）；提示不被同周期动作掩盖——错误率 37% 同时给出降并发建议时，CLI 与 decision_log 仍输出「错误率偏高」并说明动作只针对延迟/SLO 信号（`## Unresolved Signals`）；无动作时「延迟指标正常」这句话本身也是前提判断：错误率 37% 与「TTFT 违反 2 窗口（未达阈值）」「冷却期压制」「KV 无自动手段」同时成立时不得再写「延迟正常」，只有错误率单独成立时才保留该说法 |
 | 阈值来源透明 | test_cli + test_e2e + test_reporter | 无 --slo/快照时标记 slo_source=default 并告警；有快照时标记 snapshot 不告警；CLI 与报告每次都输出生效阈值 + 来源（explicit/snapshot/default 三态各有用例），旧产物缺 slo_thresholds 时不编造阈值行 |
@@ -340,6 +340,7 @@ python -m mypy  # 类型检查门禁
 | `test_reconcile_echoes_applied_thresholds_and_snapshot_source` / `test_reconcile_echoes_explicit_slo_thresholds`（test_cli） | 终端摘要必须打印「生效阈值 + 来源」：快照场景显示 800/45ms 与「plan 快照」，显式 `--slo`（2000/60ms）显示该文件的数值与「显式 --slo 文件」 |
 | `test_applied_thresholds_and_source_reported` / `test_threshold_line_absent_without_recorded_thresholds`（test_reporter） | `decision_log.md` 对 explicit/snapshot/default 三态都写出生效阈值与可读来源；产物未记录 `slo_thresholds` 时不得凭空编造阈值行 |
 | `test_candidates_respect_backend_declared_capabilities`（test_invariants） | 属性测试：30 组变异配置下，推荐与备选方案的精度/TP/PP/KV dtype 必须落在**自己选中的后端**声明内，prefix cache 与 chunked prefill 只在后端 features 支持时启用（否则产物拿去启动会直接失败）；沿用固定种子，失败可复现 |
+| `test_scale_up_at_budget_rejects_tp_halving_that_would_oom` / `..._keeps_tp_halving_when_memory_fits` / `..._keeps_tp_halving_for_legacy_plan`（test_reconciler） | 扩容撞上限时，「TP 减半」建议必须先过显存关：已占 80%（headroom=0.2）时减半约 160% → 改建议换更大显存池并写明占用百分比；已占 40% 时仍给 change_tp；旧产物缺显存字段时保留原建议（未知即不阻断） |
 | `test_current_deployment_shows_pp_and_pool_capacity` / `test_current_deployment_omits_capacity_for_legacy_plan`（test_reporter） | `Current Deployment` 必须列出 PP 与 GPU 池容量（总卡数 = 副本 × TP × PP，扩容上限取预算/池容量较小者）；旧产物无 `gpu_pool_capacity` 时不写该行 |
 
 ---
