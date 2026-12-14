@@ -478,9 +478,6 @@ backends:
       - "tp * pp <= gpu_count"
       - "prefix_cache requires kv_cache"
       - "fp8 requires gpu_arch >= sm_89"
-    default_args:
-      enable-chunked-prefill: true
-      disable-log-requests: true
 
   sglang:
     version: ">=0.4.0"
@@ -501,9 +498,6 @@ backends:
       - "tp <= gpu_count"
       - "pp == 1"  # sglang 当前不支持 PP
       - "fp8 requires gpu_arch >= sm_89"
-    default_args:
-      chunked-prefill-size: 8192
-      disable-radix-cache: false
 ```
 
 ```python
@@ -515,8 +509,7 @@ class BackendSpec:
     tp_values: list[int]
     pp_values: list[int]
     features: dict[str, bool]
-    constraints: list[str]  # 可解析的约束表达式
-    default_args: dict[str, Any]  # 后端默认启动参数
+    constraints: list[str]  # 仅作文档化声明，代码不解析具体表达式
 ```
 
 如需后端特有逻辑，通过 Adapter 模式扩展：
@@ -569,9 +562,9 @@ class BackendAdapter(Protocol):
    - 对 qwen3-32b：num_attention_heads = 40（hidden_size 5120 / head_dim 128 = 40）
    - head_dim = hidden_size / num_attention_heads，直接从 spec 计算，无需额外假设
 
-2. **质量保留率 (quality_retention)**: ✅ 已确认 fp8 默认 quality_retention = 0.995，可在 backend 配置中自定义。
+2. **质量保留率 (quality_retention)**: ✅ 惩罚系数在候选生成器中集中定义（fp8 权重 0.995、int8 0.99、int4 0.96，KV cache 再乘 0.995~0.998），是否可接受由 `slo.yaml` 的 `constraints.minimum_quality_retention` 判定；`model.yaml` / `backends.yaml` 里**不**提供该阈值（曾有同名字段被静默忽略，已删除）。
    - 完善后的 backend 配置包含 vllm 和 sglang 两个后端的完整定义
-   - 新增 `version`、`supported_kv_cache_dtypes`、`default_args` 等字段
+   - 新增 `version`、`supported_kv_cache_dtypes` 等字段（`default_args` 已删除：AutoPilot 不生成启动命令，写在下游不会生效）
 
 3. **流量的时间粒度**: ✅ 已确认 timestamp_ms 为绝对时间（Unix 毫秒时间戳）。
    - 分析时需要根据时间窗口进行聚合统计（如按分钟/小时分桶计算 RPS）

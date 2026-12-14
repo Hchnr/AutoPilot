@@ -1316,6 +1316,33 @@ class TestFieldValidationErrorMessage:
         with pytest.raises(InputLoadError, match="minimum_quality_retention: 不支持的字段"):
             load_model_spec(p)
 
+    def test_backends_yaml_default_args_is_rejected_loudly(self, tmp_path):
+        """回归: backends.yaml 里的 default_args 曾被静默丢弃.
+
+        BackendSpec 曾保留 default_args 字段（注释称「后端默认启动参数」），三个示例
+        backends.yaml 与 docs 示例也都写着它：用户设置 disable-log-requests: true
+        这类真实 flag 后，AutoPilot 既不生成启动命令、也不在产物里留痕、更不告警。
+        配置项不能承诺一个永远不会被执行的行为；该字段已删除，写法会在加载期以
+        「不支持的字段」报错。
+        """
+        from autopilot.loader import load_backends
+
+        p = tmp_path / "backends.yaml"
+        p.write_text(
+            "backends:\n"
+            "  vllm:\n"
+            "    version: \">=0.6.0\"\n"
+            "    supported_precisions: [bf16]\n"
+            "    supported_kv_cache_dtypes: [auto]\n"
+            "    tp_values: [1]\n"
+            "    pp_values: [1]\n"
+            "    default_args:\n"
+            "      disable-log-requests: true\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(InputLoadError, match="default_args: 不支持的字段"):
+            load_backends(p)
+
     def test_many_field_errors_are_truncated(self, tmp_path):
         """回归: 一次报出十几条 pydantic 错误会淹没有效信息，最多列 3 条."""
         from autopilot.loader import load_model_spec

@@ -88,8 +88,6 @@ backends:
     constraints:
       - "tp <= gpu_count"
       - "fp8 requires gpu_arch >= sm_89"
-    default_args:
-      max-tokens-in-paged-kv-cache: null
 ```
 
 系统读取的字段：

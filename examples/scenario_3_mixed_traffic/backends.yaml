@@ -16,9 +16,6 @@ backends:
     constraints:
       - "tp * pp <= gpu_count"
       - "fp8 requires gpu_arch >= sm_89"
-    default_args:
-      enable-chunked-prefill: true
-      disable-log-requests: true
 
   sglang:
     version: ">=0.4.0"
@@ -38,5 +35,3 @@ backends:
       - "tp <= gpu_count"
       - "pp == 1"
       - "fp8 requires gpu_arch >= sm_89"
-    default_args:
-      chunked-prefill-size: 8192
