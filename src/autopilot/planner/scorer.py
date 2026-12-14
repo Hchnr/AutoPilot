@@ -435,11 +435,20 @@ def _generate_rationale(
     gpu_pool = next((p for p in cluster.gpu_pools if p.id == plan.gpu_pool), None)
 
     # TP 选择
-    rationale["tp"] = (
-        f"TP={plan.tensor_parallel}，将模型切分到 {plan.tensor_parallel} 张 GPU，减少单卡显存压力"
-    )
-    if plan.tensor_parallel > 2 and gpu_pool and gpu_pool.topology == "nvlink":
-        rationale["tp"] += "；NVLink 互联支持大 TP 的高效通信"
+    if plan.tensor_parallel == 1:
+        # TP=1 根本不做切分，旧文案「切分到 1 张 GPU，减少单卡显存压力」自相矛盾：
+        # 单卡显存压力恰恰没被任何切分缓解（权重按整模型落在单卡上）。
+        rationale["tp"] = (
+            "TP=1，模型权重与 KV cache 在单卡显存内可容纳，"
+            "无需跨卡切分（省去 TP 通信开销）"
+        )
+    else:
+        rationale["tp"] = (
+            f"TP={plan.tensor_parallel}，将模型切分到 {plan.tensor_parallel} 张 GPU，"
+            f"减少单卡显存压力"
+        )
+        if plan.tensor_parallel > 2 and gpu_pool and gpu_pool.topology == "nvlink":
+            rationale["tp"] += "；NVLink 互联支持大 TP 的高效通信"
 
     # max_num_seqs 选择：显存受限时会从「并发 × 1.5」的原定值收敛。
     # 收敛只发生在候选生成期的 INFO 日志里，产物（yaml/json/report）若不写明，

@@ -1072,6 +1072,34 @@ class TestMaxNumSeqsRationale:
         assert "未触及 48GB 单卡显存档位上限 128" in reason
 
 
+class TestTpRationale:
+    """TP 理由必须与实际切分行为一致."""
+
+    def test_tp_one_does_not_claim_sharding(self, cluster, workload):
+        """回归: TP=1 时旧文案写「切分到 1 张 GPU，减少单卡显存压力」自相矛盾.
+
+        TP=1 不做任何切分，整模型权重都压在单卡上——显存压力没有被缓解，
+        真正的理由是「单卡放得下、省掉跨卡通信」。运维按旧文案会误以为
+        调小 TP 能降低单卡显存占用。
+        """
+        from autopilot.planner.scorer import _generate_rationale
+
+        plan = _make_plan(tensor_parallel=1)
+        reason = _generate_rationale(plan, workload, cluster)["tp"]
+        assert "减少单卡显存压力" not in reason
+        assert "无需跨卡切分" in reason
+
+    def test_larger_tp_keeps_sharding_reason(self, cluster, workload):
+        """TP>1 时仍应说清楚「切分到 N 张 GPU，降低单卡显存」，并带上 NVLink 说明."""
+        from autopilot.planner.scorer import _generate_rationale
+
+        plan = _make_plan(tensor_parallel=4)
+        reason = _generate_rationale(plan, workload, cluster)["tp"]
+        assert "切分到 4 张 GPU" in reason
+        assert "减少单卡显存压力" in reason
+        assert "NVLink" in reason
+
+
 class TestBatchLimitAwareLatency:
     """延迟估算必须把 max_num_seqs 当成每副本批次上限.
 
