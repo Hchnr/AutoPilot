@@ -57,7 +57,9 @@ Workload 分析器将原始请求日志（`traffic.jsonl`）转化为结构化�
 - λ = avg_rps
 - W = 估算处理时间 = output_tokens × 20ms（decode）+ input_tokens × 0.5ms（prefill）
 
-估算结果用于设定 `max_num_seqs` 和计算容量需求。
+估算结果用于设定 `max_num_seqs` 的初始值（`_decide_max_num_seqs`：并发 × 1.5，下限 16，上限按显存容量分档 64/128/256）和计算容量需求。
+
+初始值只按显存**容量档位**粗分，真正的 KV 占用还取决于 `max_num_seqs × 上下文长度`，因此生成候选时还会按「显存实际放得下的最大值」收敛（`_fit_max_num_seqs`）：先试初始值，放不下则在 `[16, 初始值)` 上二分（显存随 `max_num_seqs` 单调不减），连 16 都放不下才判定该 `(pool, backend, precision, tp, pp, kv_dtype)` 组合不可行。缺少这一步时，高并发 + 长上下文会出现「压低并发明明能跑，却报无可行方案」的假阴性。
 
 ### 时间模式检测
 

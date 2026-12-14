@@ -15,7 +15,9 @@ from autopilot.models import (
     WorkloadSummary,
 )
 from autopilot.planner.candidate_generator import (
+    _decide_max_num_seqs,
     _decide_prefill_chunk_size,
+    _fit_max_num_seqs,
     generate_candidates,
 )
 
@@ -610,3 +612,97 @@ class TestDivisibilityGuards:
         )
         assert cands, "pp=1 基线候选不应为空"
         assert {c.pipeline_parallel for c in cands} == {1}
+
+
+class _FakeMemoryEstimator:
+    """只按 max_num_seqs 判定可行性的假估算器（用于验证二分收敛）."""
+
+    def __init__(self, feasible_upto: int):
+        self.feasible_upto = feasible_upto
+        self.checked: list[int] = []
+
+    def is_feasible(self, *, max_num_seqs, **_kwargs):
+        self.checked.append(max_num_seqs)
+        return max_num_seqs <= self.feasible_upto, float(max_num_seqs)
+
+
+class TestMaxNumSeqsMemoryFit:
+    """max_num_seqs 按显存收敛.
+
+    回归: 旧实现只在「决策值可行」时保留组合，高并发 + 长上下文时会把整个
+    (pool, backend, precision, tp, pp, kv) 组合剪掉，于是压低 max_num_seqs 明明能跑
+    却报「无法生成任何可行部署方案」。
+    """
+
+    @staticmethod
+    def _fit(estimator, decided: int = 128):
+        return _fit_max_num_seqs(
+            decided=decided,
+            memory_estimator=estimator,
+            precision="fp8",
+            kv_dtype="fp8",
+            tp=4,
+            pp=1,
+            context_length=9000,
+            gpu_memory_gb=48,
+            runtime_overhead_gb=5,
+        )
+
+    def test_keeps_decided_when_feasible(self):
+        estimator = _FakeMemoryEstimator(feasible_upto=256)
+        assert self._fit(estimator, decided=72) == (72, 72.0)
+        # 常见情形只探测决策值一次，不引入额外开销
+        assert estimator.checked == [72]
+
+    def test_bisects_to_largest_feasible(self):
+        estimator = _FakeMemoryEstimator(feasible_upto=37)
+        assert self._fit(estimator, decided=128) == (37, 37.0)
+
+    def test_returns_none_when_floor_infeasible(self):
+        estimator = _FakeMemoryEstimator(feasible_upto=8)
+        assert self._fit(estimator, decided=128) is None
+
+    def test_floor_is_the_minimum(self):
+        estimator = _FakeMemoryEstimator(feasible_upto=16)
+        assert self._fit(estimator, decided=128) == (16, 16.0)
+
+    def test_generator_clamps_instead_of_dropping(self, model, cluster, backends):
+        """高并发 + 长上下文：压低并发上限后仍应有可行候选，且显存不越界."""
+        busy = WorkloadSummary(
+            input_tokens_p50=4000,
+            input_tokens_p90=6000,
+            input_tokens_p99=8000,
+            output_tokens_p50=500,
+            output_tokens_p90=800,
+            output_tokens_p99=1000,
+            avg_rps=4.0,
+            peak_rps=4.0,
+            burst_ratio=1.0,
+            prefix_reuse_rate=0.0,
+            total_requests=300,
+            requests_with_prefix=0,
+            estimated_concurrency=60.0,
+            is_prefill_heavy=True,
+            is_latency_sensitive=False,
+            has_time_pattern=False,
+        )
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                p95_ttft_ms=3000, p95_itl_ms=60, maximum_gpu_count=16
+            ),
+        )
+        estimator = MemoryEstimator(model=model)
+        cands = generate_candidates(
+            model, cluster, backends, busy, estimator, slo
+        )
+        assert cands, "压低 max_num_seqs 后不应无候选"
+        decided = _decide_max_num_seqs(busy, 48)
+        l40s = [c for c in cands if c.gpu_pool == "l40s"]
+        assert l40s, "48GB 池在压低并发后应有候选"
+        assert any(c.max_num_seqs < decided for c in l40s)
+        for c in cands:
+            assert c.max_num_seqs <= decided
+        for c in l40s:
+            assert c.estimated_peak_memory_per_gpu_gb <= 48 * 0.95
+

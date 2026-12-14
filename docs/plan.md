@@ -144,7 +144,7 @@ for gpu_pool in cluster.gpu_pools:
 6. **质量约束**: precision 降精度超出 minimum_quality_retention → 排除
 
 **Batch 参数决策**:
-- `max_num_seqs`: 基于并发估算 × headroom，受显存约束
+- `max_num_seqs`: 基于并发估算 × headroom，受显存约束（放不下时按显存能容纳的最大值收敛，下限 16；连 16 都放不下才判定该组合不可行，不会因为「并发上限太高」把组合整个丢掉）
 - `max_num_batched_tokens`: 基于 prefill chunk 需求和显存
 
 **Cache 参数决策**:

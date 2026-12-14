@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 442 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 447 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -53,6 +53,16 @@ python -m mypy  # 类型检查门禁
 | `test_pp_divides_layers` | 所有候选方案的 PP 值必须整除模型的 num_layers |
 | `test_infeasible_memory_excluded` | bf16 TP=1 在 48GB GPU 上不可行的配置被排除 |
 | `test_prefix_cache_influenced_by_workload` | Prefix Cache 启用条件依赖覆盖率和复用率双重检查 |
+
+**文件**: `tests/test_candidate_generator.py`（`TestMaxNumSeqsMemoryFit`）
+
+| 用例 | 验证内容 |
+|------|----------|
+| `test_keeps_decided_when_feasible` | 估算值放得下时直接采用，只探测一次（常见路径零额外开销）|
+| `test_bisects_to_largest_feasible` | 放不下时二分取「显存能容纳的最大 max_num_seqs」|
+| `test_returns_none_when_floor_infeasible` | 连下限 16 都放不下才判定组合不可行 |
+| `test_floor_is_the_minimum` | 收敛结果不低于 16 |
+| `test_generator_clamps_instead_of_dropping` | 回归：高并发 + 长上下文不再报「无可行方案」，候选显存均在 95% 上限内 |
 
 **验证思路**: 对生成器输出的所有候选方案逐一断言硬约束，确保非法配置不会泄漏到评分阶段。
 

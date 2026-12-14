@@ -19,6 +19,9 @@ logger = logging.getLogger(__name__)
 PREFIX_CACHE_MIN_COVERAGE = 0.3
 PREFIX_CACHE_MIN_REUSE = 0.3
 
+# max_num_seqs 下限（单一来源）：低于该值单 replica 吞吐过低，不如换 TP/PP 或加卡
+MIN_MAX_NUM_SEQS = 16
+
 # 权重精度对质量保持率的影响（单一来源；bf16/fp16 视为无损）。
 # 此前仅对 fp8 计惩罚，导致 int8/int4 被当作无损，质量约束形同虚设。
 PRECISION_QUALITY_RETENTION: dict[str, float] = {
@@ -56,7 +59,7 @@ def _resolve_runtime_overhead(
 def _decide_max_num_seqs(workload: WorkloadSummary, gpu_memory_gb: float) -> int:
     """根据 workload 并发估算和 GPU 显存决定 max_num_seqs."""
     # 基础值：并发估算 * 1.5 headroom
-    base = max(int(workload.estimated_concurrency * 1.5), 16)
+    base = max(int(workload.estimated_concurrency * 1.5), MIN_MAX_NUM_SEQS)
     # 显存越大允许越多并发
     if gpu_memory_gb >= 80:
         return min(base, 256)
@@ -64,6 +67,74 @@ def _decide_max_num_seqs(workload: WorkloadSummary, gpu_memory_gb: float) -> int
         return min(base, 128)
     else:
         return min(base, 64)
+
+
+def _fit_max_num_seqs(
+    *,
+    decided: int,
+    memory_estimator: MemoryEstimator,
+    precision: str,
+    kv_dtype: str,
+    tp: int,
+    pp: int,
+    context_length: int,
+    gpu_memory_gb: float,
+    runtime_overhead_gb: float,
+) -> tuple[int, float] | None:
+    """把并发上限收敛到「显存实际放得下」的最大值.
+
+    `_decide_max_num_seqs` 只按显存容量粗分档（≥80/48/<48GB），真正的 KV 占用还
+    取决于 `max_num_seqs × 上下文长度`。高并发 + 长上下文时它估出的并发上限会放不
+    下，旧实现直接把整个 (pool, backend, precision, tp, pp, kv) 组合剪掉，于是出现
+    「压低 max_num_seqs 就能跑，却报无可行方案」的假阴性。
+
+    显存占用随 `max_num_seqs` 单调不减，故先试决策值（常见情形一次命中，行为不变），
+    放不下则在 [MIN_MAX_NUM_SEQS, decided) 上二分，取下限仍放不下才判定该组合不可行。
+
+    Returns:
+        (max_num_seqs, 估算显存 GB)；下限也不可行时返回 None。
+    """
+
+    def check(seqs: int) -> tuple[bool, float]:
+        return memory_estimator.is_feasible(
+            precision=precision,
+            kv_dtype=kv_dtype,
+            tp=tp,
+            pp=pp,
+            max_num_seqs=seqs,
+            context_length=context_length,
+            gpu_memory_gb=gpu_memory_gb,
+            runtime_overhead_gb=runtime_overhead_gb,
+        )
+
+    feasible, estimated = check(decided)
+    if feasible:
+        return decided, estimated
+
+    feasible, estimated = check(MIN_MAX_NUM_SEQS)
+    if not feasible:
+        return None
+    best: tuple[int, float] = (MIN_MAX_NUM_SEQS, estimated)
+
+    low, high = MIN_MAX_NUM_SEQS + 1, decided - 1
+    while low <= high:
+        mid = (low + high) // 2
+        feasible, estimated = check(mid)
+        if feasible:
+            best = (mid, estimated)
+            low = mid + 1
+        else:
+            high = mid - 1
+
+    logger.info(
+        "显存受限：max_num_seqs %d → %d（tp=%d pp=%d kv_dtype=%s）",
+        decided,
+        best[0],
+        tp,
+        pp,
+        kv_dtype,
+    )
+    return best
 
 
 def _decide_batch_tokens(workload: WorkloadSummary, max_num_seqs: int) -> int:
@@ -174,14 +245,6 @@ def generate_candidates(
                             ):
                                 continue
 
-                            # 决定 batch 参数
-                            max_num_seqs = _decide_max_num_seqs(
-                                workload, pool.memory_gb
-                            )
-                            max_batched_tokens = _decide_batch_tokens(
-                                workload, max_num_seqs
-                            )
-
                             # 决定上下文长度（用 P99 input + output）
                             context_len = int(
                                 min(
@@ -191,19 +254,29 @@ def generate_candidates(
                                 )
                             )
 
-                            # 显存可行性
-                            feasible, estimated_mem = memory_estimator.is_feasible(
+                            # 并发上限按显存收敛：放不下就压低 max_num_seqs，
+                            # 而不是把整个组合丢掉（否则会误报「无可行方案」）
+                            fitted = _fit_max_num_seqs(
+                                decided=_decide_max_num_seqs(
+                                    workload, pool.memory_gb
+                                ),
+                                memory_estimator=memory_estimator,
                                 precision=precision,
                                 kv_dtype=kv_dtype,
                                 tp=tp,
                                 pp=pp,
-                                max_num_seqs=max_num_seqs,
                                 context_length=context_len,
                                 gpu_memory_gb=pool.memory_gb,
                                 runtime_overhead_gb=runtime_overhead,
                             )
-                            if not feasible:
+                            if fitted is None:
                                 continue
+
+                            # 决定 batch 参数
+                            max_num_seqs, estimated_mem = fitted
+                            max_batched_tokens = _decide_batch_tokens(
+                                workload, max_num_seqs
+                            )
 
                             # 计算可用 replica 数（gpus_per_replica <= pool.count
                             # 已在上面守卫，故此处至少为 1）
