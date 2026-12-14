@@ -580,6 +580,57 @@ class TestReconcileReporter:
         assert "No action needed" in report
         assert "Insufficient data" not in report
 
+    def test_load_beyond_plan_suppresses_healthy_verdict(self):
+        """回归: 观测负载远超规划假设时，报告不得同时给出「在可接受范围内」.
+
+        plan 的副本数/容量余量/延迟估算全部来自 traffic.jsonl 的速率。此前
+        scenario_2 的报告第一段就写着「telemetry 峰值 5.50 req/s，而 plan 是按
+        0.18 req/s 规划的（30 倍）」，末尾却照旧输出
+        「No action needed. Current deployment is within acceptable parameters.」
+        ——把「输入过期」说成了「已经调好」。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 4,
+                "load_beyond_plan": {
+                    "observed_peak_rps": 5.5,
+                    "planned_peak_rps": 0.18,
+                    "planned_avg_rps": 0.08,
+                    "ratio": 30.0,
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "Plan input is out of date (30× the planned peak)" in report
+        assert "re-run `plan` with traffic that matches the observed rate" in report
+        assert "**No action needed.**" not in report
+        assert "within acceptable parameters" not in report
+
+    def test_load_beyond_plan_does_not_duplicate_other_notes(self):
+        """对照: 负载超规划与错误率偏高是两件事，须逐条输出而非互相替代."""
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 4,
+                "load_beyond_plan": {
+                    "observed_peak_rps": 5.5,
+                    "planned_peak_rps": 0.18,
+                    "planned_avg_rps": 0.08,
+                    "ratio": 30.0,
+                },
+                "error_rate_elevated": True,
+                "errors": {"avg_error_rate": 0.30},
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "Plan input is out of date" in report
+        assert "Elevated error rate (30.0%)" in report
+        # 错误率提示里「延迟与 SLO 正常」的前提已被 plan 过期推翻
+        assert "Latency and SLO metrics are within bounds" not in report
+
     def test_applied_thresholds_and_source_reported(self):
         """回归: 报告须写明生效阈值与来源，否则「违反 SLO」判定无法复核."""
         for src, label in (

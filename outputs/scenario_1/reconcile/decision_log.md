@@ -33,6 +33,10 @@
 - **Confidence**: 0.87
 - **Risk level**: low
 
+## Unresolved Signals
+
+**Plan input is out of date (42× the planned peak).** Telemetry peaks at 21.00 req/s while this plan was sized for 0.50 req/s (avg 0.14 req/s), so the replica count, capacity headroom and latency estimates in this report describe a much smaller workload. No configuration change is justified by this telemetry, but re-run `plan` with traffic that matches the observed rate before treating the deployment as correctly sized. This is not a statement that the deployment is healthy.
+
 ## Safety Notes
 
 - Actions are limited to one per reconcile cycle to avoid compounding changes

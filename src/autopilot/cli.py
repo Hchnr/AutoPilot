@@ -369,6 +369,7 @@ def _has_unresolved_non_error_signal(summary: dict) -> bool:
         or summary.get("pending_ttft_violations")
         or summary.get("pending_itl_violations")
         or summary.get("pending_low_util_windows")
+        or summary.get("load_beyond_plan")
     )
 
 
@@ -422,6 +423,22 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
             f"（{rising.get('windows', 0)} 个窗口中 {rising.get('windows_above_high', 0)} 个越线）"
             "尚未构成持续偏高：本次不切换 KV dtype，但不能据此认为部署健康——"
             "KV 正在逼近临界阈值，请盯住后续窗口，必要时降低 max_num_seqs 或换更大显存的池。"
+        )
+        noticed = True
+    beyond = summary.get("load_beyond_plan")
+    if beyond:
+        # plan 的副本数/容量余量/延迟估算都是按 traffic 的速率算的。观测到 30 倍
+        # 速率时，终端只打「无需调整：当前部署在可接受范围内」等于把「输入过期」
+        # 说成了「已经调好」，运维拿着这句话就不会去重跑 plan。
+        click.echo(
+            f"⚠️ 观测负载远超规划假设：telemetry 峰值 "
+            f"{beyond.get('observed_peak_rps', 0):.2f} req/s，而本方案是按 "
+            f"{beyond.get('planned_peak_rps', 0):.2f} req/s 峰值"
+            f"（均值 {beyond.get('planned_avg_rps', 0):.2f} req/s）规划的，"
+            f"相差 {beyond.get('ratio', 0):.0f} 倍——"
+            "报告里的副本数、容量余量与延迟估算都只对那个更小的负载成立："
+            "本次不改配置说明的是「这份 telemetry 不构成改配置的依据」，"
+            "请先用与实测速率相符的 traffic 重跑 plan，再谈选型是否正确。"
         )
         noticed = True
     if summary.get("low_util_unactionable"):

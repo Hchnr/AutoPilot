@@ -9,7 +9,8 @@
   prefill）必须都在该后端自己的声明范围内，否则产物拿去启动会直接失败。
 - Reconcile：动作不得是空操作（改前改后相同）、扩容不得越过池容量与 GPU 预算、
   副本/并发/TP 不得降到非法值、冷却期内不得重复产出动作。
-- Reconcile：「当前部署在可接受范围内」不得与遥测中的风险信号同时出现。
+- Reconcile：「当前部署在可接受范围内」不得与遥测中的风险信号同时出现，也不得在
+  观测负载远超 plan 规划假设时出现——那份「可接受」只对被规划的那个负载成立。
 """
 
 import json
@@ -24,6 +25,7 @@ import yaml
 from autopilot.loader import InputLoadError
 from autopilot.orchestrator import plan_workflow, reconcile_workflow
 from autopilot.planner.candidate_generator import MIN_MAX_NUM_SEQS
+from autopilot.reconciler.decision_engine import LOAD_BEYOND_PLAN_FACTOR
 
 EXAMPLE = (
     Path(__file__).resolve().parent.parent
@@ -220,6 +222,9 @@ def test_candidates_respect_backend_declared_capabilities(tmp_path):
     assert checked >= 10
 
 
+_TELEMETRY_RPS = 12.5
+
+
 def _telemetry_rows(
     count: int,
     *,
@@ -237,7 +242,7 @@ def _telemetry_rows(
             "timestamp": (start + timedelta(minutes=5 * i)).isoformat().replace(
                 "+00:00", "Z"
             ),
-            "request_rate": 12.5,
+            "request_rate": _TELEMETRY_RPS,
             "queue_depth": queue_depth,
             "p95_ttft_ms": ttft,
             "p95_itl_ms": itl,
@@ -321,6 +326,13 @@ def test_reconcile_actions_respect_limits_and_cooldown(tmp_path):
                 assert int(action.from_value) % int(action.to_value) == 0
 
         report = (out / "decision_log.md").read_text()
+        # plan 输入的时效性：本轮 telemetry 固定 12.5 req/s，而 plan 是按 EXAMPLE
+        # traffic 的峰值（0.5 req/s）选型的——25 倍差距下，「No action needed /
+        # within acceptable parameters」描述的是另一个（小得多的）负载，不成立。
+        beyond_plan = _TELEMETRY_RPS > LOAD_BEYOND_PLAN_FACTOR * plan[
+            "planned_peak_rps"
+        ]
+        assert beyond_plan, "前提变了：telemetry 速率须明显超出 plan 的规划峰值"
         benign = (
             oom == 0
             and kv <= 0.90
@@ -328,12 +340,13 @@ def test_reconcile_actions_respect_limits_and_cooldown(tmp_path):
             and ttft <= slo["p95_ttft_ms"]
             and itl <= slo["p95_itl_ms"]
             and not (utilization < 0.25 and windows >= 5)
+            and not beyond_plan
         )
         if "within acceptable parameters" in report:
             assert benign, (
                 "把风险信号报成健康: "
                 f"windows={windows} ttft={ttft} itl={itl} err={error_rate} "
-                f"kv={kv} util={utilization} oom={oom}"
+                f"kv={kv} util={utilization} oom={oom} beyond_plan={beyond_plan}"
             )
 
         # 冷却期：同一遥测立刻重跑一次，不得再次产出动作

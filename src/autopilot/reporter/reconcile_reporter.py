@@ -325,6 +325,7 @@ def _has_unresolved_non_error_signal(analysis: dict) -> bool:
         or analysis.get("pending_ttft_violations")
         or analysis.get("pending_itl_violations")
         or analysis.get("pending_low_util_windows")
+        or analysis.get("load_beyond_plan")
     )
 
 
@@ -414,6 +415,24 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             "replica, so the cost saving is deferred: reduce max_num_seqs or move "
             "to a larger-memory pool first. This is not a statement that the "
             "deployment is healthy.\n"
+        )
+    beyond = analysis.get("load_beyond_plan")
+    if beyond:
+        # 报告开头已经点出「观测负载远超规划假设」，末尾却照旧写「No action needed.
+        # Current deployment is within acceptable parameters.」——结论与紧邻的证据
+        # 相反：plan 的副本数/容量余量/延迟估算都是按小 30 倍的速率算的，「无需
+        # 动作」只说明这份 telemetry 不需要改配置，不说明部署被正确选型。
+        notes.append(
+            f"**Plan input is out of date ({beyond.get('ratio', 0):.0f}× the planned "
+            f"peak).** Telemetry peaks at {beyond.get('observed_peak_rps', 0):.2f} "
+            f"req/s while this plan was sized for "
+            f"{beyond.get('planned_peak_rps', 0):.2f} req/s (avg "
+            f"{beyond.get('planned_avg_rps', 0):.2f} req/s), so the replica count, "
+            "capacity headroom and latency estimates in this report describe a much "
+            "smaller workload. No configuration change is justified by this "
+            "telemetry, but re-run `plan` with traffic that matches the observed "
+            "rate before treating the deployment as correctly sized. This is not a "
+            "statement that the deployment is healthy.\n"
         )
     rising = analysis.get("kv_high_rising")
     if rising:

@@ -209,7 +209,53 @@ class TestCli:
         assert "可接受范围" not in result.output
 
     def test_reconcile_healthy_telemetry_reports_acceptable(self, tmp_path):
-        """对照: 有正常 telemetry 且无需调整时，提示部署在可接受范围内."""
+        """对照: 有正常 telemetry 且无需调整时，提示部署在可接受范围内.
+
+        请求速率必须与 plan 的规划速率同量级（这里 0.4 req/s vs 规划峰值
+        0.5 req/s），否则会先触发「观测负载远超规划假设」——那是另一种情况，
+        由 test_reconcile_load_beyond_plan_is_not_reported_as_acceptable 覆盖。
+        """
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 0.40, "queue_depth": 1, '
+                '"p95_ttft_ms": 300, "p95_itl_ms": 20, '
+                '"gpu_utilization": 0.55, "kv_cache_utilization": 0.40, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i in range(4)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "无需调整" in result.output
+        assert "无可用 telemetry 数据" not in result.output
+
+    def test_reconcile_load_beyond_plan_is_not_reported_as_acceptable(self, tmp_path):
+        """回归: 观测负载远超规划假设时，CLI 也必须披露，且不得报「无需调整」.
+
+        plan 的副本数/容量余量/延迟估算都是按 traffic.jsonl 的速率算出来的。
+        scenario_2 的 telemetry 峰值 5.50 req/s、而 plan 是按 0.18 req/s 规划的
+        （30 倍），报告开头已明确列出这条警告，终端却只输出
+        「无需调整：当前部署在可接受范围内」——把「plan 输入过期」说成了「已经
+        调好」，运维看到这句话就会直接跳过重跑 plan。
+        """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         result = CliRunner().invoke(
@@ -225,8 +271,9 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "无需调整" in result.output
-        assert "无可用 telemetry 数据" not in result.output
+        assert "观测负载远超规划假设" in result.output
+        assert "重跑 plan" in result.output
+        assert "无需调整" not in result.output
 
     def test_reconcile_duplicate_window_rows_disclosed(self, tmp_path):
         """回归: 同一 5 分钟窗口的重复行只按 1 个窗口计数，并披露合并条数.
@@ -488,7 +535,11 @@ class TestCli:
         assert "本次冷却期不生效" in result.output
 
     def test_reconcile_elevated_error_rate_reports_not_healthy(self, tmp_path):
-        """回归: 延迟正常但错误率偏高时不得报「可接受范围」，应提示人工排查."""
+        """回归: 延迟正常但错误率偏高时不得报「可接受范围」，应提示人工排查.
+
+        请求速率须留在规划假设内（0.45 vs 峰值 0.5 req/s），否则会先命中「观测
+        负载远超规划假设」，那就变成「问题不止一个」的另一种口径。
+        """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         telemetry = tmp_path / "telemetry.jsonl"
@@ -497,7 +548,7 @@ class TestCli:
             rows.append(
                 "{"
                 f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
-                '"request_rate": 15.0, "queue_depth": 3, '
+                '"request_rate": 0.45, "queue_depth": 3, '
                 '"p95_ttft_ms": 300, "p95_itl_ms": 20, '
                 '"gpu_utilization": 0.5, "kv_cache_utilization": 0.5, '
                 '"oom_count": 0, "error_rate": 0.4'

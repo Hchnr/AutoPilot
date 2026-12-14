@@ -26,7 +26,7 @@
 
 ## Recommended Actions
 
-**No action needed.** Current deployment is within acceptable parameters.
+**Plan input is out of date (34× the planned peak).** Telemetry peaks at 8.50 req/s while this plan was sized for 0.25 req/s (avg 0.11 req/s), so the replica count, capacity headroom and latency estimates in this report describe a much smaller workload. No configuration change is justified by this telemetry, but re-run `plan` with traffic that matches the observed rate before treating the deployment as correctly sized. This is not a statement that the deployment is healthy.
 
 ## Safety Notes
 
