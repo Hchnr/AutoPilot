@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 504 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 505 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -201,6 +201,7 @@ python -m mypy  # 类型检查门禁
 | `test_interpolation` | 同 GPU 不同 TP → 线性插值，值在两端之间 |
 | `test_missing_falls_to_default` | 完全未知配置 → 保守默认值, confidence≤0.3 |
 | `test_low_confidence_on_scaled` | 跨 GPU 缩放 → confidence<0.8 |
+| `test_repeated_lookup_hits_cache` | 回归：同一 `(gpu, backend, precision, tp)` 重复查询只告警一次并返回同一份结果（否则候选生成器与评分器各查一次，同一条降级告警打印两遍） |
 | `test_estimate_never_beats_same_card_measured` | 回归：跨 GPU 缩放结果不得优于同卡实测档位（L40S bf16 估算曾快于同卡实测 fp8）|
 | `test_cap_applies_beyond_measured_tp` | 封顶前实测档位按 TP 缩放到目标 TP（tp=1/2/8 均成立）|
 | `test_overhead_not_lower_than_measured` | runtime 开销估算不低于同卡实测值 |

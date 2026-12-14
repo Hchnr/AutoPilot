@@ -82,6 +82,22 @@ class TestProfileLookup:
         result = lookup.lookup("L40S-48GB", "vllm", "bf16", 2)
         assert result.confidence < 0.8
 
+    def test_repeated_lookup_hits_cache(self, profiles, caplog):
+        """回归: 同一组参数重复查询只告警一次，并返回同一份结果.
+
+        Plan 流程里候选生成器与评分器各查一次同样的 (gpu, backend, precision, tp)，
+        不缓存时同一条「无匹配 profile，使用保守默认值」会打印两遍，日志里看起来
+        像两个独立的问题。
+        """
+        import logging
+
+        lookup = ProfileLookup(profiles=profiles)
+        with caplog.at_level(logging.WARNING):
+            first = lookup.lookup("UNKNOWN-GPU", "unknown_backend", "int4", 16)
+            second = lookup.lookup("UNKNOWN-GPU", "unknown_backend", "int4", 16)
+        assert first is second
+        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+
     def test_scaled_pick_is_conservative_on_tie(self):
         """回归: 跨 GPU 缩放的基准选点在 TP 距离并列时取**吞吐最低**者.
 

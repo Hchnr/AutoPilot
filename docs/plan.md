@@ -186,6 +186,9 @@ for gpu_pool in cluster.gpu_pools:
 - `scaled`: 跨 GPU 类型保守缩放（confidence = 0.5）
 - `default`: 完全无数据，使用保守默认值（confidence = 0.3）
 
+查询结果按 `(gpu_type, backend, precision, tp)` 缓存：同一组参数在 Plan 流程里会被
+候选生成器与评分器各查一次，不缓存会让同一条降级告警打印两遍、并重复做插值/缩放计算。
+
 ### 4.7 Reconciler (`src/autopilot/reconciler/`)
 
 #### 4.7.1 状态分析 (`analyzer.py`)

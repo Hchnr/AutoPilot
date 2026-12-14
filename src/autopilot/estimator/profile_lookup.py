@@ -27,10 +27,17 @@ class ProfileLookupResult:
 
 
 class ProfileLookup:
-    """Profile 查询引擎，支持多级 fallback."""
+    """Profile 查询引擎，支持多级 fallback.
+
+    查询结果按 ``(gpu_type, backend, precision, tp)`` 缓存：同一组参数在 Plan
+    流程里会被候选生成器（取运行时开销/吞吐）与评分器（估延迟/余量）各查一次，
+    不缓存时同一条降级告警会打印两遍——日志里看起来像两个独立问题，且重复做
+    插值/缩放计算。
+    """
 
     def __init__(self, profiles: ProfilesConfig):
         self.profiles = profiles.profiles
+        self._cache: dict[tuple[str, str, str, int], ProfileLookupResult] = {}
 
     def lookup(
         self,
@@ -47,6 +54,21 @@ class ProfileLookup:
         3. 同代 GPU 缩放
         4. 保守默认
         """
+        key = (gpu_type, backend, precision, tp)
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+        result = self._lookup_uncached(gpu_type, backend, precision, tp)
+        self._cache[key] = result
+        return result
+
+    def _lookup_uncached(
+        self,
+        gpu_type: str,
+        backend: str,
+        precision: str,
+        tp: int,
+    ) -> ProfileLookupResult:
         # 1. 精确匹配
         exact = self._exact_match(gpu_type, backend, precision, tp)
         if exact:
