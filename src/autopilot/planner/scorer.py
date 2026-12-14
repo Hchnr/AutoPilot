@@ -62,9 +62,9 @@ def _estimate_latency(
     profile = profile_result.profile
     confidence = profile_result.confidence
 
-    # 通信惩罚
+    # 通信惩罚（RuntimeProfile 校验保证覆盖全部 Topology 枚举键，无需兜底常数）
     topology = gpu_pool.topology
-    comm_penalty = profile.communication_penalty.get(topology, 1.2)
+    comm_penalty = profile.communication_penalty[topology]
 
     # 负载因子：基于每副本并发
     concurrency_per_replica = workload.estimated_concurrency / max(plan.replicas, 1)

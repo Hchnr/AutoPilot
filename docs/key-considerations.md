@@ -71,7 +71,10 @@ kv_cache_memory = kv_per_token × max_num_seqs × context_length
 | 拓扑 | 通信惩罚 | 典型场景 |
 |------|----------|----------|
 | NVLink | 1.0 | H800 SXM |
-| PCIe | 1.3~1.4 | L40S |
+| PCIe | 1.3~1.4（默认 1.35） | L40S |
+
+> 上述默认值（NVLink 1.0 / PCIe 1.35）是单一常量 `DEFAULT_COMMUNICATION_PENALTY`：
+> profile 未声明、以及「无匹配 profile」的兜底档都引用它，不会出现第二套数字。
 
 延迟估算公式：
 ```
@@ -226,7 +229,7 @@ final_score = Σ(weight_i × score_i)
 **被拒绝的建议**：Prefix Cache 单阈值判断 — AI 最初只检查 `prefix_reuse_rate > 0.3`，在场景二中 9% 覆盖率 + 50% 复用率会错误启用。修正为覆盖率 × 复用率双重检查。
 
 **验证策略**：
-- 434 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+- 435 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 - 对抗性测试（空数据、极端输入）
 - 人工审查决策报告的推理自洽性
 

@@ -3,7 +3,11 @@
 import pytest
 
 from autopilot.estimator.profile_lookup import ProfileLookup
-from autopilot.models.profile import ProfilesConfig, RuntimeProfile
+from autopilot.models.profile import (
+    DEFAULT_COMMUNICATION_PENALTY,
+    ProfilesConfig,
+    RuntimeProfile,
+)
 
 
 @pytest.fixture
@@ -116,6 +120,19 @@ class TestProfileLookup:
         # 取 A100(6000) 而非 H100(20000)，再叠加 0.8 保守惩罚
         assert result.profile.maximum_decode_tokens_per_second == 6000.0 * 0.8
         assert result.profile.maximum_prefill_tokens_per_second == 20000.0 * 0.8
+
+    def test_default_profile_uses_shared_penalty_constant(self):
+        """回归: 「无匹配 profile」兜底的通信惩罚必须与模型默认同源.
+
+        此前这里另写 pcie=1.5，而 RuntimeProfile 默认与文档（PCIe 1.3~1.4）都是
+        1.35，同一概念出现第三套数字，默认档的延迟估算会莫名比文档偏慢 11%。
+        """
+        result = ProfileLookup(profiles=ProfilesConfig(profiles=[])).lookup(
+            "H800-80GB", "vllm", "bf16", 1
+        )
+        assert result.source == "default"
+        assert result.profile.communication_penalty == DEFAULT_COMMUNICATION_PENALTY
+        assert result.profile.communication_penalty["pcie"] == 1.35
 
     def test_empty_profiles(self):
         """验证: 空 profile 列表不崩溃."""

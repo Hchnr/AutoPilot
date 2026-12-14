@@ -3,7 +3,11 @@
 import logging
 
 from autopilot.estimator.memory import DEFAULT_RUNTIME_OVERHEAD_GB
-from autopilot.models.profile import ProfilesConfig, RuntimeProfile
+from autopilot.models.profile import (
+    DEFAULT_COMMUNICATION_PENALTY,
+    ProfilesConfig,
+    RuntimeProfile,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -261,5 +265,7 @@ class ProfileLookup:
             base_ttft_ms=300.0,
             base_itl_ms=30.0,
             runtime_memory_overhead_gb=DEFAULT_RUNTIME_OVERHEAD_GB,
-            communication_penalty={"nvlink": 1.0, "pcie": 1.5},
+            # 与 RuntimeProfile 的默认惩罚同源（NVLink 1.0 / PCIe 1.35），
+            # 此前这里另写 1.5，与文档（PCIe 1.3~1.4）和模型默认都不一致。
+            communication_penalty=dict(DEFAULT_COMMUNICATION_PENALTY),
         )

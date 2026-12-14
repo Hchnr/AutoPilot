@@ -10,6 +10,10 @@ from autopilot.models.cluster import Topology
 # 通信惩罚的合法拓扑键（单一来源：复用 cluster 的 Topology 枚举）。
 VALID_TOPOLOGIES = frozenset(get_args(Topology))
 
+# 拓扑 → 通信惩罚的默认取值（单一来源）。scorer 与 profile_lookup 的
+# 「无匹配 profile」兜底都引用它，避免同一概念在不同层出现 1.35/1.5/1.2 三套数字。
+DEFAULT_COMMUNICATION_PENALTY: dict[str, float] = {"nvlink": 1.0, "pcie": 1.35}
+
 
 class RuntimeProfile(BaseModel):
     """单个配置组合的运行画像.
@@ -41,7 +45,7 @@ class RuntimeProfile(BaseModel):
     runtime_memory_overhead_gb: float = Field(default=7.0, ge=0)
 
     # 通信惩罚
-    communication_penalty: dict[str, float] = {"nvlink": 1.0, "pcie": 1.35}
+    communication_penalty: dict[str, float] = dict(DEFAULT_COMMUNICATION_PENALTY)
 
     @field_validator("precision")
     @classmethod
@@ -61,9 +65,9 @@ class RuntimeProfile(BaseModel):
     def validate_communication_penalty(cls, v: dict[str, float]) -> dict[str, float]:
         """通信惩罚的键必须覆盖全部已知拓扑，取值必须为正.
 
-        scorer 按 pool.topology 查此字典并 .get(topology, 1.2)：漏写某个拓扑
-        （如 ``pcie``）或键拼写偏差（如 ``pci-e``）都会让该拓扑静默回退到硬编码
-        的 1.2，使延迟估算与 rationale 失真。惩罚因子 <= 0 会算出非正的
+        scorer 按 pool.topology 直接查此字典（不设兜底）：漏写某个拓扑
+        （如 ``pcie``）或键拼写偏差（如 ``pci-e``）都会让该拓扑回退到别处的
+        硬编码常数，使延迟估算与 rationale 失真。惩罚因子 <= 0 会算出非正的
         TTFT/ITL，物理上无意义，故在加载边界统一拒绝。
         """
         missing = sorted(VALID_TOPOLOGIES - set(v))
