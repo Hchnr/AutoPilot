@@ -1069,6 +1069,7 @@ class TestMaxNumSeqsRationale:
             workload,
             slo,
             model,
+            backends,
         )
         assert "Why this max_num_seqs" in report
         assert "受显存约束" in report

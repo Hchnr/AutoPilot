@@ -95,6 +95,9 @@ backends:
 - `supported_kv_cache_dtypes` — 在候选方案生成时穷举
 - `tp_values` / `pp_values` — 定义并行度搜索空间
 - `features` — 用于判断 prefix_cache 和 chunked_prefill 的可用性
+- `version` — 版本下限只是**声明**：AutoPilot 无法读取实际部署的后端版本，因此
+  不拿它做任何可行性判断；声明后会在 plan 报告的 `## Unverified Assumptions` 中
+  列出「已声明但未校验」，避免让人以为版本差异已被考虑（省略该字段则不披露）
 
 > 后端名称取自映射键（上面的 `tensorrt-llm`）；不要在配置里再写 `name`，显式
 > `name` 与映射键不一致时加载期会直接报错（曾经是静默忽略，容易让人误以为生效）。

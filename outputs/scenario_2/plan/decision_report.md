@@ -93,6 +93,7 @@
 - CUDA graph memory is included in runtime overhead estimate
 - Communication penalty factors are based on historical profiles, not measured for this specific deployment
 - Per-token serving time is assumed to be 20ms/token for decode plus 0.5ms/token for prefill, not measured on this GPU. It drives both the estimated concurrency above and the batch size derived from it (max num seqs ≈ concurrency × 1.5): if real per-token latency is higher, the true concurrency and the batch size needed to serve it are larger than reported, and throughput/SLO estimates below are optimistic
+- Backend version floors are declared, not verified: vllm >=0.6.0, sglang >=0.4.0 come from backends.yaml and AutoPilot never inspects the deployed backend, so a binary older than the declared floor will silently serve this plan with fewer features (e.g. prefix cache / chunked prefill) than the estimates assume
 
 ## Pre-deployment Verification Recommendations
 

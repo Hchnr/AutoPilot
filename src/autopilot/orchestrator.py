@@ -211,7 +211,7 @@ def plan_workflow(
     )
 
     # decision_report.md
-    report = generate_plan_report(result, workload, slo, model)
+    report = generate_plan_report(result, workload, slo, model, backends)
     _atomic_write_text(output / "decision_report.md", report)
 
     return result

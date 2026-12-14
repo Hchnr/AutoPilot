@@ -21,7 +21,10 @@ class BackendSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str
-    version: str = ">=0.1.0"
+    # 版本下限只是声明：AutoPilot 不检查实际部署的后端版本，因此不提供默认值
+    # （曾默认 ">=0.1.0"，等于替用户凭空声明了一个版本），声明后在 plan 报告的
+    # Unverified Assumptions 中如实披露「未校验」。
+    version: str | None = None
     supported_precisions: list[str]
     supported_kv_cache_dtypes: list[str] = ["auto"]
     tp_values: list[int]

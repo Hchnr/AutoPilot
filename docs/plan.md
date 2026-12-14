@@ -503,7 +503,8 @@ backends:
 ```python
 class BackendSpec:
     name: str
-    version: str
+    version: str | None  # 版本下限：仅声明，不校验实际部署版本；声明后会在
+                         # plan 报告的 Unverified Assumptions 中披露「未校验」
     supported_precisions: list[str]
     supported_kv_cache_dtypes: list[str]
     tp_values: list[int]

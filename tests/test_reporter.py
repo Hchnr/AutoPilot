@@ -1,6 +1,7 @@
 """Reporter 单元测试（覆盖 plan/reconcile 报告的各分支）."""
 
 from autopilot.models import (
+    BackendsConfig,
     DeploymentPlan,
     ModelSpec,
     PlanResult,
@@ -84,6 +85,21 @@ def _model() -> ModelSpec:
     )
 
 
+def _backends() -> BackendsConfig:
+    return BackendsConfig.from_dict(
+        {
+            "backends": {
+                "vllm": {
+                    "version": ">=0.6.0",
+                    "supported_precisions": ["bf16"],
+                    "tp_values": [1],
+                    "pp_values": [1],
+                }
+            }
+        }
+    )
+
+
 class TestPlanReporter:
     """Plan 报告生成."""
 
@@ -97,7 +113,7 @@ class TestPlanReporter:
             },
         )
         return generate_plan_report(
-            result, workload or _workload(), _slo(), _model()
+            result, workload or _workload(), _slo(), _model(), _backends()
         )
 
     def test_required_sections_present(self):
@@ -146,6 +162,38 @@ class TestPlanReporter:
         assert "Per-token serving time is assumed to be 20ms/token for decode" in section
         assert "0.5ms/token for prefill" in section
         assert "max num seqs" in section
+
+    def test_unverified_assumptions_disclose_backend_version_floor(self):
+        """回归: backends.yaml 的 version 只是声明，AutoPilot 从不校验实际版本.
+
+        此前该字段只有输入、没有任何产物痕迹：运维写 version: ">=0.6.0" 后，
+        report 里一个字都没有，会以为版本已被检查（而 prefix cache / chunked
+        prefill 的能力正建立在版本之上）。现在按方案实际用到的后端逐个披露。
+        """
+        report = self._render(_plan())
+        section = report.split("## Unverified Assumptions")[1].split("\n## ")[0]
+        assert "vllm >=0.6.0" in section
+        assert "declared, not verified" in section
+
+    def test_backend_version_floor_omitted_when_not_declared(self):
+        """对照: 未声明版本时不凭空编造一条「>=0.1.0」的假设."""
+        backends = BackendsConfig.from_dict(
+            {
+                "backends": {
+                    "vllm": {
+                        "supported_precisions": ["bf16"],
+                        "tp_values": [1],
+                        "pp_values": [1],
+                    }
+                }
+            }
+        )
+        result = PlanResult(recommended=_plan(), alternatives=[], memory_details={})
+        report = generate_plan_report(
+            result, _workload(), _slo(), _model(), backends
+        )
+        section = report.split("## Unverified Assumptions")[1].split("\n## ")[0]
+        assert "Backend version floors" not in section
 
     def test_no_alternatives_explained(self):
         """回归: 只有推荐方案时旧报告只渲染一张表头，读者无法区分

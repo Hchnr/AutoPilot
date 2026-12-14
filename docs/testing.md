@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 563 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 565 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -38,6 +38,7 @@ python -m mypy  # 类型检查门禁
 | 非有限数值拒绝 | test_loader | telemetry/SLO/cluster/profile 的 ±Inf/NaN 在加载期拒绝，避免污染分析摘要与硬约束 |
 | 未知字段拒绝 | test_loader | 外部输入模型（含 reconcile 的 deployment_plan）字段名拼写偏差在加载期拒绝，避免静默回退默认值；同一个量不允许在两份输入里各配一份（`minimum_quality_retention` 只在 slo.yaml，写进 model.yaml 会在加载期报错）；配置文件也不能承诺不会被执行的字段（`default_args` 曾宣称是「后端默认启动参数」，实际无人读取，写进 backends.yaml 会在加载期报错） |
 | 未建模取值拒绝 | test_loader | 字段存在但代码只对一种取值建模时，其他取值必须在加载期报错而不是静默按已建模的那种算：`architecture` 只接受 `decoder_only`（KV/权重估算按 decoder-only 硬编码，写 `moe` 曾得到逐字节相同的产物、零告警） |
+| 声明而未校验的输入必须披露 | test_reporter + test_e2e | 无法校验的输入（后端版本下限）不能只进不出：`backends.yaml` 声明 `version` 后，plan 报告的 `## Unverified Assumptions` 必须逐后端列出「declared, not verified」；未声明时不凭空生成默认值（曾默认 `>=0.1.0`） |
 | 字段校验错误可定位 | test_loader | 字段校验失败时错误消息指明文件、JSONL 还给出行号（`path:3:`），按 pydantic 错误类型译成中文并带边界值（`应大于等于 0`），不再出现 pydantic 原始英文输出、`Value error, ` 前缀与文档链接；单次最多列 3 条并汇总总条数 |
 | 时间戳格式可定位 | test_loader | telemetry 的 `timestamp` 必须在模型边界可解析为 ISO 8601：坏时间戳的报错带文件与行号（此前要等到排序阶段才暴露，只有路径没有行号） |
 | 无解瓶颈分布 | test_diagnostics + test_candidate_generator + test_scorer + test_cli | 无可行方案时报出淘汰分布（超过池可用卡数/显存放不下/质量不足/超预算/TTFT/ITL/容量余量各若干），为 0 项不出现；各类原因分别计数不互相顶替；若结论建立在保守默认画像上，另行指出「N 个组合没有任何可用校准画像」；一个组合都没枚举到时（模型与后端精度无交集、TP/PP 全不兼容）另行指出「候选空间为空」并指向 supported_precisions/tp_values |
@@ -351,6 +352,7 @@ python -m mypy  # 类型检查门禁
 | `test_model_yaml_quality_retention_is_rejected_loudly`（test_loader） | `minimum_quality_retention` 只能配在 `slo.yaml` 的 `constraints` 下：`ModelSpec` 曾保留一个同名但无人读取的字段（三个示例 model.yaml 也写着它），用户在 model.yaml 改值完全不生效，真正生效的是 slo.yaml（scenario_3 是 0.98）。字段已删除，写进 model.yaml 会在加载期报「不支持的字段」 |
 | `test_backends_yaml_default_args_is_rejected_loudly`（test_loader） | `BackendSpec.default_args` 曾自称「后端默认启动参数」，三个示例 backends.yaml 与 docs 示例都写着 `disable-log-requests: true` 之类的真实 flag，但 `src` 中无任何读取点：AutoPilot 不生成启动命令，用户设的值既不生效、也不在产物留痕、更无告警。字段已删除，写进 backends.yaml 会在加载期报「不支持的字段」 |
 | `test_model_yaml_unsupported_architecture_is_rejected`（test_loader） | `ModelSpec.architecture` 曾是自由字符串且无读取点：改成 `moe` 或 `encoder_decoder` 后 plan 产物与 `decoder_only` **逐字节相同**（零告警），因为 KV cache 与权重估算都按 decoder-only 公式硬编码。现在只接受 `decoder_only`，其他取值在加载期报「不支持的架构」 |
+| `test_unverified_assumptions_disclose_backend_version_floor` / `test_backend_version_floor_omitted_when_not_declared`（test_reporter） | `backends.yaml` 的 `version` 只是声明：AutoPilot 不读实际部署版本，此前它在任何产物里都不出现，运维会以为版本已被校验（而 prefix cache / chunked prefill 的能力正是按版本假设的）。现在按方案实际用到的后端在 `## Unverified Assumptions` 里披露「declared, not verified」；字段默认值由凭空编造的 `>=0.1.0` 改为 `None`，未声明时不产生该条 |
 
 ---
 

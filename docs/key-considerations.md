@@ -175,6 +175,16 @@ decoder-only 专用公式，代码里没有任何地方看这个字段。对 MoE
 字段的取值集合必须是代码真的实现过的集合；只实现一种取值时就写死一种，把「暂不
 支持」变成加载期的错误，而不是运行期的静默错误答案。
 
+**校验不了的输入不能只进不出**：`backends.yaml` 的 `version: ">=0.6.0"` 是运维写的
+版本下限，但 AutoPilot 拿不到实际部署的后端版本，无从校验。此前它既不参与任何判断、
+也不出现在任何产物里（`grep version outputs/` 为空），却是 prefix cache / chunked
+prefill 能力假设的成立前提：真实后端旧于声明下限时，估算里的「前缀缓存省了一份
+prefill、chunked prefill 拉高吞吐」全部失效，报告里一个字都不会提。现在把方案实际
+用到的后端逐条写进 `## Unverified Assumptions`（`vllm >=0.6.0, sglang >=0.4.0 …
+declared, not verified`）。同时删掉了 `version` 的默认值 `">=0.1.0"`——默认值等于
+替用户凭空声明一个从未校验过的版本，未声明就不该有这条假设。判据：字段若无法被
+校验，就必须在产物里显式标注「未校验」，否则沉默会被读成「已通过」。
+
 **输入结构性缺失在边界就拒绝**：`cluster.yaml` 里 `gpu_pools: []` 与空 `profiles` 同类——能通过字段校验，但候选空间从第一步就是空的。此时淘汰分布各项全为 0，报错只有「无法生成任何可行部署方案」，运维会去放宽 SLO 或加显存，而该做的是补一个 GPU 池。因此 `ClusterSpec` 直接拒绝空列表（`gpu_pools 不能为空：至少需要一个 GPU 资源池`）。另一个零组合路径是「模型与后端的 `supported_precisions` 无交集」或「后端 `tp_values`/`pp_values` 与模型 `num_kv_heads`/`num_layers` 全不兼容」——这类组合必须在输入里改，因此当 `diagnostics.considered == 0` 时，无解报错追加「候选空间为空：……请检查 supported_precisions 是否有交集、tp_values/pp_values 是否与 num_kv_heads/num_layers 兼容」。
 
 **样本不足时不许报「稳定」**：`reconcile` 的趋势用前后两段均值比较（比值 > 1.15 升、< 0.85 降），这个比较在窗口数 < 3 时没有意义——1 个窗口切不出前后两段，2 个窗口各段只有 1 个点。此前的实现让 `_trend` 在样本不足时返回 `stable`，`decision_log.md` 于是写着 `trend=stable`，与同文件里「未达确认阈值不代表部署健康」的声明自相矛盾。现在样本不足返回 `unknown`，报告写 `trend=unknown` 并说明「a trend needs at least 3 windows」；分析字典里缺 `trend` 字段时兜底也是 `unknown`。阈值取 `MIN_TREND_SAMPLES`（analyzer 与 reporter 同源），避免两边各写一个数字。
@@ -373,7 +383,7 @@ dtype、换更大显存池）就不置位；缩容与减半 TP 会抬高单卡�
 **被拒绝的建议**：Prefix Cache 单阈值判断 — AI 最初只检查 `prefix_reuse_rate > 0.3`，在场景二中 9% 覆盖率 + 50% 复用率会错误启用。修正为覆盖率 × 复用率双重检查。
 
 **验证策略**：
-- 563 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+- 565 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 - 对抗性测试（空数据、极端输入）
 - 固定种子属性测试（`tests/test_invariants.py`）：随机变异 40 组配置/40 组遥测，统一校验「可行方案真的满足 SLO/显存/卡数上限」「动作不空转、扩容不越池容量与预算」「冷却期不重复动作」「健康声明不得与风险信号同屏」——逐条用例只能覆盖写测试时想到的场景，性质断言能兜住后续改动
 - 人工审查决策报告的推理自洽性

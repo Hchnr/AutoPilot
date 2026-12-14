@@ -5,6 +5,7 @@ from autopilot.analyzer.workload import (
     ASSUMED_PREFILL_MS_PER_TOKEN,
 )
 from autopilot.models import (
+    BackendsConfig,
     DeploymentPlan,
     ModelSpec,
     PlanResult,
@@ -36,6 +37,7 @@ def generate_plan_report(
     workload: WorkloadSummary,
     slo: SloConfig,
     model: ModelSpec,
+    backends: BackendsConfig,
 ) -> str:
     """生成 decision_report.md."""
     plan = result.recommended
@@ -269,6 +271,26 @@ def generate_plan_report(
         "higher, the true concurrency and the batch size needed to serve it are larger than "
         "reported, and throughput/SLO estimates below are optimistic"
     )
+    # backends.yaml 里的 version 只是用户的声明，AutoPilot 从不去看实际部署
+    # 的后端版本：声明后产物里没有任何痕迹，运维会以为「>=0.6.0」被校验过。
+    # 这里对方案实际用到的后端逐个披露「声明了但没有校验」。
+    declared_versions = []
+    used_backends = dict.fromkeys(
+        [plan.backend, *(a.backend for a in result.alternatives)]
+    )
+    for backend_name in used_backends:
+        spec = backends.backends.get(backend_name)
+        if spec is not None and spec.version:
+            declared_versions.append(f"{backend_name} {spec.version}")
+    if declared_versions:
+        lines.append(
+            "- Backend version floors are declared, not verified: "
+            + ", ".join(declared_versions)
+            + " come from backends.yaml and AutoPilot never inspects the deployed "
+            "backend, so a binary older than the declared floor will silently serve "
+            "this plan with fewer features (e.g. prefix cache / chunked prefill) than "
+            "the estimates assume"
+        )
     if plan.confidence < 0.7:
         lines.append(
             "- Latency estimates are based on interpolated, cross-GPU scaled, or "
