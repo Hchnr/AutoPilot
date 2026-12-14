@@ -201,6 +201,50 @@ class TestCli:
         assert "未达 3 窗口确认阈值" in result.output
         assert "可接受范围" not in result.output
 
+    def test_reconcile_error_rate_alongside_pending_violation_not_called_healthy(
+        self, tmp_path
+    ):
+        """回归: 错误率偏高 + 未达阈值的 TTFT 违反，终端摘要曾自相矛盾.
+
+        旧实现无条件打印「延迟指标正常，但错误率偏高」，紧接着又打印
+        「已连续 2 个窗口违反 TTFT SLO」——同一屏里两个判断互斥。
+        """
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T14:{i * 5:02d}:00Z", '
+                '"request_rate": 15.0, "queue_depth": 3, '
+                '"p95_ttft_ms": 900, "p95_itl_ms": 20, '
+                '"gpu_utilization": 0.5, "kv_cache_utilization": 0.5, '
+                '"oom_count": 0, "error_rate": 0.37'
+                "}"
+                for i in range(2)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "错误率偏高" in result.output
+        assert "已连续 2 个窗口违反 TTFT" in result.output
+        # 前提不成立时不能断言「延迟指标正常」
+        assert "延迟指标正常" not in result.output
+        assert "延迟/容量信号也未全部解决" in result.output
+        assert "可接受范围" not in result.output
+
     def test_reconcile_error_rate_disclosed_alongside_action(self, tmp_path):
         """回归: 产出动作时错误率偏高曾被整条吞掉（旧实现带 `not actions` 前置条件）."""
         plan_out = tmp_path / "plan"

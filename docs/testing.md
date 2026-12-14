@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 474 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 477 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -30,16 +30,16 @@ python -m mypy  # 类型检查门禁
 | 跨周期状态文件健壮性 | test_reconciler + test_e2e | 损坏/非 dict/非数值状态文件优雅降级；状态文件路径为目录时写入转清晰错误；输出目录产物集合与 README 清单一致（有操作 3 个文件、无操作 2 个文件）；状态文件记录的上次操作窗口在未来（时钟回拨/telemetry 回放）时忽略冷却历史，并在产物中披露「冷却期本次不生效、可能与上次操作重复」 |
 | 决策优先级与 SLO 同源 | test_reconciler | OOM 优先、自定义 SLO 阈值、风险分级单一来源、OOM/KV 临界在并发下限时升级为降 KV/换池（不静默无操作）；达 GPU 上限时 TP 为偶数才减半，奇数 TP 改换池（避免给出 KV head 无法均分的非法 TP）；换池建议的 reason 引用生效 KV dtype（int4/int8/fp8），不误称 fp8 |
 | 错误率健康判定 | test_reconciler | 平均错误率 > 5% 判为异常；边界/缺字段保守；高错误率不产出配置操作 |
-| 不可操作信号披露 | test_reconciler + test_reporter + test_cli + test_e2e | KV 偏高但 dtype 已最低占用、GPU 低利用但副本数已为 1 时标记而非静默；两标记可同时成立且 CLI/decision_log 逐条输出，不合并也不退化为「可接受范围」；错误率偏高/冷却期压制等提示彼此独立，可同时输出（错误率 37% + KV 92% 时 KV 容量风险不被吞掉）；提示不被同周期动作掩盖——错误率 37% 同时给出降并发建议时，CLI 与 decision_log 仍输出「错误率偏高」并说明动作只针对延迟/SLO 信号（`## Unresolved Signals`） |
+| 不可操作信号披露 | test_reconciler + test_reporter + test_cli + test_e2e | KV 偏高但 dtype 已最低占用、GPU 低利用但副本数已为 1 时标记而非静默；两标记可同时成立且 CLI/decision_log 逐条输出，不合并也不退化为「可接受范围」；错误率偏高/冷却期压制等提示彼此独立，可同时输出（错误率 37% + KV 92% 时 KV 容量风险不被吞掉）；提示不被同周期动作掩盖——错误率 37% 同时给出降并发建议时，CLI 与 decision_log 仍输出「错误率偏高」并说明动作只针对延迟/SLO 信号（`## Unresolved Signals`）；无动作时「延迟指标正常」这句话本身也是前提判断：错误率 37% 与「TTFT 违反 2 窗口（未达阈值）」「冷却期压制」「KV 无自动手段」同时成立时不得再写「延迟正常」，只有错误率单独成立时才保留该说法 |
 | 阈值来源透明 | test_cli + test_e2e + test_reporter | 无 --slo/快照时标记 slo_source=default 并告警；有快照时标记 snapshot 不告警 |
 | 高风险操作识别 | test_safeguards + test_cli | 各类操作风险分级；需重启的操作在 CLI 摘要与 decision_log.md 两处都点明（热更新的 scale 操作不出现该标记） |
-| CLI 入口 | test_cli | version/plan(dry-run)/reconcile/错误输入/输出路径为文件或不可写目录/空 telemetry 区分「无数据」与「无需调整」/冷却期压制不报「可接受范围」/错误率偏高不报「可接受范围」/错误率偏高与降并发建议同现时两者都要输出/同一窗口重复行时披露合并条数且不误报调整/未达确认阈值报「确认中」不报「可接受范围」/利用率偏低未达 5 窗也报「确认中」/状态文件为未来窗口时披露「冷却历史被丢弃」/`-v`/`-vv` 日志级别 |
+| CLI 入口 | test_cli | version/plan(dry-run)/reconcile/错误输入/输出路径为文件或不可写目录/空 telemetry 区分「无数据」与「无需调整」/冷却期压制不报「可接受范围」/错误率偏高不报「可接受范围」/错误率偏高与降并发建议同现时两者都要输出/同一窗口重复行时披露合并条数且不误报调整/未达确认阈值报「确认中」不报「可接受范围」/利用率偏低未达 5 窗也报「确认中」/状态文件为未来窗口时披露「冷却历史被丢弃」/错误率偏高与「TTFT 违反 2 窗口」同现时不得打印「延迟指标正常」（旧实现同屏自相矛盾）/`-v`/`-vv` 日志级别 |
 | 输入读取失败路径 | test_loader + test_reconciler | 目录/非法 JSONL 行/非 UTF-8 编码（GBK、二进制垃圾）传入时抛 InputLoadError，CLI 无 traceback；UTF-16/UTF-32 BOM 报错时点名具体编码并提示另存为 UTF-8；UTF-8 BOM 与 `\r` 单换行被容忍且 YAML/JSONL 行为一致；状态文件被写坏成非 UTF-8 时按无历史状态降级 |
 | 非有限数值拒绝 | test_loader | telemetry/SLO/cluster/profile 的 ±Inf/NaN 在加载期拒绝，避免污染分析摘要与硬约束 |
 | 未知字段拒绝 | test_loader | 外部输入模型（含 reconcile 的 deployment_plan）字段名拼写偏差在加载期拒绝，避免静默回退默认值 |
 | Workload 峰谷识别 | test_workload_analyzer | 明显峰谷判为有时间模式；均匀流量（含跨窗口边界、完整窗口不足 3 个、低量整窗口计数差 ≤1 条）不误报 |
 | 短 trace 突发识别 | test_workload_analyzer | 观测时长 < 60s 时窗口退化为「时长/4」：30s 内前 10% 时间的尖峰识别为 burst_ratio > 2（此前恒为 1.0，与均匀流量无法区分）；均匀短 trace 不因窗口变小凭空出现突发；≥ 60s 仍按整 60s 归一化 |
-| 报告生成 | test_reporter | plan 报告各分支、reconcile 报告（含无数据时区分「数据不足」与「无需调整」、冷却压制时区分「被压制」与「健康」、错误率偏高时区分「异常」与「健康」、产出动作时错误率偏高改由 `## Unresolved Signals` 段落输出且不再写「延迟与 SLO 正常」） |
+| 报告生成 | test_reporter | plan 报告各分支、reconcile 报告（含无数据时区分「数据不足」与「无需调整」、冷却压制时区分「被压制」与「健康」、错误率偏高时区分「异常」与「健康」、产出动作时错误率偏高改由 `## Unresolved Signals` 段落输出且不再写「延迟与 SLO 正常」、无动作但另有延迟/容量信号时同样不写「延迟与 SLO 正常」，仅错误率单独成立时才保留该判断） |
 | 扩展性（新后端/新 GPU） | test_backend_extensibility | 仅改配置即可进入搜索空间，无硬编码后端名单 |
 
 ---

@@ -171,6 +171,22 @@ def reconcile(plan_path, telemetry, slo_path, output):
     click.echo(f"输出目录: {output}")
 
 
+def _has_unresolved_non_error_signal(summary: dict) -> bool:
+    """除错误率外，是否还存在未解决的延迟 / 容量类信号.
+
+    与 ``reconcile_reporter._has_unresolved_non_error_signal`` 口径必须一致：
+    「延迟指标正常」是一句前提判断，只有其他信号都不成立时才为真。
+    """
+    return bool(
+        summary.get("cooldown_blocked")
+        or summary.get("kv_high_unactionable")
+        or summary.get("low_util_unactionable")
+        or summary.get("pending_ttft_violations")
+        or summary.get("pending_itl_violations")
+        or summary.get("pending_low_util_windows")
+    )
+
+
 def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
     """输出与「是否产出动作」无关的异常信号，返回是否输出了任何提示.
 
@@ -190,6 +206,14 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
             click.echo(
                 f"⚠️ 错误率偏高（均值 {err:.0%}）：本次动作只针对延迟/SLO 信号，"
                 "并不解决请求失败，请排查应用层/上游故障。"
+            )
+        elif _has_unresolved_non_error_signal(summary):
+            # 同周期还有延迟/容量信号（冷却期压制、未达阈值的违反、无自动手段的
+            # 容量风险）：此时不能断言「延迟指标正常」，否则与紧接着的
+            # 「已连续 N 个窗口违反 TTFT」自相矛盾。
+            click.echo(
+                f"⚠️ 错误率偏高（均值 {err:.0%}）：延迟/容量信号也未全部解决，"
+                "本次无自动配置操作建议，请排查应用层/上游故障。"
             )
         else:
             click.echo(

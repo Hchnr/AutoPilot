@@ -160,12 +160,31 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
     return "\n".join(lines)
 
 
+def _has_unresolved_non_error_signal(analysis: dict) -> bool:
+    """除错误率外，是否还存在未解决的延迟 / 容量类信号.
+
+    错误率提示里的「延迟与 SLO 正常」是一个**前提判断**，只有在没有其他信号时
+    才成立：同一份 telemetry 可能既错误率 37%、又只违反了 2 个窗口 TTFT（未达
+    3 窗确认阈值，因此不产出动作），此时若照旧写「延迟指标正常」，报告会与紧接
+    着的「TTFT 违反 2 个窗口」自相矛盾。
+    """
+    return bool(
+        analysis.get("cooldown_blocked")
+        or analysis.get("kv_high_unactionable")
+        or analysis.get("low_util_unactionable")
+        or analysis.get("pending_ttft_violations")
+        or analysis.get("pending_itl_violations")
+        or analysis.get("pending_low_util_windows")
+    )
+
+
 def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
     """把「未被本次动作解决」的异常信号渲染为提示段落.
 
     这些信号彼此独立、可以同时成立，因此必须逐条输出，不能用 elif 串联。
     ``has_actions`` 会改变错误率提示的口径：无动作时可以写「延迟与 SLO 正常」，
-    有动作时那个前提不成立，且要说明本次动作并不会修掉请求失败。
+    有动作时那个前提不成立，且要说明本次动作并不会修掉请求失败。无动作时还要
+    再看是否另有延迟/容量信号——有则不能被「延迟正常」这句话掩盖。
     """
     if analysis.get("status") == "no_data":
         return []
@@ -191,13 +210,25 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                 "investigate manually before treating this deployment as healthy.\n"
             )
         else:
-            notes.append(
-                f"**Elevated error rate ({err:.1%}).** Latency and SLO metrics are "
-                "within bounds, but the error rate is abnormal. No automated "
-                "configuration change is recommended (high error rates usually "
-                "indicate application or upstream faults); investigate manually. "
-                "This is not a statement that the deployment is healthy.\n"
-            )
+            if _has_unresolved_non_error_signal(analysis):
+                # 同周期还有延迟/容量信号（冷却期压制、未达阈值的违反、
+                # 无自动手段的容量风险）：不能声称「延迟与 SLO 正常」。
+                notes.append(
+                    f"**Elevated error rate ({err:.1%}).** Latency and SLO metrics "
+                    "are not the only problem here — other unresolved signals are "
+                    "listed in this report. No automated configuration change is "
+                    "recommended (high error rates usually indicate application or "
+                    "upstream faults); investigate manually. This is not a statement "
+                    "that the deployment is healthy.\n"
+                )
+            else:
+                notes.append(
+                    f"**Elevated error rate ({err:.1%}).** Latency and SLO metrics are "
+                    "within bounds, but the error rate is abnormal. No automated "
+                    "configuration change is recommended (high error rates usually "
+                    "indicate application or upstream faults); investigate manually. "
+                    "This is not a statement that the deployment is healthy.\n"
+                )
     if analysis.get("kv_high_unactionable"):
         # KV 偏高但生效 dtype 已是最低占用：无自动手段，不能声称部署健康。
         kv_avg = analysis.get("kv_cache_utilization", {}).get("avg", 0)

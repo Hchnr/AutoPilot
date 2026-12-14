@@ -427,6 +427,47 @@ class TestReconcileReporter:
         assert "Elevated error rate" in report
         assert "no automated relief available" in report
 
+    def test_elevated_error_rate_does_not_claim_latency_healthy_when_pending_violation(
+        self,
+    ):
+        """回归: 错误率偏高 + 未达阈值的 TTFT 违反同时成立时，不得写「延迟正常」.
+
+        此前错误率提示无条件断言 ``Latency and SLO metrics are within bounds``，
+        而同一份 telemetry 里 TTFT 已连续 2 个窗口超过 SLO（未达 3 窗阈值所以不
+        产出动作），报告上下两段互相打脸。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 2,
+                "errors": {"total_oom": 0, "avg_error_rate": 0.37},
+                "error_rate_elevated": True,
+                "pending_ttft_violations": 2,
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "Elevated error rate (37.0%)" in report
+        assert "TTFT SLO violated for 2 consecutive" in report
+        # 前提不成立时不能声称延迟指标在界内
+        assert "Latency and SLO metrics are within bounds" not in report
+        assert "other unresolved signals are listed in this report" in report
+
+    def test_elevated_error_rate_alone_keeps_latency_healthy_wording(self):
+        """错误率偏高但无其他信号时，保留「延迟与 SLO 正常」这一有用判断."""
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 3,
+                "errors": {"total_oom": 0, "avg_error_rate": 0.377},
+                "error_rate_elevated": True,
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "Latency and SLO metrics are within bounds" in report
+        assert "other unresolved signals are listed in this report" not in report
+
     def test_cooldown_does_not_mask_error_rate(self):
         """回归: 冷却期压制操作时，错误率偏高的提示仍须输出."""
         result = ReconcileResult(
