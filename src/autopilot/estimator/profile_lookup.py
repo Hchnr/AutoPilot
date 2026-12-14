@@ -238,7 +238,7 @@ class ProfileLookup:
         # 基准 profile 的 TP 可能不等于目标 TP（上一步放宽了 tp 约束）：先按
         # TP 缩放，再叠加跨 GPU 的保守惩罚，避免不同目标 TP 得到相同吞吐。
         tp_scaled = self._scale_tp(base, tp)
-        return RuntimeProfile(
+        scaled = RuntimeProfile(
             gpu_type=gpu_type,
             backend=backend,
             precision=precision,
@@ -253,6 +253,55 @@ class ProfileLookup:
             base_itl_ms=tp_scaled.base_itl_ms * 1.2,
             runtime_memory_overhead_gb=base.runtime_memory_overhead_gb,
             communication_penalty=base.communication_penalty,
+        )
+        return self._cap_by_measured(scaled)
+
+    def _cap_by_measured(self, estimate: RuntimeProfile) -> RuntimeProfile:
+        """把跨 GPU 缩放结果封顶在「目标 GPU 自身已实测的最优档位」之内.
+
+        缩放基准来自**另一张卡**，统一的 ×0.8 / ×1.2 折扣并不知道目标卡比基准卡
+        强还是弱。查询 L40S-48GB/vllm/bf16 时基准是 H800 的 bf16 实测
+        （24000 tok/s），折扣后得到 19200 tok/s、TTFT 180ms，反而优于同一张 L40S
+        上实测的 fp8 档位（15000 tok/s、TTFT 250ms）：bf16 比 fp8 吞吐更高、延迟
+        更低在物理上不可能，却会让 bf16 在排序中胜出（同时还多占显存）。因此逐指标
+        取「估算值与同卡实测值中更保守者」；实测档位先按 TP 缩放到目标 TP 再比较
+        （吞吐随 TP 变化，跨 TP 直接比较会引入新的失真）。
+        """
+        measured = [
+            p
+            for p in self.profiles
+            if p.gpu_type == estimate.gpu_type and p.backend == estimate.backend
+        ]
+        if not measured:
+            return estimate
+        at_tp = [
+            p if p.tp == estimate.tp else self._scale_tp(p, estimate.tp)
+            for p in measured
+        ]
+        return RuntimeProfile(
+            gpu_type=estimate.gpu_type,
+            backend=estimate.backend,
+            precision=estimate.precision,
+            tp=estimate.tp,
+            maximum_prefill_tokens_per_second=min(
+                estimate.maximum_prefill_tokens_per_second,
+                max(p.maximum_prefill_tokens_per_second for p in at_tp),
+            ),
+            maximum_decode_tokens_per_second=min(
+                estimate.maximum_decode_tokens_per_second,
+                max(p.maximum_decode_tokens_per_second for p in at_tp),
+            ),
+            base_ttft_ms=max(
+                estimate.base_ttft_ms, min(p.base_ttft_ms for p in at_tp)
+            ),
+            base_itl_ms=max(estimate.base_itl_ms, min(p.base_itl_ms for p in at_tp)),
+            # 运行时开销是「卡 + 后端」的属性：估算值不应低于同卡实测到的开销，
+            # 否则跨 GPU 缩放会系统性低估显存占用。
+            runtime_memory_overhead_gb=max(
+                estimate.runtime_memory_overhead_gb,
+                max(p.runtime_memory_overhead_gb for p in at_tp),
+            ),
+            communication_penalty=estimate.communication_penalty,
         )
 
     def _default_profile(

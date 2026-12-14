@@ -401,6 +401,91 @@ class TestProfilePrecision:
             self._make(bad)
 
 
+class TestCrossGpuCap:
+    """跨 GPU 缩放结果封顶在「同卡实测最优档位」之内.
+
+    回归: 缩放基准来自另一张卡，统一的 ×0.8/×1.2 折扣并不知道目标卡更强还是更弱。
+    查询 L40S-48GB/vllm/bf16 时基准取 H800 的 bf16 实测，折扣后吞吐高于同一张
+    L40S 上实测的 fp8 档位、延迟反而更低（bf16 比 fp8 更快在物理上不可能），
+    会让 bf16 在排序中胜出且多占显存。
+    """
+
+    @pytest.fixture
+    def profiles(self):
+        return ProfilesConfig(
+            profiles=[
+                # 基准卡（更强）：bf16 实测
+                RuntimeProfile(
+                    gpu_type="H800-80GB",
+                    backend="vllm",
+                    precision="bf16",
+                    tp=4,
+                    maximum_prefill_tokens_per_second=24000,
+                    maximum_decode_tokens_per_second=3600,
+                    base_ttft_ms=150,
+                    base_itl_ms=18,
+                    runtime_memory_overhead_gb=7,
+                ),
+                # 目标卡（更弱）：只有 fp8 实测
+                RuntimeProfile(
+                    gpu_type="L40S-48GB",
+                    backend="vllm",
+                    precision="fp8",
+                    tp=4,
+                    maximum_prefill_tokens_per_second=15000,
+                    maximum_decode_tokens_per_second=2200,
+                    base_ttft_ms=250,
+                    base_itl_ms=28,
+                    runtime_memory_overhead_gb=5,
+                ),
+            ]
+        )
+
+    def test_estimate_never_beats_same_card_measured(self, profiles):
+        lookup = ProfileLookup(profiles=profiles)
+        measured = lookup.lookup("L40S-48GB", "vllm", "fp8", 4)
+        estimate = lookup.lookup("L40S-48GB", "vllm", "bf16", 4)
+        assert estimate.source == "scaled"
+        assert (
+            estimate.profile.maximum_prefill_tokens_per_second
+            <= measured.profile.maximum_prefill_tokens_per_second
+        )
+        assert (
+            estimate.profile.maximum_decode_tokens_per_second
+            <= measured.profile.maximum_decode_tokens_per_second
+        )
+        assert estimate.profile.base_ttft_ms >= measured.profile.base_ttft_ms
+        assert estimate.profile.base_itl_ms >= measured.profile.base_itl_ms
+
+    @pytest.mark.parametrize("tp", [1, 2, 8])
+    def test_cap_applies_beyond_measured_tp(self, profiles, tp):
+        """实测档位只有 tp=4：其他 TP 先按 TP 缩放到目标 tp 再封顶，避免跨 TP 比较失真."""
+        lookup = ProfileLookup(profiles=profiles)
+        measured = lookup.lookup("L40S-48GB", "vllm", "fp8", tp)
+        estimate = lookup.lookup("L40S-48GB", "vllm", "bf16", tp)
+        assert (
+            estimate.profile.maximum_prefill_tokens_per_second
+            <= measured.profile.maximum_prefill_tokens_per_second
+        )
+        assert estimate.profile.base_ttft_ms >= measured.profile.base_ttft_ms
+
+    def test_overhead_not_lower_than_measured(self, profiles):
+        """运行时开销是「卡 + 后端」属性：估算值不应低于同卡实测值."""
+        lookup = ProfileLookup(profiles=profiles)
+        estimate = lookup.lookup("L40S-48GB", "vllm", "bf16", 4)
+        assert estimate.profile.runtime_memory_overhead_gb >= 5
+
+    def test_cap_skipped_without_same_card_measurement(self, profiles):
+        """目标卡没有任何实测档位时不做封顶，保留原有跨 GPU 缩放行为."""
+        lookup = ProfileLookup(profiles=profiles)
+        estimate = lookup.lookup("A100-40GB", "vllm", "bf16", 4)
+        assert estimate.source == "scaled"
+        # 基准 H800 bf16 24000 × 0.8，没有同卡实测值可封顶
+        assert estimate.profile.maximum_prefill_tokens_per_second == pytest.approx(
+            24000 * 0.8
+        )
+
+
 def test_lookup_with_no_profiles_falls_back_to_conservative_default():
     """回归: profile 列表为空时走保守默认回退（source=default），不抛 IndexError."""
     lookup = ProfileLookup(ProfilesConfig(profiles=[]))
