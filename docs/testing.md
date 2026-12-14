@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 606 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 612 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -50,6 +50,7 @@ python -m mypy  # 类型检查门禁
 | 超上下文窗口披露 | test_reporter | P99 input + P99 output > `max_model_len` 时，装不下的请求在后端会被截断/拒绝、KV 估算按窗口封顶，报告必须显式告警并限定「下面的容量与延迟只对装得下的流量成立」；装得下时不得出现该告警 |
 | 观测速率与规划速率对账 | test_reconciler | plan 记录规划速率（`planned_avg_rps` / `planned_peak_rps`）；telemetry 峰值超过规划峰值 2 倍时，reconcile 必须声明「观测负载远超规划假设、方案的容量来自那个速率、请用真实 trace 重跑 plan」，不能只给出扩副本动作；倍数以内或旧 plan（字段缺失）不告警 |
 | 并发/批量假设披露 | test_workload_analyzer + test_reporter | `estimated_concurrency` 由「单 token 服务时间」假设（20ms decode + 0.5ms prefill）推出，又被「× 1.5」用来定 `max_num_seqs`；报告须在数字旁与 `## Unverified Assumptions` 两处声明这是假设而非实测，并说明真实延迟更高时并发与批量都偏小 |
+| 响应「峰值显存」的真实含义 | test_candidate_generator + test_reporter | KV/峰值显存按 trace 的 P99 上下文（`min(input_p99 + output_p99, max_model_len)`）预留，不是按 `max_model_len` 预留：方案记录 `kv_sizing_context_tokens`，报告在 `## Memory Estimation` 写出这个数字，并在它小于窗口长度时告警「显存余量不是最坏情况上界」（32768/5800 → 长上下文的 KV 约是假设序列的 5.6 倍，几条长请求就能吃光余量），`## Unverified Assumptions` 同步声明峰值/余量只对观测负载成立；上下文恰好按窗口预留时不告警；旧 plan（无该字段）不凭空写出估算口径 |
 | 报告生成 | test_reporter | plan 报告各分支、reconcile 报告（含无数据时区分「数据不足」与「无需调整」、冷却压制时区分「被压制」与「健康」、错误率偏高时区分「异常」与「健康」、产出动作时错误率偏高改由 `## Unresolved Signals` 段落输出且不再写「延迟与 SLO 正常」、无动作但另有延迟/容量信号时同样不写「延迟与 SLO 正常」，仅错误率单独成立时才保留该判断） |
 | 扩展性（新后端/新 GPU） | test_backend_extensibility | 仅改配置即可进入搜索空间，无硬编码后端名单 |
 | 后端能力一致性（属性） | test_invariants | 固定种子变异 30 组配置：推荐与备选方案的精度/TP/PP/KV dtype 必须在该后端声明范围内，prefix cache / chunked prefill 只在后端 features 支持时启用——越界不会抛异常，但产物拿去启动会直接失败 |
@@ -146,6 +147,8 @@ python -m mypy  # 类型检查门禁
 | `test_infeasible_tp1_bf16` | TP=1 bf16 在 48GB 上不可行 |
 | `test_concurrency_affects_memory` | 增加并发 → 增加显存 |
 | `test_context_length_affects_memory` | 增加上下文 → 增加显存 |
+| `test_kv_sizing_context_recorded`（在 `test_candidate_generator`）| 方案记录 `kv_sizing_context_tokens = input_p99 + output_p99`：报告里的「峰值显存/显存余量」必须能反查到假设了多长的请求 |
+| `test_kv_sizing_context_capped_at_model_window`（在 `test_candidate_generator`）| P99 上下文超过 `max_model_len` 时记录窗口长度，不会写出比模型窗口还长的假设 |
 
 **验证思路**: 对公式的每个因子独立测试（精度、TP、PP、并发、上下文），确保乘除关系正确。
 

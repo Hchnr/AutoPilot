@@ -56,6 +56,8 @@ kv_total = kv_per_token × max_num_seqs × context_length
 
 其中 `context_length` 设为 `min(input_p99 + output_p99, max_model_len)`。
 
+> 这个 `context_length` 决定了「峰值显存」到底是什么：它是**观测负载下的峰值**，不是最坏情况的上界。同一方案在接近 `max_model_len` 的请求下，单序列 KV 会比假设值大好几倍。因此方案记录 `kv_sizing_context_tokens`，plan 报告在 `## Memory Estimation` 写出这个数字，并在它小于窗口长度时显式告警「显存余量不是最坏情况上界」，`## Unverified Assumptions` 同步声明这条口径——只给「每 token 多少字节」和「峰值 56.5 GB、余量 29%」而省略上下文长度，等于把典型值当上界读。
+
 示例：Qwen3-32B，TP=4，bf16 KV，64 并发 × 7000 上下文
 ```
 kv_per_token = 2 × 64 × 8 × 128 × 2 / 4 = 65,536 字节

@@ -186,6 +186,37 @@ class TestPlanReporter:
         report = self._render(_plan())
         assert "exceeds the model context window" not in report
 
+    def test_kv_sizing_context_disclosed_with_long_context_risk(self):
+        """回归: 峰值显存只按 P99 上下文估算，报告却当成最坏情况.
+
+        KV cache 取 min(P99 input + P99 output, max_model_len)（此处 5800 而非
+        32768），但模型可以接受 32k 的请求。此前报告只给「每 token 多少字节」和
+        「峰值显存 X GB、显存余量 Y%」，读者会把后者当成最坏情况的上界——实际
+        几条长上下文请求就能把余量吃光。必须写出估算口径与风险方向。
+        """
+        report = self._render(_plan(kv_sizing_context_tokens=5800))
+        assert "KV cache sizing context: 5800 tokens per sequence" in report
+        assert "max_model_len=32768" in report
+        assert "Memory headroom is not a worst-case bound" in report
+        assert "~5.6× the KV of the assumed sequence" in report
+
+    def test_kv_sizing_context_at_window_has_no_risk_warning(self):
+        """对照: 上下文已按 max_model_len 预留时不得再报长请求风险."""
+        report = self._render(_plan(kv_sizing_context_tokens=32768))
+        assert "KV cache sizing context: 32768 tokens per sequence" in report
+        assert "not a worst-case bound" not in report
+
+    def test_kv_sizing_context_absent_for_legacy_plan(self):
+        """验证: 旧 plan（无该字段）不凭空写出上下文口径."""
+        assert "KV cache sizing context" not in self._render(_plan())
+
+    def test_unverified_assumptions_disclose_kv_sizing_context(self):
+        """验证: 假设清单说明峰值显存/显存余量只对观测负载成立."""
+        report = self._render(_plan(kv_sizing_context_tokens=5800))
+        section = report.split("## Unverified Assumptions")[1].split("\n## ")[0]
+        assert "KV cache is sized on the trace's P99 context" in section
+        assert "not worst-case guarantees" in section
+
     def test_end_to_end_latency_is_estimated_not_just_ttft_itl(self):
         """回归: p99_e2e_ms 声明了却从不被检查，报告里也没有任何一行提及.
 

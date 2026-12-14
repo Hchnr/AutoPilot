@@ -152,6 +152,13 @@ for gpu_pool in cluster.gpu_pools:
 而不是「这套配置只差几个副本」。旧 plan 文件没有这两个字段（反序列化为 `None`），
 reconcile 不做比较、也不臆造结论。
 
+**显存估算口径**: 每个方案还会记录 `kv_sizing_context_tokens`——KV 与峰值显存是按
+`min(P99 input + P99 output, max_model_len)` 这么长的单序列预留的。这个字段决定了
+`estimated_peak_memory_per_gpu_gb` 的含义：它是观测负载下的峰值，不是最坏情况上界；
+报告读到它时会在 `## Memory Estimation` 写出该长度，并在它小于 `max_model_len` 时
+告警「长上下文请求会吃掉余量」。旧 plan 没有该字段（反序列化为 `None`），报告不写
+这一行。
+
 **Batch 参数决策**:
 - `max_num_seqs`: 基于并发估算 × headroom，受显存约束（放不下时按显存能容纳的最大值收敛，下限 16；连 16 都放不下才判定该组合不可行，不会因为「并发上限太高」把组合整个丢掉）
 - `max_num_batched_tokens`: 基于 prefill chunk 需求和显存
@@ -293,7 +300,9 @@ class SafeguardEngine:
 - ...
 
 ## Memory Estimation
-- ...
+- ...（KV/峰值显存按 trace 的 P99 上下文估算，因此要写出 `KV cache sizing context: N tokens
+  per sequence`；该长度小于 `max_model_len` 时必须追加告警：显存余量不是最坏情况上界，
+  接近窗口长度的几条并发请求就可能吃光余量）
 
 ## Capacity & Headroom
 - ...

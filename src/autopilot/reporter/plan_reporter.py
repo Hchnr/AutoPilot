@@ -220,6 +220,26 @@ def generate_plan_report(
         lines.append(
             f"- KV cache per token: {result.memory_details.get('kv_cache_per_token_bytes', 0):.0f} bytes"
         )
+    # KV/峰值的估算口径：按 trace 的 P99 上下文预留，而模型可以接受 max_model_len
+    # 那么长的请求。不写出这个数字，「峰值显存 56.5GB、余量 29%」会被当成最坏情况
+    # 的上界，而几条长上下文请求就能把余量吃光（见下面的显式告警）。
+    if plan.kv_sizing_context_tokens is not None:
+        lines.append(
+            f"- KV cache sizing context: {plan.kv_sizing_context_tokens} tokens per "
+            "sequence (P99 input+output of the trace, capped at "
+            f"max_model_len={model.max_model_len})"
+        )
+        if plan.kv_sizing_context_tokens < model.max_model_len:
+            kv_ratio = model.max_model_len / plan.kv_sizing_context_tokens
+            lines.append(
+                f"- ⚠️ **Memory headroom is not a worst-case bound**: it is sized for "
+                f"{plan.kv_sizing_context_tokens}-token sequences, while the model accepts "
+                f"up to {model.max_model_len} tokens. A request near max_model_len holds "
+                f"~{kv_ratio:.1f}× the KV of the assumed sequence, so a handful of "
+                "concurrent long-context requests can exhaust the headroom above and OOM. "
+                "Sizing the KV pool for the long-context share (or capping the served "
+                "context) is a capacity decision this planner does not make"
+            )
     lines.append("")
 
     # Capacity & Headroom
@@ -348,6 +368,14 @@ def generate_plan_report(
         "- Activation memory is assumed negligible relative to model weights and KV cache"
     )
     lines.append("- CUDA graph memory is included in runtime overhead estimate")
+    # KV 与峰值显存按 trace 的 P99 上下文预留，而不是按 max_model_len：不声明
+    # 会让「峰值显存 + 显存余量」被当成最坏情况的上界。
+    lines.append(
+        "- KV cache is sized on the trace's P99 context (see Memory Estimation), not on "
+        "max_model_len: longer requests need proportionally more KV, so the peak-memory "
+        "figure and the memory headroom above are bounds for the observed workload, not "
+        "worst-case guarantees"
+    )
     lines.append(
         "- Communication penalty factors are based on historical profiles, not measured for this specific deployment"
     )

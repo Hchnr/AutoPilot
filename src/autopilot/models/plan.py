@@ -46,6 +46,13 @@ class DeploymentPlan(BaseModel):
     estimated_capacity_headroom: float = 0.0
     # 显存余量 = (gpu_memory - peak_memory) / gpu_memory，越高越安全
     estimated_memory_headroom: float = 0.0
+    # 估算 KV cache / 峰值显存时假设的**单序列上下文长度**。KV 是按 trace 的
+    # P99 上下文（`min(input_p99 + output_p99, max_model_len)`）预留的，而模型本身
+    # 可以接受 max_model_len 那么长的请求。若产物只给「每 token 多少字节」和
+    # 「峰值显存 X GB」，读者无从判断这个峰值对应多长的上下文，也就看不出
+    # 「长请求会吃掉余量」——`estimated_peak_memory_per_gpu_gb` 是典型负载下的
+    # 上界，不是最大值。旧 plan 文件没有该字段，反序列化为 None。
+    kv_sizing_context_tokens: int | None = Field(default=None, ge=1)
     estimated_p95_ttft_ms: float = 0.0
     estimated_p95_itl_ms: float = 0.0
 

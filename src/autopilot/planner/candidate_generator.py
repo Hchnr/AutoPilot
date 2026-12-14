@@ -371,6 +371,10 @@ def generate_candidates(
                                 estimated_hourly_cost=hourly_cost,
                                 estimated_peak_memory_per_gpu_gb=estimated_mem,
                                 gpu_pool_capacity=pool.count,
+                                # 显存峰值是按这个上下文长度算出来的：写进方案，
+                                # 产物才能说明「峰值显存」对应多长的请求（而不是
+                                # 让读者以为它覆盖 max_model_len 的最坏情况）。
+                                kv_sizing_context_tokens=context_len,
                                 # 把规划速率写进方案：reconcile 需要判断观测流量
                                 # 是否还在本方案的适用范围内。
                                 planned_avg_rps=workload.avg_rps,

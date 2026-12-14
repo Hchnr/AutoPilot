@@ -29,7 +29,7 @@ autopilot plan \
 ```
 
 输出：
-- `deployment_plan.yaml` — 推荐配置（TP、PP、精度、Batch 参数、缓存策略，以及生成时该池的可用卡数 `gpu_pool_capacity`，供 reconcile 扩容时与 `maximum_gpu_count` 取小；以及规划速率 `planned_avg_rps` / `planned_peak_rps`，供 reconcile 判断观测流量是否已超出本方案的适用范围）
+- `deployment_plan.yaml` — 推荐配置（TP、PP、精度、Batch 参数、缓存策略，以及生成时该池的可用卡数 `gpu_pool_capacity`，供 reconcile 扩容时与 `maximum_gpu_count` 取小；以及规划速率 `planned_avg_rps` / `planned_peak_rps`，供 reconcile 判断观测流量是否已超出本方案的适用范围；以及显存估算口径 `kv_sizing_context_tokens`，说明「峰值显存」按多长的单序列上下文算出，避免被当成最坏情况上界）
 - `alternatives.json` — 排序后的备选方案及权衡说明
 - `decision_report.md` — 完整推理链
 
@@ -222,7 +222,7 @@ backends:
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 606 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 612 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 ```
 
 静态检查（CI 门禁）：

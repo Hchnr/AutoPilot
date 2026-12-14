@@ -50,6 +50,8 @@
 - Estimated peak memory per GPU: 17.7 GB
 - Model weight per GPU: 7.5 GB
 - KV cache per token: 32768 bytes
+- KV cache sizing context: 5465 tokens per sequence (P99 input+output of the trace, capped at max_model_len=32768)
+- ⚠️ **Memory headroom is not a worst-case bound**: it is sized for 5465-token sequences, while the model accepts up to 32768 tokens. A request near max_model_len holds ~6.0× the KV of the assumed sequence, so a handful of concurrent long-context requests can exhaust the headroom above and OOM. Sizing the KV pool for the long-context share (or capping the served context) is a capacity decision this planner does not make
 
 ## Capacity & Headroom
 
@@ -94,6 +96,7 @@
 
 - Activation memory is assumed negligible relative to model weights and KV cache
 - CUDA graph memory is included in runtime overhead estimate
+- KV cache is sized on the trace's P99 context (see Memory Estimation), not on max_model_len: longer requests need proportionally more KV, so the peak-memory figure and the memory headroom above are bounds for the observed workload, not worst-case guarantees
 - Communication penalty factors are based on historical profiles, not measured for this specific deployment
 - Per-token serving time is assumed to be 20ms/token for decode plus 0.5ms/token for prefill, not measured on this GPU. It drives both the estimated concurrency above and the batch size derived from it (max num seqs ≈ concurrency × 1.5): if real per-token latency is higher, the true concurrency and the batch size needed to serve it are larger than reported, and throughput/SLO estimates below are optimistic
 - End-to-end latency is derived, not measured: the figure above multiplies P95 ITL by the trace's P99 output length (498 tokens) and adds P95 TTFT. p99_e2e_ms in slo.yaml is never used to reject candidates, so a plan can pass every checked constraint and still miss it

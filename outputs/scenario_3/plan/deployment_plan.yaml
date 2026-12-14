@@ -12,6 +12,7 @@ gpu_pool: h800-sxm
 gpu_pool_capacity: 8
 gpu_type: H800-80GB
 kv_cache_dtype: auto
+kv_sizing_context_tokens: 8720
 max_num_batched_tokens: 16384
 max_num_seqs: 16
 pipeline_parallel: 1

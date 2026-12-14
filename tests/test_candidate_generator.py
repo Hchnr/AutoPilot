@@ -132,6 +132,42 @@ class TestCandidateGenerator:
         for c in candidates:
             assert c.gpu_pool_capacity == pools[c.gpu_pool]
 
+    def test_kv_sizing_context_recorded(self, model, cluster, backends, workload, slo):
+        """验证: 方案记录 KV/峰值显存估算所用的单序列上下文长度.
+
+        显存是按 trace 的 P99 上下文（input_p99 + output_p99 = 7000）而不是
+        max_model_len 预留的。方案里不写这个数字，产物就只能给出「每 token 多少
+        字节」，读者无法判断「峰值显存 X GB」对应多长的请求，也就看不出长请求
+        会把这部分余量吃掉。
+        """
+        estimator = MemoryEstimator(model=model)
+        candidates = generate_candidates(
+            model, cluster, backends, workload, estimator, slo
+        )
+        assert candidates
+        for c in candidates:
+            assert c.kv_sizing_context_tokens == 7000
+
+    def test_kv_sizing_context_capped_at_model_window(
+        self, model, cluster, backends, workload, slo
+    ):
+        """验证: P99 上下文超过 max_model_len 时按窗口长度记录（不会写出超窗口值）."""
+        short_model = model.model_copy(update={"max_model_len": 8192})
+        long_workload = workload.model_copy(
+            update={"input_tokens_p99": 30000, "output_tokens_p99": 5000}
+        )
+        candidates = generate_candidates(
+            short_model,
+            cluster,
+            backends,
+            long_workload,
+            MemoryEstimator(model=short_model),
+            slo,
+        )
+        assert candidates
+        for c in candidates:
+            assert c.kv_sizing_context_tokens == 8192
+
     def test_tp_divides_kv_heads(self, model, cluster, backends, workload, slo):
         """验证: TP 必须整除 num_kv_heads."""
         estimator = MemoryEstimator(model=model)
