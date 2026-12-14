@@ -1343,6 +1343,33 @@ class TestFieldValidationErrorMessage:
         with pytest.raises(InputLoadError, match="default_args: 不支持的字段"):
             load_backends(p)
 
+    def test_model_yaml_unsupported_architecture_is_rejected(self, tmp_path):
+        """回归: model.yaml 的 architecture 曾被静默忽略.
+
+        ModelSpec.architecture 是自由字符串、无任何读取点：把它改成 moe 或
+        encoder_decoder，plan 产物与 decoder_only 逐字节相同（零告警），因为
+        KV cache 与权重估算全部按 decoder-only 公式硬编码。架构决定这两项估算
+        是否成立，写了个自动化系统不认识的值必须报错，而不是给出一份看似正常的
+        方案。现在只接受已建模的 decoder_only。
+        """
+        from autopilot.loader import load_model_spec
+
+        p = tmp_path / "model.yaml"
+        p.write_text(
+            "name: x\n"
+            "architecture: moe\n"
+            "parameter_count: 7B\n"
+            "num_layers: 32\n"
+            "hidden_size: 4096\n"
+            "num_attention_heads: 32\n"
+            "num_kv_heads: 8\n"
+            "supported_precisions: [bf16]\n"
+            "max_model_len: 8192\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(InputLoadError, match="不支持的架构: moe"):
+            load_model_spec(p)
+
     def test_many_field_errors_are_truncated(self, tmp_path):
         """回归: 一次报出十几条 pydantic 错误会淹没有效信息，最多列 3 条."""
         from autopilot.loader import load_model_spec

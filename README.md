@@ -165,6 +165,7 @@ TTFT/ITL 阈值优先从 `slo.yaml` 读取（`reconcile --slo`，或复用 plan 
 - 不支持预测性扩容，仅支持反应式调整
 - 未建模 Speculative Decoding 的额外显存开销
 - `p99_e2e_ms` 为保留字段：随 SLO 配置加载并透传到 plan 快照，但当前评分器不将其作为硬约束或评分项（端到端延迟由 TTFT/ITL 约束间接覆盖）
+- 只对 decoder-only 架构建模：`model.yaml` 的 `architecture` 只接受 `decoder_only`，MoE / encoder-decoder 会在加载期报「不支持的架构」
 
 ## 扩展：接入新的 GPU、模型或推理后端
 
@@ -218,7 +219,7 @@ backends:
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 562 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 563 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 ```
 
 静态检查（CI 门禁）：

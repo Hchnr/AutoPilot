@@ -9,6 +9,11 @@ from autopilot.models.backend import VALID_PRECISIONS
 # 参数量字符串：可选小数 + 可选 B 后缀（大小写不敏感），如 "32B"、"0.5B"、"32"
 _PARAM_COUNT_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*[Bb]?\s*$")
 
+# 当前只对 decoder-only 建模：KV cache 按「2 × num_layers × num_kv_heads × head_dim」
+# 估算、权重按 param_count 估算。接受 MoE / encoder-decoder 等其他取值会让产物
+# 看起来正常，实际却完全按 decoder-only 计算，因此加载期直接拒绝。
+SUPPORTED_ARCHITECTURES = ("decoder_only",)
+
 
 def _parse_param_count_billion(value: str) -> float:
     """解析参数量字符串为「十亿」单位浮点数.
@@ -64,6 +69,17 @@ class ModelSpec(BaseModel):
     def validate_parameter_count(cls, v: str) -> str:
         """加载期即校验参数量格式，避免错误推迟到候选生成阶段才暴露."""
         _parse_param_count_billion(v)
+        return v
+
+    @field_validator("architecture")
+    @classmethod
+    def validate_architecture(cls, v: str) -> str:
+        """只接受已建模的架构，避免其他架构被静默按 decoder-only 规划."""
+        if v not in SUPPORTED_ARCHITECTURES:
+            raise ValueError(
+                f"不支持的架构: {v}, 可选: {list(SUPPORTED_ARCHITECTURES)}"
+                "（KV cache 与权重估算均按 decoder-only 建模）"
+            )
         return v
 
     @field_validator("supported_precisions")

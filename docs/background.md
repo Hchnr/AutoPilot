@@ -92,6 +92,10 @@ max_model_len: 32768
 > 已删除：现在写进 `model.yaml` 会在加载期报「不支持的字段」，不会再出现「改了
 > model.yaml 却由 slo.yaml 生效」的静默失效。
 
+> `architecture` 目前只接受 `decoder_only`（可省略，默认即此值）。KV cache 与权重
+> 估算都按 decoder-only 公式硬编码，写 `moe`、`encoder_decoder` 等其他取值会在加载期
+> 报「不支持的架构」，而不是静默按 decoder-only 出一份看起来正常的方案。
+
 ### 2. GPU 资源池
 
 示例：
