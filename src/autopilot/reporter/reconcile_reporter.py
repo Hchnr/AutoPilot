@@ -8,27 +8,47 @@ from autopilot.reconciler.analyzer import MIN_TREND_SAMPLES
 SLO_SOURCE_LABELS = {
     "explicit": "explicit --slo file",
     "snapshot": "plan snapshot (deployment_plan.yaml)",
+    "snapshot_assumed": "built-in default from the plan snapshot",
     "default": "built-in default",
 }
 
 #: 逐字段来源里需要单独说明的阈值 → 展示名
 _THRESHOLD_LABELS = {"p95_ttft_ms": "p95 TTFT", "p95_itl_ms": "p95 ITL"}
 
+#: 「其实是内置默认」的来源取值：据此判定的违反可能根本不成立
+_ASSERTED_ORIGINS = ("snapshot_assumed", "default")
+
 
 def _inherited_thresholds(analysis: dict) -> list[tuple[str, str, float]]:
-    """列出显式 --slo 未写出、因而继承自快照/内置默认的阈值."""
-    if analysis.get("slo_source") != "explicit":
-        return []
+    """列出并非用户声明、只是继承来的阈值.
+
+    两种情形都要列：
+    - 显式 ``--slo`` 只覆盖它写出来的字段，其余沿用快照或内置默认；
+    - plan 快照里的阈值本身可能只是内置默认——plan 阶段明确告警过
+      「slo.yaml 未声明 P95 ITL」，若在 reconcile 侧把它说成「来自 plan 快照」，
+      等于把假设值当成用户声明的目标，据此给出的扩容/缩容建议没人敢照办。
+    """
     sources = analysis.get("slo_threshold_sources") or {}
     thresholds = analysis.get("slo_thresholds") or {}
+    explicit = analysis.get("slo_source") == "explicit"
     inherited = []
     for key, label in _THRESHOLD_LABELS.items():
         origin = sources.get(key)
         value = thresholds.get(key)
         if origin is None or origin == "explicit" or value is None:
             continue
+        # 用户确实在 slo.yaml 声明过、只是这次没写进 --slo 的阈值（origin=snapshot）
+        # 只需在 --slo 语境下解释继承关系；否则它没有歧义，不必逐条啰嗦。
+        if origin == "snapshot" and not explicit:
+            continue
         inherited.append((label, SLO_SOURCE_LABELS.get(str(origin), "unknown"), value))
     return inherited
+
+
+def _asserted_thresholds(analysis: dict) -> bool:
+    """是否有阈值其实是「没人声明过的内置默认」."""
+    sources = analysis.get("slo_threshold_sources") or {}
+    return any(str(origin) in _ASSERTED_ORIGINS for origin in sources.values())
 
 
 def generate_reconcile_report(result: ReconcileResult) -> str:
@@ -125,10 +145,31 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
             parts = ", ".join(
                 f"{label} {value:g}ms ({source})" for label, source, value in inherited
             )
-            lines.append(
-                f"- ℹ️ Thresholds not set by `--slo`: {parts} — inherited, not "
-                "declared by the explicit file; write them in `--slo` to override."
-            )
+            if analysis.get("slo_source") == "explicit":
+                if _asserted_thresholds(analysis):
+                    # 继承来的这个值连 slo.yaml 都没声明过：不是「想改就在 --slo
+                    # 里写一下」这么轻，plan 从一开始就是按默认值选型的。
+                    lines.append(
+                        f"- ⚠️ **Thresholds not set by `--slo`**: {parts} — inherited "
+                        "from the plan rather than declared by the explicit file, and "
+                        "the ones marked as built-in defaults were never declared by "
+                        "anyone: complete `slo.yaml` and re-run `plan` before acting on "
+                        "the violations below."
+                    )
+                else:
+                    lines.append(
+                        f"- ℹ️ Thresholds not set by `--slo`: {parts} — inherited, not "
+                        "declared by the explicit file; write them in `--slo` to override."
+                    )
+            else:
+                # plan 快照里的这个阈值本身来自内置默认（plan 阶段已告警
+                # 「slo.yaml 未声明」），不是用户声明的目标。
+                lines.append(
+                    f"- ⚠️ **Thresholds assumed, never declared**: {parts} — `slo.yaml` "
+                    "never declared them, so the plan itself was selected against these "
+                    "built-in defaults. Any violation/action below is judged against the "
+                    "assumed values, not your actual SLO — verify before acting."
+                )
         # 同一窗口的重复行被合并：连续窗口确认按「窗口」计数，重复行会让一次观测
         # 看起来像多个连续窗口，需说明实际参与判定的窗口数小于原始行数。
         merged_windows = analysis.get("duplicate_windows_merged", 0)

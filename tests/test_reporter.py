@@ -588,6 +588,67 @@ class TestReconcileReporter:
         # 已声明的 TTFT 不应出现在「未写出」清单里
         assert "p95 TTFT 1500ms" not in report
 
+    def test_assumed_snapshot_threshold_flagged_as_never_declared(self):
+        """回归: 快照里的阈值本身只是内置默认时，必须写明「从未被声明」.
+
+        plan 阶段已告警「slo.yaml 未声明 P95 ITL」，但 reconcile 若只写
+        「source: plan snapshot」，45ms 看起来就是用户声明的目标，据此判定的
+        ITL 违反与扩容建议都可能是错的。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 3,
+                "slo_source": "snapshot",
+                "slo_thresholds": {
+                    "p95_ttft_ms": 800.0,
+                    "p95_itl_ms": DEFAULT_P95_ITL_MS,
+                },
+                "slo_threshold_sources": {
+                    "p95_ttft_ms": "snapshot",
+                    "p95_itl_ms": "snapshot_assumed",
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "Thresholds assumed, never declared" in report
+        assert (
+            f"p95 ITL {DEFAULT_P95_ITL_MS:g}ms (built-in default from the plan snapshot)"
+            in report
+        )
+        # 快照里由 slo.yaml 真正声明过的 TTFT 不得被点名
+        assert "p95 TTFT 800ms (built-in default" not in report
+        # 仍有快照，不该退化成「完全没有 SLO 信息」的告警
+        assert "SLO thresholds unknown" not in report
+
+    def test_partial_explicit_over_assumed_snapshot_warns(self):
+        """回归: --slo 缺项继承到的又是内置默认时，提示不能弱化成「想覆盖就写」.
+
+        这份 plan 的 ITL 快照值从未被任何人声明过；只写「未由 --slo 设置」会让
+        运维以为把它抄进 --slo 就对了，而真正要做的是补全 slo.yaml 重跑 plan。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 3,
+                "slo_source": "explicit",
+                "slo_thresholds": {
+                    "p95_ttft_ms": 900.0,
+                    "p95_itl_ms": DEFAULT_P95_ITL_MS,
+                },
+                "slo_threshold_sources": {
+                    "p95_ttft_ms": "explicit",
+                    "p95_itl_ms": "snapshot_assumed",
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "⚠️ **Thresholds not set by `--slo`**" in report
+        assert "never declared by anyone" in report
+        assert "ℹ️ Thresholds not set by `--slo`" not in report
+
     def test_inherited_threshold_from_default_flagged(self):
         """无快照时继承值是「无人声明」的内置默认，必须照样写明来源."""
         result = ReconcileResult(

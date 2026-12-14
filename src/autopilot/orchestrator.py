@@ -21,7 +21,12 @@ from autopilot.loader import (
     load_traffic,
 )
 from autopilot.models import PlanResult, ReconcileResult
-from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS, SloConstraints
+from autopilot.models.slo import (
+    DEFAULT_P95_ITL_MS,
+    DEFAULT_P95_TTFT_MS,
+    SloConstraints,
+    assumed_constraint_fields,
+)
 from autopilot.planner.candidate_generator import generate_candidates
 from autopilot.planner.diagnostics import CandidateDiagnostics
 from autopilot.planner.scorer import score_and_rank
@@ -197,6 +202,14 @@ def plan_workflow(
     # deployment_plan.yaml（附带 SLO 快照，供 reconcile 同源使用）
     plan_data = recommended.model_dump()
     plan_data["slo_snapshot"] = slo.model_dump()
+    # 快照里必须带上「哪些约束其实是内置默认」：SloConstraints 的默认值让没写的
+    # 阈值与写成默认值的阈值在快照里完全一样，下游 reconcile 只能把 45ms 说成
+    # 「来自 plan 快照」。上游 plan 明明已经告警「slo.yaml 未声明 P95 ITL」，
+    # 信息却在交接处丢失，reconcile 又把它当成用户声明的目标去判定违反。
+    # 全部声明时不写该键，产物与旧版一致。
+    assumed = assumed_constraint_fields(slo)
+    if assumed:
+        plan_data["slo_assumed_constraints"] = assumed
     _atomic_write_text(
         output / "deployment_plan.yaml",
         yaml.dump(plan_data, default_flow_style=False, allow_unicode=True),
@@ -239,6 +252,9 @@ def reconcile_workflow(
     # 于是同一份 telemetry 可能因为一个只改 TTFT 的局部覆盖，把真正的 ITL 违反
     # 判成「可接受」，且产物只写「来源：显式 --slo 文件」，看不出 ITL 是假设值。
     snapshot = _load_plan_slo_snapshot(plan_path)
+    # 快照里哪些阈值当年是「slo.yaml 没写、取内置默认」：它们只是被快照原样搬运，
+    # 不是用户声明的目标。旧 plan 产物没有这个键 → 空集合，退回「快照即声明」的旧口径。
+    assumed_in_snapshot = _load_plan_assumed_constraints(plan_path)
     inherited_from = "snapshot" if snapshot is not None else "default"
     constraints: SloConstraints | None = snapshot.constraints if snapshot else None
     slo_source = "default"
@@ -252,12 +268,19 @@ def reconcile_workflow(
         constraints = base.model_copy(update=overrides)
         slo_source = "explicit"
         threshold_sources = {
-            name: ("explicit" if name in overrides else inherited_from)
+            name: (
+                "explicit"
+                if name in overrides
+                else ("snapshot_assumed" if name in assumed_in_snapshot else inherited_from)
+            )
             for name in type(constraints).model_fields
         }
     elif constraints is not None:
         slo_source = "snapshot"
-        threshold_sources = {name: "snapshot" for name in type(constraints).model_fields}
+        threshold_sources = {
+            name: ("snapshot_assumed" if name in assumed_in_snapshot else "snapshot")
+            for name in type(constraints).model_fields
+        }
     # 既无 --slo 又无快照时约束保持 None：此时不存在任何用户声明的 SLO，
     # 不能凭空引入 minimum_capacity_headroom / maximum_gpu_count 这类默认值
     # 参与决策（会把「无卡数预算」变成「预算 16 卡」）。
@@ -389,3 +412,17 @@ def _load_plan_slo_snapshot(plan_path: str):
     except Exception as e:
         logger.warning("解析 plan 中的 slo_snapshot 失败，回退到内置默认阈值: %s", e)
         return None
+
+
+def _load_plan_assumed_constraints(plan_path: str) -> set[str]:
+    """从 deployment_plan.yaml 读取 slo_assumed_constraints（若存在）.
+
+    该键记录 plan 阶段「slo.yaml 没写、实际取内置默认」的约束字段名。缺失即视为
+    没有这类字段（旧产物：快照里的每个阈值都当成用户声明）。
+    """
+    with open(plan_path, encoding="utf-8-sig") as f:
+        data = yaml.safe_load(f) or {}
+    assumed = data.get("slo_assumed_constraints")
+    if not isinstance(assumed, list):
+        return set()
+    return {str(name) for name in assumed}

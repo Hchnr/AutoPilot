@@ -32,6 +32,23 @@ _SLO_SOURCE_TEXT = {
 #: 逐字段来源里需要单独说明的阈值 → 展示名
 _THRESHOLD_LABELS = {"p95_ttft_ms": "p95 TTFT", "p95_itl_ms": "p95 ITL"}
 
+#: 逐字段阈值来源的中文短语（接在「沿用…的 45ms」里）
+_THRESHOLD_ORIGIN_TEXT = {
+    "explicit": "本次 --slo 文件",
+    "snapshot": "plan 快照",
+    "snapshot_assumed": "plan 快照",
+    "default": "内置默认阈值",
+}
+
+#: 「无人声明、只是内置默认」的来源说明（接在「= 45ms（…）」里）
+_THRESHOLD_ASSUMED_TEXT = {
+    "snapshot_assumed": "快照沿用的内置默认值，slo.yaml 从未声明",
+    "default": "内置默认值，从未声明",
+}
+
+#: 「其实是内置默认」的来源取值：据此判定的违反可能根本不成立
+_ASSERTED_THRESHOLD_ORIGINS = ("snapshot_assumed", "default")
+
 #: reconcile_state.json 读不出窗口时的中文说明（取值见 reconciler/state.py）
 _STATE_IGNORED_TEXT = {
     "unreadable": "文件不是合法的 UTF-8 JSON，可能被截断或按其他编码写回",
@@ -42,11 +59,14 @@ _STATE_IGNORED_TEXT = {
 
 
 def _inherited_threshold_note(summary: dict) -> tuple[str, bool] | None:
-    """--slo 未写、因而从快照/内置默认继承的阈值说明.
+    """从快照/内置默认继承（而非用户声明）的阈值说明.
 
-    显式 --slo 只覆盖文件里真正写出的字段，其余沿用 plan 快照（无快照则内置默认）。
-    只在终端写「来源：显式 --slo 文件」会把继承来的值说成用户声明的值：一份只改
-    TTFT 的文件会让 ITL 沿用快照 35ms，运维却以为 35ms 也是这次文件指定的。
+    两种情形都要解释：
+    - 显式 --slo 只覆盖文件里真正写出的字段，其余沿用 plan 快照（无快照则内置默认）。
+      只在终端写「来源：显式 --slo 文件」会把继承来的值说成用户声明的值：一份只改
+      TTFT 的文件会让 ITL 沿用快照 35ms，运维却以为 35ms 也是这次文件指定的；
+    - plan 快照里的某个阈值可能本身就是内置默认（plan 阶段已告警「slo.yaml 未声明
+      P95 ITL」）。此时终端只写「来源：plan 快照」等于把假设值当成用户声明的目标。
 
     Returns:
         (说明文本, 是否为「无人声明过」的内置默认) —— 来自内置默认时判定依据可能
@@ -54,23 +74,56 @@ def _inherited_threshold_note(summary: dict) -> tuple[str, bool] | None:
     """
     sources = summary.get("slo_threshold_sources") or {}
     thresholds = summary.get("slo_thresholds") or {}
-    if summary.get("slo_source") != "explicit":
+    explicit = summary.get("slo_source") == "explicit"
+    if not explicit and summary.get("slo_source") != "snapshot":
         return None
-    inherited = [
-        (label, sources[key], thresholds.get(key))
-        for key, label in _THRESHOLD_LABELS.items()
-        if key in sources and sources[key] != "explicit" and thresholds.get(key) is not None
-    ]
+    inherited = []
+    for key, label in _THRESHOLD_LABELS.items():
+        origin = sources.get(key)
+        value = thresholds.get(key)
+        if origin is None or origin == "explicit" or value is None:
+            continue
+        # 用户确实声明过（只是这次没写进 --slo）的阈值没有歧义，只在 --slo 语境下
+        # 解释继承关系即可；「其实是内置默认」的才必须点名。
+        if origin == "snapshot" and not explicit:
+            continue
+        inherited.append((label, str(origin), value))
     if not inherited:
         return None
-    parts = [
-        f"{label}（沿用{_SLO_SOURCE_TEXT.get(origin, '未知来源')}的 {value:g}ms）"
-        for label, origin, value in inherited
-    ]
-    assumed = any(origin == "default" for _, origin, _ in inherited)
-    note = (
-        "--slo 文件未写出 " + "、".join(parts) + "：判定用的是上述继承阈值，"
-        "并非本次文件声明，如需覆盖请在 --slo 中显式写出"
+    if explicit:
+        parts = [
+            (
+                f"{label}（沿用 {_THRESHOLD_ORIGIN_TEXT[origin]}的 {value:g}ms）"
+                if origin == "snapshot"
+                else f"{label} = {value:g}ms（{_THRESHOLD_ASSUMED_TEXT.get(origin, '未知来源')}）"
+            )
+            for label, origin, value in inherited
+        ]
+        if any(origin in _ASSERTED_THRESHOLD_ORIGINS for _, origin, _ in inherited):
+            # 继承来的值连 slo.yaml 都没写过：不是「想覆盖就写进 --slo」这么轻，
+            # plan 阶段本身就是按内置默认值选型的。
+            tail = (
+                "：判定用的是上述阈值，都不是本次文件声明的，"
+                "标为内置默认的更是从未被声明过，请先补全 slo.yaml 再重跑 plan"
+            )
+        else:
+            tail = (
+                "：判定用的是上述继承阈值，并非本次文件声明，如需覆盖请在 --slo 中显式写出"
+            )
+        note = "--slo 文件未写出 " + "、".join(parts) + tail
+    else:
+        # 快照里的值本身就是内置默认，写成「沿用 plan 快照的 45ms」会再套一层
+        # 「的」，也不足以说明「没人声明过」，这里直接把取值和出处并列。
+        parts = [
+            f"{label} = {value:g}ms（{_THRESHOLD_ASSUMED_TEXT.get(origin, '未知来源')}）"
+            for label, origin, value in inherited
+        ]
+        note = (
+            "plan 快照里的 " + "、".join(parts) + "：这些阈值从未被声明过，"
+            "plan 阶段就是按内置默认值选型，违反判定也可能不成立，请补全 slo.yaml 后重跑"
+        )
+    assumed = any(
+        origin in _ASSERTED_THRESHOLD_ORIGINS for _, origin, _ in inherited
     )
     return note, assumed
 

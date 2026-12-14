@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 596 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 600 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -31,7 +31,7 @@ python -m mypy  # 类型检查门禁
 | 决策优先级与 SLO 同源 | test_reconciler | OOM 优先、自定义 SLO 阈值、风险分级单一来源、OOM/KV 临界在并发下限时升级为降 KV/换池（不静默无操作）；达 GPU 上限时 TP 为偶数才减半，奇数 TP 改换池（避免给出 KV head 无法均分的非法 TP）；减半后显存约翻倍放不下（占用 >50%）时不给 change_tp 改换池；换池建议的 reason 引用生效 KV dtype（int4/int8/fp8），不误称 fp8 |
 | 错误率健康判定 | test_reconciler | 平均错误率 > 5% 判为异常；边界/缺字段保守；高错误率不产出配置操作 |
 | 不可操作信号披露 | test_reconciler + test_reporter + test_cli + test_e2e | KV 偏高但 dtype 已最低占用、GPU 低利用但副本数已为 1 时标记而非静默；两标记可同时成立且 CLI/decision_log 逐条输出，不合并也不退化为「可接受范围」；错误率偏高/冷却期压制等提示彼此独立，可同时输出（错误率 37% + KV 92% 时 KV 容量风险不被吞掉）；提示不被同周期动作掩盖——错误率 37% 同时给出降并发建议时，CLI 与 decision_log 仍输出「错误率偏高」并说明动作只针对延迟/SLO 信号（`## Unresolved Signals`）；无动作时「延迟指标正常」这句话本身也是前提判断：错误率 37% 与「TTFT 违反 2 窗口（未达阈值）」「冷却期压制」「KV 无自动手段」同时成立时不得再写「延迟正常」，只有错误率单独成立时才保留该说法；「无自动缓解手段」只在候选列表里没有任何真正降显存的建议时成立（KV 96% + fp8 权重同时给出 `max_num_seqs 128 → 96` 时不得再声称 `no automated relief available`，被冷却压制的缓解手段也不算「不存在」） |
-| 阈值来源透明 | test_cli + test_e2e + test_reporter | 无 --slo/快照时标记 slo_source=default 并告警；有快照时标记 snapshot 不告警；CLI 与报告每次都输出生效阈值 + 来源（explicit/snapshot/default 三态各有用例），旧产物缺 slo_thresholds 时不编造阈值行；显式 `--slo` 只覆盖文件里写出的字段，其余**逐字段**沿用快照/内置默认（只改 TTFT 的文件不得把 ITL 退回内置默认 45ms 而漏掉真实违反），继承来的阈值在终端与 decision_log 里单独标注来源；`plan` 阶段同样区分「声明值」与「内置默认值」：`slo.yaml` 漏写的六项约束凡取默认值都要在终端（`⚠️ slo.yaml 未声明 …`）与报告（`Assumed from built-in defaults` + `## Unverified Assumptions` 里的过度/不足预留后果）点名，已声明的字段不得混进清单 |
+| 阈值来源透明 | test_cli + test_e2e + test_reporter | 无 --slo/快照时标记 slo_source=default 并告警；有快照时标记 snapshot 不告警；CLI 与报告每次都输出生效阈值 + 来源（explicit/snapshot/default 三态各有用例），旧产物缺 slo_thresholds 时不编造阈值行；显式 `--slo` 只覆盖文件里写出的字段，其余**逐字段**沿用快照/内置默认（只改 TTFT 的文件不得把 ITL 退回内置默认 45ms 而漏掉真实违反），继承来的阈值在终端与 decision_log 里单独标注来源；`plan` 阶段同样区分「声明值」与「内置默认值」：`slo.yaml` 漏写的六项约束凡取默认值都要在终端（`⚠️ slo.yaml 未声明 …`）与报告（`Assumed from built-in defaults` + `## Unverified Assumptions` 里的过度/不足预留后果）点名，已声明的字段不得混进清单；**这份出处要随 plan 产物传下去**——`deployment_plan.yaml` 记录 `slo_assumed_constraints`，reconcile 侧逐字段来源区分 `snapshot` 与 `snapshot_assumed`，后者在终端按 ⚠️ 输出、报告写 `Thresholds assumed, never declared`，旧产物（无该键）仍按 `snapshot` 处理 |
 | 高风险操作识别 | test_safeguards + test_cli | 各类操作风险分级；需重启的操作在 CLI 摘要与 decision_log.md 两处都点明（热更新的 scale 操作不出现该标记） |
 | CLI 入口 | test_cli | version/plan(dry-run)/reconcile/错误输入/输出路径为文件或不可写目录/空 telemetry 区分「无数据」与「无需调整」/冷却期压制不报「可接受范围」/错误率偏高不报「可接受范围」/错误率偏高与降并发建议同现时两者都要输出/同一窗口重复行时披露合并条数且不误报调整/未达确认阈值报「确认中」不报「可接受范围」/利用率偏低未达 5 窗也报「确认中」/状态文件为未来窗口时披露「冷却历史被丢弃」/错误率偏高与「TTFT 违反 2 窗口」同现时不得打印「延迟指标正常」（旧实现同屏自相矛盾）/推荐方案置信度与画像来源说明（精确匹配时说明来源，缩放/默认时必须追加压测验证提示）/`-v`/`-vv` 日志级别 |
 | 输入读取失败路径 | test_loader + test_reconciler | 目录/非法 JSONL 行/非 UTF-8 编码（GBK、二进制垃圾）传入时抛 InputLoadError，CLI 无 traceback；UTF-16/UTF-32 BOM 报错时点名具体编码并提示另存为 UTF-8；UTF-8 BOM 与 `\r` 单换行被容忍且 YAML/JSONL 行为一致；状态文件被写坏成非 UTF-8 时按无历史状态降级 |
@@ -358,6 +358,8 @@ python -m mypy  # 类型检查门禁
 | `test_scale_up_at_budget_rejects_tp_halving_that_would_oom` / `..._keeps_tp_halving_when_memory_fits` / `..._keeps_tp_halving_for_legacy_plan`（test_reconciler） | 扩容撞上限时，「TP 减半」建议必须先过显存关：已占 80%（headroom=0.2）时减半约 160% → 改建议换更大显存池并写明占用百分比；已占 40% 时仍给 change_tp；旧产物缺显存字段时保留原建议（未知即不阻断） |
 | `test_scale_up_at_budget_uses_observed_kv_over_stale_plan_estimate`（test_reconciler） | 回归：plan 快照说「放得下」（headroom=0.6，减半后 80%）但观测 `avg_kv` 已达 60% 时，仍必须判否——TP 减半令每卡 KV 需求翻倍到 120%，必然 OOM。改建议换更大显存池，理由写 `observed KV cache utilization 60%` 而不是 plan 估计；否则报告会一边告警 KV 偏高一边建议放大 KV 占用 |
 | `test_scale_up_over_budget_does_not_claim_scaled_to_limit` / `..._pool_change_asks_to_raise_budget`（test_reconciler） | 回归：当前占用（2 副本 × TP4 = 8 卡）大于 `maximum_gpu_count=4` 时，理由必须写 `already uses 8 GPUs, above the GPU budget of 4` 而不是自相矛盾的 `8/4 GPUs used`；若因减半 TP 会 OOM 而改建议换池，还要写明「换池不改卡数，预算本身要调」 |
+| `test_plan_records_assumed_constraints_for_reconcile` / `test_complete_slo_plan_not_flagged_as_assumed`（test_cli） | 回归：`plan` 已告警「slo.yaml 未声明 P95 ITL」，但 `slo_snapshot` 里的 45ms 与显式声明毫无区别，reconcile 只能写「来源：plan 快照」，把内置默认当成用户声明的目标。现在 plan 产物多写 `slo_assumed_constraints`（只列未声明字段），reconcile 终端输出 ⚠️「plan 快照里的 p95 ITL = 45ms（快照沿用的内置默认值，slo.yaml 从未声明）…从未被声明过」，`decision_log.md` 写 `Thresholds assumed, never declared` + `built-in default from the plan snapshot`；六项齐全时既不写该键也不误报 |
+| `test_assumed_snapshot_threshold_flagged_as_never_declared` / `test_partial_explicit_over_assumed_snapshot_warns`（test_reporter） | 报告侧：逐字段来源新增 `snapshot_assumed`，与「用户声明过的快照值」分开；显式 `--slo` 缺项又继承到这种假设值时，提示从 ℹ️「未由 --slo 设置」升级为 ⚠️「never declared by anyone」，指向补全 `slo.yaml` 重跑 `plan` |
 | `test_current_deployment_shows_pp_and_pool_capacity` / `test_current_deployment_omits_capacity_for_legacy_plan`（test_reporter） | `Current Deployment` 必须列出 PP 与 GPU 池容量（总卡数 = 副本 × TP × PP，扩容上限取预算/池容量较小者）；旧产物无 `gpu_pool_capacity` 时不写该行 |
 | `test_concurrency_uses_documented_per_token_serving_time`（test_workload_analyzer） | 并发估算可被 `ASSUMED_DECODE_MS_PER_TOKEN` / `ASSUMED_PREFILL_MS_PER_TOKEN` 精确复现，且这两个对外披露的数值固定为 20ms / 0.5ms——改常量必须同步报告与文档 |
 | `test_concurrency_line_states_serving_time_assumption` / `test_unverified_assumptions_disclose_per_token_serving_time`（test_reporter） | 并发数字旁必须写明「按 20ms decode + 0.5ms prefill 假设推得」，`## Unverified Assumptions` 必须说明该假设同时决定 `max_num_seqs`（并发 × 1.5）以及真实延迟更高时批量与并发都会更大 |

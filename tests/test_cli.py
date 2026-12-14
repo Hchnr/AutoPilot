@@ -660,6 +660,78 @@ class TestCli:
             in result.output
         )
 
+    def test_plan_records_assumed_constraints_for_reconcile(self, tmp_path):
+        """回归: slo.yaml 未声明的阈值要随 plan 产物把出处带给 reconcile.
+
+        plan 终端已经告警「slo.yaml 未声明 P95 ITL」，但 deployment_plan.yaml 的
+        slo_snapshot 与显式声明毫无区别，reconcile 只能写「来源：plan 快照」，
+        把内置默认 45ms 当成用户声明的目标去判定违反。
+        """
+        slo = tmp_path / "slo.yaml"
+        slo.write_text(
+            "objective:\n"
+            "  primary: minimize_hourly_cost\n"
+            "constraints:\n"
+            "  p95_ttft_ms: 800\n",
+            encoding="utf-8",
+        )
+        out = tmp_path / "plan"
+        args = _plan_args(str(out))
+        args[args.index("--slo") + 1] = str(slo)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        plan_text = (out / "deployment_plan.yaml").read_text(encoding="utf-8")
+        assert "slo_assumed_constraints:" in plan_text
+        assumed_line = plan_text.split("slo_assumed_constraints:", 1)[1].split(
+            "\n", 2
+        )[1]
+        assert "p95_itl_ms" in assumed_line
+        assert "p95_ttft_ms" not in assumed_line
+
+        recon = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(EXAMPLES / "telemetry.jsonl"),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert recon.exit_code == 0, recon.output
+        assert "从未被声明过" in recon.output
+        assert "⚠️" in recon.output
+        log = (tmp_path / "recon" / "decision_log.md").read_text(encoding="utf-8")
+        assert "Thresholds assumed, never declared" in log
+        assert f"p95 ITL {DEFAULT_P95_ITL_MS:g}ms (built-in default from the plan snapshot)" in log
+
+    def test_complete_slo_plan_not_flagged_as_assumed(self, tmp_path):
+        """对照: 六项齐全的 slo.yaml 不该写 slo_assumed_constraints，也不误报."""
+        out = tmp_path / "plan"
+        result = CliRunner().invoke(main, _plan_args(str(out)))
+        assert result.exit_code == 0, result.output
+        plan_text = (out / "deployment_plan.yaml").read_text(encoding="utf-8")
+        assert "slo_assumed_constraints" not in plan_text
+
+        recon = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(EXAMPLES / "telemetry.jsonl"),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert recon.exit_code == 0, recon.output
+        assert "从未被声明过" not in recon.output
+        log = (tmp_path / "recon" / "decision_log.md").read_text(encoding="utf-8")
+        assert "Thresholds assumed, never declared" not in log
+
     def test_reconcile_no_default_warning_with_snapshot(self, tmp_path):
         """对照: plan 自带 slo_snapshot 时不得出现默认阈值告警."""
         plan_out = tmp_path / "plan"
@@ -877,7 +949,7 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert f"p95 ITL ≤ {DEFAULT_P95_ITL_MS:g}ms" in result.output
         assert "⚠️" in result.output
-        assert "内置默认阈值" in result.output
+        assert "内置默认值，从未声明" in result.output
 
     def test_corrupt_state_file_warns_instead_of_silently_dropping_cooldown(
         self, tmp_path

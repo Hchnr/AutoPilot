@@ -156,7 +156,7 @@ Reconciler 监控运行时 Telemetry 并决定是否调整：
 - **单次单操作** — 每个周期只允许一个调整
 - **显式优先级** — OOM > KV 临界 > SLO 违反 > KV 偏高 > GPU 低利用
 
-TTFT/ITL 阈值优先从 `slo.yaml` 读取（`reconcile --slo`，或复用 plan 输出中 `deployment_plan.yaml` 的 `slo_snapshot`），保证 plan 与 reconcile 使用同源 SLO。`--slo` 只覆盖文件里写出的字段，其余字段沿用 `slo_snapshot`（无快照才用内置默认），继承来的阈值会在终端与 `decision_log.md` 里单独标出来源——一份只改 TTFT 的局部覆盖不会把 ITL 阈值悄悄退回默认值。`plan` 阶段同样会点出 `slo.yaml` 漏写、因而按内置默认值过滤候选的约束（`⚠️ slo.yaml 未声明 …`，报告里是 `Assumed from built-in defaults`）：这些数字直接决定卡数与成本，不能当成用户自己声明的目标。
+TTFT/ITL 阈值优先从 `slo.yaml` 读取（`reconcile --slo`，或复用 plan 输出中 `deployment_plan.yaml` 的 `slo_snapshot`），保证 plan 与 reconcile 使用同源 SLO。`--slo` 只覆盖文件里写出的字段，其余字段沿用 `slo_snapshot`（无快照才用内置默认），继承来的阈值会在终端与 `decision_log.md` 里单独标出来源——一份只改 TTFT 的局部覆盖不会把 ITL 阈值悄悄退回默认值。`plan` 阶段同样会点出 `slo.yaml` 漏写、因而按内置默认值过滤候选的约束（`⚠️ slo.yaml 未声明 …`，报告里是 `Assumed from built-in defaults`）：这些数字直接决定卡数与成本，不能当成用户自己声明的目标。这份出处会随产物传到 reconcile（`deployment_plan.yaml` 里的 `slo_assumed_constraints`）：快照里的默认值再次被复用时，终端与报告都会写明「从未被声明过」，而不是笼统标成「来源：plan 快照」。
 
 详见：[docs/closed-loop-control.md](docs/closed-loop-control.md)
 
@@ -222,7 +222,7 @@ backends:
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 596 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 600 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 ```
 
 静态检查（CI 门禁）：

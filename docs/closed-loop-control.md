@@ -40,7 +40,9 @@ Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。�
 >
 > **阈值来源必须透明。** CLI 与 `decision_log.md` 每次都输出实际生效的阈值与来源，例如 `SLO thresholds applied: p95 TTFT ≤ 800ms, p95 ITL ≤ 45ms (source: plan snapshot (deployment_plan.yaml))`。判定语句（「TTFT SLO 连续 3 个窗口违反」）如果不带阈值就无法复核：同一份 telemetry 在快照 800ms 与显式 `--slo` 2000ms 下结论完全相反。退化为内置默认时还会额外告警「本次使用内置默认阈值」，因为此时判定基于假设的 800/45ms——若部署真实 SLO 更宽松（如 2000ms），正常窗口会被误判为违反并给出错误扩容建议，需人工复核后再执行。`analysis_summary.slo_source` 取值 `explicit`/`snapshot`/`default`，`analysis_summary.slo_thresholds` 记录生效数值。
 >
-> **显式 `--slo` 只覆盖它写出的字段。** 合并顺序是「逐字段」的：`--slo` 文件里出现的字段优先，其余字段沿用 `slo_snapshot`，没有快照才用内置默认。曾经的实现是整体替换——一份只写 `p95_ttft_ms` 的文件会让 ITL 悄悄退回内置默认 45ms，而快照里写的是 30ms；实测 40ms 的真实 ITL 违反因此被判成「在可接受范围内」，扩容建议直接消失。继承来的阈值由 `analysis_summary.slo_threshold_sources` 逐字段记录（`explicit`/`snapshot`/`default`），终端与 `decision_log.md` 会单独标注（`Thresholds not set by --slo: ...`），来自内置默认时按告警输出。
+> **显式 `--slo` 只覆盖它写出的字段。** 合并顺序是「逐字段」的：`--slo` 文件里出现的字段优先，其余字段沿用 `slo_snapshot`，没有快照才用内置默认。曾经的实现是整体替换——一份只写 `p95_ttft_ms` 的文件会让 ITL 悄悄退回内置默认 45ms，而快照里写的是 30ms；实测 40ms 的真实 ITL 违反因此被判成「在可接受范围内」，扩容建议直接消失。继承来的阈值由 `analysis_summary.slo_threshold_sources` 逐字段记录（`explicit`/`snapshot`/`snapshot_assumed`/`default`），终端与 `decision_log.md` 会单独标注（`Thresholds not set by --slo: ...`），来自内置默认时按告警输出。
+>
+> **快照里的阈值也可能是「没人声明过」的默认值。** `plan` 阶段已告警 `slo.yaml 未声明 P95 ITL`，但若只把 45ms 写进 `slo_snapshot`，reconcile 侧就只能写「来源：plan 快照」，读起来像用户自己声明的目标——据此判定的 ITL 违反与扩容建议都不会有人敢照办。因此 `plan` 在 `deployment_plan.yaml` 里额外写 `slo_assumed_constraints`（仅列出未声明的字段名，不影响既有产物），reconcile 据此把逐字段来源标成 `snapshot_assumed`：终端输出 `⚠️ plan 快照里的 p95 ITL = 45ms（快照沿用的内置默认值，slo.yaml 从未声明）…请补全 slo.yaml 后重跑`，`decision_log.md` 输出 `Thresholds assumed, never declared`。旧产物没有这个键，一律按 `snapshot` 处理，不会误报。
 
 > **plan 阶段同样区分「声明值」与「默认值」。** `SloConstraints` 每个字段都有默认值，所以 `slo.yaml` 漏写 TTFT 时规划器仍会按 800ms 过滤候选，报告却写成 `SLO: P95 TTFT ≤ 800ms`，读起来与用户写的一模一样。现在 `plan` 用 `model_fields_set` 判断哪些约束是文件里真正写出的，其余在终端输出 `⚠️ slo.yaml 未声明 …（候选按这些内置默认值过滤）`、在 `decision_report.md` 的 Resource Constraints 里输出 `Assumed from built-in defaults`，并在 `## Unverified Assumptions` 说明两种后果：真实 SLO 更宽松 → 过度预留多买卡；更严格 → 推荐方案本身不达标而报告逐项写着「已满足」。
 

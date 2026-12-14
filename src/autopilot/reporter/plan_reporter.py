@@ -12,6 +12,7 @@ from autopilot.models import (
     SloConfig,
     WorkloadSummary,
 )
+from autopilot.models.slo import assumed_constraint_fields
 
 
 def confidence_level(confidence: float) -> str:
@@ -51,10 +52,12 @@ def assumed_constraints(slo: SloConfig) -> list[str]:
     内置默认。真实 SLO 更宽松时方案被过度预留（多买卡），更严格时方案本身不达标
     而报告仍在自夸满足 SLO——两种都需要读者知道「这个数字不是你要的」。
     """
-    declared = slo.constraints.model_fields_set
+    # 「没写」的判定收在 models/slo.py 一处：reconcile 侧「快照里哪些阈值其实
+    # 是内置默认」读的是同一个函数，避免两边口径漂移。
+    assumed_fields = set(assumed_constraint_fields(slo))
     assumed: list[str] = []
     for name, label, unit in _CONSTRAINT_FIELDS:
-        if name in declared:
+        if name not in assumed_fields:
             continue
         value = getattr(slo.constraints, name)
         if unit == "ms":

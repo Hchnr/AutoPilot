@@ -77,3 +77,14 @@ class SloConfig(BaseModel):
 
     objective: SloObjective
     constraints: SloConstraints
+
+
+def assumed_constraint_fields(slo: SloConfig) -> list[str]:
+    """列出 slo.yaml 未显式声明、因而取内置默认值的约束字段名（按定义顺序）.
+
+    字段默认值让「没写」与「写成默认值」在内存里长得完全一样：``model_dump()`` 之后
+    两者输出同一个数字。需要把这个区别带到下游（plan 产物 → reconcile 判定）的地方，
+    都必须用这里返回的字段名，而不是比对数值。
+    """
+    declared = slo.constraints.model_fields_set
+    return [name for name in type(slo.constraints).model_fields if name not in declared]
