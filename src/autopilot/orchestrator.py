@@ -22,6 +22,7 @@ from autopilot.loader import (
 )
 from autopilot.models import PlanResult, ReconcileResult
 from autopilot.planner.candidate_generator import generate_candidates
+from autopilot.planner.diagnostics import CandidateDiagnostics
 from autopilot.planner.scorer import score_and_rank
 from autopilot.reconciler.analyzer import analyze_telemetry
 from autopilot.reconciler.decision_engine import (
@@ -107,6 +108,7 @@ def plan_workflow(
                 model.name, len(cluster.gpu_pools), len(backends.backends))
 
     # 4. 生成候选方案
+    diagnostics = CandidateDiagnostics()
     candidates = generate_candidates(
         model=model,
         cluster=cluster,
@@ -115,6 +117,7 @@ def plan_workflow(
         memory_estimator=memory_estimator,
         slo=slo,
         profile_lookup=profile_lookup,
+        diagnostics=diagnostics,
     )
     logger.info("生成候选方案: %d 个", len(candidates))
 
@@ -125,11 +128,18 @@ def plan_workflow(
         slo=slo,
         profile_lookup=profile_lookup,
         cluster=cluster,
+        diagnostics=diagnostics,
     )
 
     # 6. 构造结果
     if not ranked:
-        raise RuntimeError("无法生成任何可行部署方案，请检查约束条件")
+        # 只报「请检查约束条件」无法指导处置：显存放不下要换池/换精度，池卡数不够要加卡，
+        # SLO 不达标要放宽阈值或加副本，三者动作完全不同。
+        detail = diagnostics.describe()
+        message = "无法生成任何可行部署方案"
+        if detail:
+            message += f"：{detail}"
+        raise RuntimeError(message)
 
     recommended = ranked[0]
     alternatives = ranked[1:4]  # top 2-3 备选

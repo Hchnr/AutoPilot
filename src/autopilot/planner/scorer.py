@@ -17,6 +17,7 @@ from autopilot.planner.candidate_generator import (
     _decide_max_num_seqs,
     _max_num_seqs_tier_cap,
 )
+from autopilot.planner.diagnostics import CandidateDiagnostics
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +153,7 @@ def score_and_rank(
     slo: SloConfig,
     profile_lookup: ProfileLookup,
     cluster: ClusterSpec,
+    diagnostics: CandidateDiagnostics | None = None,
 ) -> list[DeploymentPlan]:
     """对候选方案评分并排序.
 
@@ -163,6 +165,8 @@ def score_and_rank(
 
     排序: 综合分降序 → 显存余量降序（同分时更安全者优先）
     → secondary objective 打破残余平局。实际行为等价的候选会被去重。
+
+    ``diagnostics`` 记录各类硬约束淘汰数，供「无可行方案」时给出瓶颈分布。
     """
     scored: list[DeploymentPlan] = []
     constraints = slo.constraints
@@ -180,6 +184,8 @@ def score_and_rank(
 
         # 硬约束: SLO（无论置信度高低都必须满足，低置信度只降分不免检）
         if est_ttft > constraints.p95_ttft_ms:
+            if diagnostics is not None:
+                diagnostics.rejected_ttft += 1
             logger.debug(
                 "方案淘汰(TTFT超SLO): pool=%s tp=%d ttft=%.0f>%.0f",
                 plan.gpu_pool,
@@ -189,6 +195,8 @@ def score_and_rank(
             )
             continue
         if est_itl > constraints.p95_itl_ms:
+            if diagnostics is not None:
+                diagnostics.rejected_itl += 1
             logger.debug(
                 "方案淘汰(ITL超SLO): pool=%s tp=%d itl=%.0f>%.0f",
                 plan.gpu_pool,
@@ -220,6 +228,8 @@ def score_and_rank(
 
         # 容量余量硬约束
         if headroom < constraints.minimum_capacity_headroom:
+            if diagnostics is not None:
+                diagnostics.rejected_capacity += 1
             logger.debug(
                 "方案淘汰(容量余量不足): pool=%s tp=%d headroom=%.2f<%.2f",
                 plan.gpu_pool,
@@ -274,6 +284,8 @@ def score_and_rank(
         return (p.score, p.estimated_memory_headroom, secondary)
 
     scored.sort(key=_sort_key, reverse=True)
+    if diagnostics is not None:
+        diagnostics.passed = len(scored)
 
     # 去重：仅 kv_cache_dtype 不同但实际行为等价的候选（如 fp8 权重下 auto≡fp8）
     passed = len(scored)

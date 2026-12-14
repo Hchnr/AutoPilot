@@ -172,6 +172,13 @@ for gpu_pool in cluster.gpu_pools:
 3. 去除实际行为等价的重复候选（如 fp8 权重下 `kv_cache_dtype` auto≡fp8）
 4. 输出 top-1 为推荐方案，top-2/3 为备选
 
+**无解时报出淘汰分布**: 生成器与评分器把各剪枝原因分别计数（`CandidateDiagnostics`，见
+`src/autopilot/planner/diagnostics.py`），当所有候选都被淘汰时，报错从「请检查约束条件」改为带上
+「共评估 N 个组合，a 个 TP×PP 超过池可用卡数，b 个显存放不下，c 个质量保持率低于下限，
+d 个连 1 副本都超出 maximum_gpu_count，e 个 TTFT 超 SLO，f 个 ITL 超 SLO，g 个容量余量低于下限」
+（为 0 的项不出现）。这几类原因对应完全不同的处置动作：换池/加卡、换精度、放宽质量下限、
+提高 GPU 预算、放宽延迟阈值。每个候选只计入最先命中的原因，因此各项之和不超过评估总数。
+
 ### 4.6 Profile 查询与缺失处理 (`src/autopilot/estimator/profile_lookup.py`)
 
 **查找策略**:

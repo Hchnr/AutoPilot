@@ -635,6 +635,10 @@ class TestCliErrors:
         result = CliRunner().invoke(main, args)
         assert result.exit_code != 0
         assert "无法生成任何可行部署方案" in result.output
+        # 回归: 不能只说「请检查约束条件」，须给出淘汰分布（显存放不下）,否则
+        # 运维无从判断该换池、加卡还是放宽 SLO
+        assert "共评估" in result.output
+        assert "显存放不下" in result.output
         # 不应泄漏 traceback
         assert "Traceback" not in result.output
 

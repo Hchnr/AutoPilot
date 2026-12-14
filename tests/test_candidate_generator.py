@@ -723,13 +723,15 @@ class TestDivisibilityGuards:
         )
 
     @staticmethod
-    def _backends(tp_values: list, pp_values: list) -> BackendsConfig:
+    def _backends(
+        tp_values: list, pp_values: list, kv_dtypes: tuple[str, ...] = ("auto",)
+    ) -> BackendsConfig:
         return BackendsConfig.from_dict(
             {
                 "backends": {
                     "vllm": {
                         "supported_precisions": ["bf16"],
-                        "supported_kv_cache_dtypes": ["auto"],
+                        "supported_kv_cache_dtypes": list(kv_dtypes),
                         "tp_values": tp_values,
                         "pp_values": pp_values,
                         "features": {"prefix_cache": False, "chunked_prefill": False},
@@ -751,6 +753,27 @@ class TestDivisibilityGuards:
         assert cands, "tp=1 基线候选不应为空"
         assert {c.tensor_parallel for c in cands} == {1}
 
+    def test_divisibility_pruning_is_counted(self, cluster, workload, slo):
+        """回归: 整除剪枝要计入诊断，否则无解时说不清是卡在哪种约束上."""
+        from autopilot.planner.diagnostics import CandidateDiagnostics
+
+        diagnostics = CandidateDiagnostics()
+        cands = generate_candidates(
+            self._model(),
+            cluster,
+            self._backends([1, 3], [1]),
+            workload,
+            MemoryEstimator(self._model()),
+            slo,
+            diagnostics=diagnostics,
+        )
+        assert cands
+        # tp=3 在两个 GPU 池各命中一次整除守卫
+        assert diagnostics.skipped_tp_indivisible == 2
+        assert diagnostics.generated == len(cands)
+        assert diagnostics.considered > diagnostics.generated
+        assert "TP 无法整除 num_kv_heads" in diagnostics.describe()
+
     def test_pp_not_dividing_layers_excluded(self, cluster, workload, slo):
         """num_layers=28 时 pp=3 不整除，其组合不得出现在候选中."""
         cands = generate_candidates(
@@ -763,6 +786,83 @@ class TestDivisibilityGuards:
         )
         assert cands, "pp=1 基线候选不应为空"
         assert {c.pipeline_parallel for c in cands} == {1}
+
+    def test_layers_indivisible_pruning_is_counted(self, cluster, workload, slo):
+        """回归: PP 不整除层数的剪枝也要计入诊断（每种原因分别可追溯）."""
+        from autopilot.planner.diagnostics import CandidateDiagnostics
+
+        diagnostics = CandidateDiagnostics()
+        cands = generate_candidates(
+            self._model(),
+            cluster,
+            self._backends([1], [1, 3]),
+            workload,
+            MemoryEstimator(self._model()),
+            slo,
+            diagnostics=diagnostics,
+        )
+        assert cands
+        # pp=3 在两个 GPU 池各命中一次层数守卫
+        assert diagnostics.skipped_layers_indivisible == 2
+        assert "PP 无法整除 num_layers" in diagnostics.describe()
+
+    def test_pool_capacity_pruning_is_counted(self, workload, slo):
+        """回归: 单副本卡数超过池可用卡数要单独计数（对应处置是换池/加卡）."""
+        from autopilot.planner.diagnostics import CandidateDiagnostics
+
+        small_pool = ClusterSpec(
+            gpu_pools=[
+                GpuPool(
+                    id="tiny",
+                    gpu_type="L40S-48GB",
+                    count=2,
+                    memory_gb=48,
+                    topology="pcie",
+                    hourly_cost_per_gpu=1.5,
+                )
+            ]
+        )
+        diagnostics = CandidateDiagnostics()
+        cands = generate_candidates(
+            self._model(),
+            small_pool,
+            self._backends([4], [1]),
+            workload,
+            MemoryEstimator(self._model()),
+            slo,
+            diagnostics=diagnostics,
+        )
+        assert cands == []
+        assert diagnostics.skipped_pool_capacity == 1
+        assert "超过池可用卡数" in diagnostics.describe()
+
+    def test_quality_pruning_is_counted(self, cluster, workload):
+        """回归: 质量保持率不足要单独计数（对应处置是换精度或放宽下限）."""
+        from autopilot.planner.diagnostics import CandidateDiagnostics
+
+        strict_slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                p95_ttft_ms=800,
+                p95_itl_ms=45,
+                maximum_gpu_count=8,
+                minimum_quality_retention=0.999,
+            ),
+        )
+        diagnostics = CandidateDiagnostics()
+        cands = generate_candidates(
+            self._model(),
+            cluster,
+            self._backends([1], [1], kv_dtypes=("int4",)),
+            workload,
+            MemoryEstimator(self._model()),
+            strict_slo,
+            diagnostics=diagnostics,
+        )
+        assert cands == []
+        # int4 KV 保持率 0.995 < 0.999，两个池各命中一次
+        assert diagnostics.skipped_quality == 2
+        assert "质量保持率低于下限" in diagnostics.describe()
 
 
 class _FakeMemoryEstimator:

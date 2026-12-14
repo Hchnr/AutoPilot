@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 505 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 514 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -39,6 +39,7 @@ python -m mypy  # 类型检查门禁
 | 未知字段拒绝 | test_loader | 外部输入模型（含 reconcile 的 deployment_plan）字段名拼写偏差在加载期拒绝，避免静默回退默认值 |
 | 字段校验错误可定位 | test_loader | 字段校验失败时错误消息指明文件、JSONL 还给出行号（`path:3:`），常见原因译成中文，不再出现 pydantic 原始输出与文档链接；单次最多列 3 条并汇总总条数 |
 | 时间戳格式可定位 | test_loader | telemetry 的 `timestamp` 必须在模型边界可解析为 ISO 8601：坏时间戳的报错带文件与行号（此前要等到排序阶段才暴露，只有路径没有行号） |
+| 无解瓶颈分布 | test_diagnostics + test_candidate_generator + test_scorer + test_cli | 无可行方案时报出淘汰分布（超过池可用卡数/显存放不下/质量不足/超预算/TTFT/ITL/容量余量各若干），为 0 项不出现；各类原因分别计数不互相顶替 |
 | Workload 峰谷识别 | test_workload_analyzer | 明显峰谷判为有时间模式；均匀流量（含跨窗口边界、完整窗口不足 3 个、低量整窗口计数差 ≤1 条）不误报 |
 | 短 trace 突发识别 | test_workload_analyzer | 观测时长 < 60s 时窗口退化为「时长/4」：30s 内前 10% 时间的尖峰识别为 burst_ratio > 2（此前恒为 1.0，与均匀流量无法区分）；均匀短 trace 不因窗口变小凭空出现突发；≥ 60s 仍按整 60s 归一化 |
 | 报告生成 | test_reporter | plan 报告各分支、reconcile 报告（含无数据时区分「数据不足」与「无需调整」、冷却压制时区分「被压制」与「健康」、错误率偏高时区分「异常」与「健康」、产出动作时错误率偏高改由 `## Unresolved Signals` 段落输出且不再写「延迟与 SLO 正常」、无动作但另有延迟/容量信号时同样不写「延迟与 SLO 正常」，仅错误率单独成立时才保留该判断） |
@@ -292,6 +293,23 @@ python -m mypy  # 类型检查门禁
 | `test_yaml_error_has_no_lineno_suffix` | YAML 配置是单文档，路径后不拼接 `:None` 之类的伪行号 |
 | `test_invalid_timestamp_reports_error` / `test_timestamp_error_points_to_offending_line` | 坏时间戳的报错带文件与**行号**（第 2 行坏就报 `:2:`）；此前时间戳只在加载后排序时解析，报错没有行号 |
 | `test_timestamp_validation_applies_to_model_construction` | 校验器在模型边界生效：不经文件、直接构造 `TelemetryRecord` 也拒绝坏时间戳，避免库调用方绕过校验后在窗口换算处崩掉 |
+
+### 无可行方案时的瓶颈分布
+
+**文件**: `tests/test_diagnostics.py` + `tests/test_candidate_generator.py`（`TestDivisibilityGuards`）+ `tests/test_scorer.py` + `tests/test_cli.py`
+
+此前无解只报「请检查约束条件」，运维无法判断该换池、加卡、换精度还是放宽 SLO。现在生成/评分各剪枝点分别计数，无解时报出淘汰分布。
+
+| 用例 | 验证内容 |
+|------|----------|
+| `test_empty_when_nothing_recorded`（test_diagnostics） | 一条都没记录时 `describe()` 返回空串，报错尾部不会多出一个悬空「：」 |
+| `test_every_reason_rendered`（test_diagnostics） | 10 类淘汰原因（各带数量）都能出现在文案里 |
+| `test_zero_counts_are_omitted`（test_diagnostics） | 为 0 的原因不出现，避免「0 个 TTFT 超 SLO」这类噪音 |
+| `test_divisibility_pruning_is_counted` / `test_layers_indivisible_pruning_is_counted`（test_candidate_generator） | TP 不整除 KV heads、PP 不整除层数的剪枝分别计数（每个 GPU 池各计一次） |
+| `test_pool_capacity_pruning_is_counted`（test_candidate_generator） | 单副本卡数超过池可用卡数时计入「超过池可用卡数」，不与显存不足混淆 |
+| `test_quality_pruning_is_counted`（test_candidate_generator） | 质量保持率低于下限单独计数（对应处置是换精度或放宽下限） |
+| `test_rejection_reasons_are_counted` / `test_capacity_rejection_counted_separately`（test_scorer） | 评分阶段 TTFT 超 SLO 与容量余量不足分别计数，不互相顶替 |
+| CLI 无解报错断言（test_cli） | 报错含「共评估 N 个组合」与具体瓶颈原因（如「显存放不下」），不再只有「请检查约束条件」 |
 
 ---
 

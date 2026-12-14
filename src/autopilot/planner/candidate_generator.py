@@ -13,6 +13,7 @@ from autopilot.models import (
     SloConfig,
     WorkloadSummary,
 )
+from autopilot.planner.diagnostics import CandidateDiagnostics
 
 logger = logging.getLogger(__name__)
 
@@ -201,11 +202,14 @@ def generate_candidates(
     memory_estimator: MemoryEstimator,
     slo: SloConfig,
     profile_lookup: ProfileLookup | None = None,
+    diagnostics: CandidateDiagnostics | None = None,
 ) -> list[DeploymentPlan]:
     """生成所有可行候选方案.
 
     搜索空间: gpu_pool × backend × precision × tp × pp × kv_cache_dtype
     剪枝: 显存不可行、GPU 数量不够、TP 不能整除 kv_heads、SLO 硬约束
+
+    ``diagnostics`` 用于记录各剪枝原因命中的次数，无可行方案时报出瓶颈分布。
     """
     candidates = []
     constraints = slo.constraints
@@ -223,6 +227,9 @@ def generate_candidates(
                 for tp in backend.tp_values:
                     # TP 必须能整除 num_kv_heads
                     if model.num_kv_heads % tp != 0:
+                        if diagnostics is not None:
+                            diagnostics.considered += 1
+                            diagnostics.skipped_tp_indivisible += 1
                         continue
 
                     # 运行时开销仅取决于 pool/backend/precision/tp，循环外解析一次
@@ -234,14 +241,22 @@ def generate_candidates(
                     for pp in backend.pp_values:
                         # 层数必须能整除 PP
                         if model.num_layers % pp != 0:
+                            if diagnostics is not None:
+                                diagnostics.considered += 1
+                                diagnostics.skipped_layers_indivisible += 1
                             continue
 
                         # GPU 数量约束: tp * pp 不能超过 pool count
                         gpus_per_replica = tp * pp
                         if gpus_per_replica > pool.count:
+                            if diagnostics is not None:
+                                diagnostics.considered += 1
+                                diagnostics.skipped_pool_capacity += 1
                             continue
 
                         for kv_dtype in backend.supported_kv_cache_dtypes:
+                            if diagnostics is not None:
+                                diagnostics.considered += 1
                             # 质量约束: 权重精度 + KV dtype 的损失累乘
                             quality_retention = PRECISION_QUALITY_RETENTION.get(
                                 precision, 1.0
@@ -255,6 +270,8 @@ def generate_candidates(
                                 quality_retention
                                 < constraints.minimum_quality_retention
                             ):
+                                if diagnostics is not None:
+                                    diagnostics.skipped_quality += 1
                                 continue
 
                             # 决定上下文长度（用 P99 input + output）
@@ -282,6 +299,8 @@ def generate_candidates(
                                 runtime_overhead_gb=runtime_overhead,
                             )
                             if fitted is None:
+                                if diagnostics is not None:
+                                    diagnostics.skipped_memory += 1
                                 continue
 
                             # 决定 batch 参数
@@ -318,6 +337,8 @@ def generate_candidates(
                                     constraints.maximum_gpu_count // gpus_per_replica
                                 )
                                 if replicas < 1:
+                                    if diagnostics is not None:
+                                        diagnostics.skipped_budget += 1
                                     continue
                                 total_gpus = replicas * gpus_per_replica
 
@@ -353,6 +374,8 @@ def generate_candidates(
                             )
                             candidates.append(candidate)
 
+    if diagnostics is not None:
+        diagnostics.generated = len(candidates)
     return candidates
 
 

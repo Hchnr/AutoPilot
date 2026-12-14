@@ -164,6 +164,59 @@ class TestScorer:
         # 极严格 SLO → 该方案应被淘汰
         assert ranked == []
 
+    def test_rejection_reasons_are_counted(self, profiles, cluster, workload):
+        """回归: 全部候选被淘汰时要能说清是 TTFT/ITL/容量余量哪一类卡住.
+
+        此前只抛「无法生成任何可行部署方案，请检查约束条件」，运维无法判断该
+        放宽延迟阈值、加副本还是换池。
+        """
+        from autopilot.planner.diagnostics import CandidateDiagnostics
+
+        strict_slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(p95_ttft_ms=100, p95_itl_ms=10),
+        )
+        profile_lookup = ProfileLookup(profiles=profiles)
+        diagnostics = CandidateDiagnostics()
+        ranked = score_and_rank(
+            [_make_plan(replicas=1)],
+            workload,
+            strict_slo,
+            profile_lookup,
+            cluster,
+            diagnostics=diagnostics,
+        )
+        assert ranked == []
+        assert diagnostics.rejected_ttft == 1
+        assert "TTFT 超 SLO" in diagnostics.describe()
+
+    def test_capacity_rejection_counted_separately(self, profiles, cluster, workload):
+        """验证: TTFT 达标但容量余量不足时计入 rejected_capacity 而非 TTFT."""
+        from autopilot.planner.diagnostics import CandidateDiagnostics
+
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                p95_ttft_ms=10000,
+                p95_itl_ms=1000,
+                minimum_capacity_headroom=0.99,
+            ),
+        )
+        profile_lookup = ProfileLookup(profiles=profiles)
+        diagnostics = CandidateDiagnostics()
+        ranked = score_and_rank(
+            [_make_plan(replicas=1)],
+            workload,
+            slo,
+            profile_lookup,
+            cluster,
+            diagnostics=diagnostics,
+        )
+        assert ranked == []
+        assert diagnostics.rejected_capacity == 1
+        assert diagnostics.rejected_ttft == 0
+        assert "容量余量低于下限" in diagnostics.describe()
+
     def test_cost_ranking(self, profiles, cluster, workload):
         """验证: minimize_cost 时，低成本方案排名靠前."""
         slo = SloConfig(
