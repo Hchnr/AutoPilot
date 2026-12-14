@@ -78,6 +78,45 @@ class TestProfileLookup:
         result = lookup.lookup("L40S-48GB", "vllm", "bf16", 2)
         assert result.confidence < 0.8
 
+    def test_scaled_pick_is_conservative_on_tie(self):
+        """回归: 跨 GPU 缩放的基准选点在 TP 距离并列时取**吞吐最低**者.
+
+        并列时取吞吐最高的 profile，等价于用最强 GPU 的实测值外推弱卡：查询
+        L40S-48GB（弱于两者）却拿到 H100 的吞吐 ×0.8，比最保守取值高 3.3 倍，
+        会让 SLO 不可行的配置看起来可行。
+        """
+        lookup = ProfileLookup(
+            profiles=ProfilesConfig(
+                profiles=[
+                    RuntimeProfile(
+                        gpu_type="H100-80GB",
+                        backend="vllm",
+                        precision="bf16",
+                        tp=8,
+                        maximum_prefill_tokens_per_second=60000.0,
+                        maximum_decode_tokens_per_second=20000.0,
+                        base_ttft_ms=200.0,
+                        base_itl_ms=20.0,
+                    ),
+                    RuntimeProfile(
+                        gpu_type="A100-40GB",
+                        backend="vllm",
+                        precision="bf16",
+                        tp=8,
+                        maximum_prefill_tokens_per_second=20000.0,
+                        maximum_decode_tokens_per_second=6000.0,
+                        base_ttft_ms=250.0,
+                        base_itl_ms=25.0,
+                    ),
+                ]
+            )
+        )
+        result = lookup.lookup("L40S-48GB", "vllm", "bf16", 8)
+        assert result.source == "scaled"
+        # 取 A100(6000) 而非 H100(20000)，再叠加 0.8 保守惩罚
+        assert result.profile.maximum_decode_tokens_per_second == 6000.0 * 0.8
+        assert result.profile.maximum_prefill_tokens_per_second == 20000.0 * 0.8
+
     def test_empty_profiles(self):
         """验证: 空 profile 列表不崩溃."""
         lookup = ProfileLookup(profiles=ProfilesConfig(profiles=[]))

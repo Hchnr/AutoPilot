@@ -175,7 +175,7 @@ for gpu_pool in cluster.gpu_pools:
 **查找策略**:
 1. 精确匹配：gpu_type + backend + precision + tp
 2. 近似匹配：同 gpu_type 不同 tp → 线性插值吞吐，非线性调整延迟
-3. 同代 GPU 缩放：H800 无数据但 A100 有 → 按保守系数缩放（吞吐 ×0.8、延迟 ×1.2）
+3. 同代 GPU 缩放：H800 无数据但 A100 有 → 按保守系数缩放（吞吐 ×0.8、延迟 ×1.2）；基准 profile 先取 TP 最接近者，TP 距离并列时取吞吐**最低**者（避免用最强卡外推弱卡）
 4. 保守默认：完全无数据 → 使用悲观估计，标注低置信度
 
 **置信度标注**（`ProfileLookupResult.source` 的实际取值与置信度）:

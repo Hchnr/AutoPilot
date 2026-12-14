@@ -212,10 +212,14 @@ class ProfileLookup:
         if not candidates:
             return None
 
-        # 确定性选点：优先取 TP 最接近的 profile；并列时取吞吐最高者
+        # 确定性且保守的选点：优先取 TP 最接近的 profile；TP 距离并列时取吞吐
+        # **最低**者。此前取吞吐最高者，等价于用最强 GPU 的实测值外推弱卡：
+        # 查询 L40S-48GB 而 profiles 里同时有 H100-80GB(20000 tok/s) 与
+        # A100-40GB(6000 tok/s) 时，会得到 H100×0.8=16000 的 decode 吞吐，
+        # 比最保守取值高 3.3 倍，使 SLO 不可行的配置看起来可行。
         base = min(
             candidates,
-            key=lambda p: (abs(p.tp - tp), -p.maximum_decode_tokens_per_second),
+            key=lambda p: (abs(p.tp - tp), p.maximum_decode_tokens_per_second),
         )
         # 基准 profile 的 TP 可能不等于目标 TP（上一步放宽了 tp 约束）：先按
         # TP 缩放，再叠加跨 GPU 的保守惩罚，避免不同目标 TP 得到相同吞吐。
