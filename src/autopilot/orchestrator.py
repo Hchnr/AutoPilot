@@ -139,6 +139,15 @@ def plan_workflow(
         message = "无法生成任何可行部署方案"
         if detail:
             message += f"：{detail}"
+        if diagnostics.considered == 0:
+            # 一个组合都没枚举到：空池/空后端/精度无交集/TP·PP 全不兼容。此前只会
+            # 报「无法生成任何可行部署方案」，用户会去放宽 SLO 或加显存，而真实
+            # 原因在输入的结构性缺口上。
+            message += (
+                "；候选空间为空：GPU 池 × 后端 × 精度 × TP × PP 没有任何组合可枚举，"
+                "请检查模型与后端的 supported_precisions 是否有交集、"
+                "后端 tp_values/pp_values 是否与模型 num_kv_heads/num_layers 兼容"
+            )
         if profile_lookup is not None and profile_lookup.default_hits:
             # 结论建立在保守默认画像上时，先补校准数据再谈换池/加卡：默认画像的吞吐
             # 只有实测的几分之一，据此扩容会系统性买多卡。

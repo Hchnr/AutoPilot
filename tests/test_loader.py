@@ -424,6 +424,19 @@ class TestClusterPoolIds:
         with pytest.raises(ValidationError):
             self._cluster(["a", "a"])
 
+    def test_empty_pools_rejected(self, tmp_path):
+        """回归: 空 gpu_pools 会让候选空间为空，只报「无法生成任何可行部署方案」."""
+        from autopilot.loader import load_cluster
+        from autopilot.models import ClusterSpec
+
+        with pytest.raises(ValidationError, match="gpu_pools 不能为空"):
+            ClusterSpec(gpu_pools=[])
+
+        p = tmp_path / "cluster.yaml"
+        p.write_text("gpu_pools: []\n")
+        with pytest.raises(InputLoadError, match="gpu_pools 不能为空"):
+            load_cluster(p)
+
 
 class TestGpuPoolTopology:
     """GPU 池互联拓扑取值校验."""

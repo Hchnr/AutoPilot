@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 536 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 539 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -39,7 +39,7 @@ python -m mypy  # 类型检查门禁
 | 未知字段拒绝 | test_loader | 外部输入模型（含 reconcile 的 deployment_plan）字段名拼写偏差在加载期拒绝，避免静默回退默认值 |
 | 字段校验错误可定位 | test_loader | 字段校验失败时错误消息指明文件、JSONL 还给出行号（`path:3:`），按 pydantic 错误类型译成中文并带边界值（`应大于等于 0`），不再出现 pydantic 原始英文输出、`Value error, ` 前缀与文档链接；单次最多列 3 条并汇总总条数 |
 | 时间戳格式可定位 | test_loader | telemetry 的 `timestamp` 必须在模型边界可解析为 ISO 8601：坏时间戳的报错带文件与行号（此前要等到排序阶段才暴露，只有路径没有行号） |
-| 无解瓶颈分布 | test_diagnostics + test_candidate_generator + test_scorer + test_cli | 无可行方案时报出淘汰分布（超过池可用卡数/显存放不下/质量不足/超预算/TTFT/ITL/容量余量各若干），为 0 项不出现；各类原因分别计数不互相顶替；若结论建立在保守默认画像上，另行指出「N 个组合没有任何可用校准画像」 |
+| 无解瓶颈分布 | test_diagnostics + test_candidate_generator + test_scorer + test_cli | 无可行方案时报出淘汰分布（超过池可用卡数/显存放不下/质量不足/超预算/TTFT/ITL/容量余量各若干），为 0 项不出现；各类原因分别计数不互相顶替；若结论建立在保守默认画像上，另行指出「N 个组合没有任何可用校准画像」；一个组合都没枚举到时（模型与后端精度无交集、TP/PP 全不兼容）另行指出「候选空间为空」并指向 supported_precisions/tp_values |
 | 画像缺失的口径 | test_profile_lookup + test_cli | 空 `profiles` 列表在模型边界即被拒绝（`profiles 不能为空`），不再静默降级；画像存在但一条都匹配不上时，无解报错追加「没有任何可用校准画像，请先补齐画像再判断该换池还是加卡」；同一组合重复查询只计一次 |
 | Workload 峰谷识别 | test_workload_analyzer | 明显峰谷判为有时间模式；均匀流量（含跨窗口边界、完整窗口不足 3 个、低量整窗口计数差 ≤1 条）不误报 |
 | 短 trace 突发识别 | test_workload_analyzer | 观测时长 < 60s 时窗口退化为「时长/4」：30s 内前 10% 时间的尖峰识别为 burst_ratio > 2（此前恒为 1.0，与均匀流量无法区分）；均匀短 trace 不因窗口变小凭空出现突发；≥ 60s 仍按整 60s 归一化 |
@@ -328,6 +328,8 @@ python -m mypy  # 类型检查门禁
 | `test_no_matching_profiles` / `test_source_counts_dedup_repeated_lookup`（test_profile_lookup） | 画像存在但全不匹配时降级到默认档并计入 `default_hits`；同一组合重复查询只计一次，不把组合数算翻倍 |
 | `test_empty_profiles_reports_clear_error` / `test_unmatched_profiles_points_at_missing_calibration`（test_cli） | CLI 侧：空画像文件直接报加载错误；画像一条都匹配不上时，无解报错追加「没有任何可用校准画像，请先补齐画像再判断该换池还是加卡」 |
 | `test_plan_reports_exact_confidence` / `test_plan_flags_degraded_confidence`（test_cli） | 终端摘要必须给出推荐方案置信度：精确匹配时说明来源；把 H800 画像挪到别的卡后推荐方案只能走缩放/默认，输出必须含「上线前请在目标卡压测验证」且不得再声称「精确匹配校准画像」 |
+| `test_empty_pools_rejected`（test_loader） | 空 `gpu_pools` 在模型边界与加载边界都被拒绝（`gpu_pools 不能为空`），不再让它走到「无法生成任何可行部署方案」 |
+| `test_empty_gpu_pools_reports_clear_error` / `test_empty_candidate_space_gets_actionable_hint`（test_cli） | CLI 侧：cluster.yaml 一个池都没声明时报 `gpu_pools 不能为空`；模型与后端精度无交集导致零组合枚举时报「候选空间为空」并指向 `supported_precisions`，两者都不泄漏 traceback |
 | `test_confidence_level_matches_profile_lookup_sources`（test_reporter） | 报告与 CLI 共用的置信度分档（1.0 exact / 0.7 interpolated / 0.5 scaled / 0.3 default）与边界值（0.8/0.6/0.4 归入高档），防止两处各写一份阈值后漂移 |
 
 ---

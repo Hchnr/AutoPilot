@@ -692,6 +692,45 @@ class TestCliErrors:
         assert "profiles 不能为空" in result.output
         assert "Traceback" not in result.output
 
+    def test_empty_gpu_pools_reports_clear_error(self, tmp_path):
+        """回归: cluster.yaml 里一个池都没声明时，报「gpu_pools 不能为空」.
+
+        空列表能通过加载，但候选空间直接为空，此前只会报「无法生成任何可行部署
+        方案」，用户会去放宽 SLO 或加显存，而该做的是补一个 GPU 池。
+        """
+        cluster_path = tmp_path / "cluster.yaml"
+        cluster_path.write_text("gpu_pools: []\n")
+
+        args = _plan_args(str(tmp_path / "plan"))
+        args[args.index("--cluster") + 1] = str(cluster_path)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code != 0
+        assert "gpu_pools 不能为空" in result.output
+        assert "Traceback" not in result.output
+
+    def test_empty_candidate_space_gets_actionable_hint(self, tmp_path):
+        """回归: 精度无交集导致一个组合都没枚举到时，报错要指向输入而非 SLO.
+
+        模型支持 bf16/fp8 而后端只声明 fp16 时，候选空间在进入剪枝前就是空的，
+        逐项淘汰计数全为 0；此前报错只有「无法生成任何可行部署方案」，看不出
+        该改哪里。
+        """
+        import yaml
+
+        backends = yaml.safe_load((EXAMPLES / "backends.yaml").read_text())
+        for spec in backends["backends"].values():
+            spec["supported_precisions"] = ["fp16"]
+        backends_path = tmp_path / "backends.yaml"
+        backends_path.write_text(yaml.safe_dump(backends, allow_unicode=True))
+
+        args = _plan_args(str(tmp_path / "plan"))
+        args[args.index("--backends") + 1] = str(backends_path)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code != 0
+        assert "候选空间为空" in result.output
+        assert "supported_precisions" in result.output
+        assert "Traceback" not in result.output
+
     def test_unmatched_profiles_points_at_missing_calibration(self, tmp_path):
         """回归: 画像一条都匹配不上时，无解报错要指出结论建立在默认画像上."""
         profiles_path = tmp_path / "profiles.yaml"

@@ -178,7 +178,7 @@ gpu_pools:
     hourly_cost_per_gpu: 2.8
 ```
 
-为获得准确延迟估算，建议在 `runtime_profiles.yaml` 中添加对应 profile。`profiles` 不能为空（加载时直接报错）；若画像与集群的 `gpu_type`/backend/precision/tp 组合一条都匹配不上，工具会回退到保守默认画像并在「无可行方案」的报错中提示补齐画像，而不是让你按默认吞吐去加卡。画像部分缺失时不会逐组合刷警告，而是在 `plan` 结束时汇总一条「profile 覆盖不足：N 个组合没有校准画像……例如 H800-80GB/sglang/fp8」，逐组合明细用 `-vv` 查看。
+为获得准确延迟估算，建议在 `runtime_profiles.yaml` 中添加对应 profile。`profiles` 不能为空（加载时直接报错）；`gpu_pools` 同理不能是空列表（`gpu_pools 不能为空：至少需要一个 GPU 资源池`），否则候选空间从第一步就是空的。若画像与集群的 `gpu_type`/backend/precision/tp 组合一条都匹配不上，工具会回退到保守默认画像并在「无可行方案」的报错中提示补齐画像，而不是让你按默认吞吐去加卡。画像部分缺失时不会逐组合刷警告，而是在 `plan` 结束时汇总一条「profile 覆盖不足：N 个组合没有校准画像……例如 H800-80GB/sglang/fp8」，逐组合明细用 `-vv` 查看。若一个候选组合都枚举不出来（如模型与后端 `supported_precisions` 无交集），报错会直接写「候选空间为空」并指向这些输入字段，而不是让你去放宽 SLO。
 
 ### 新模型
 
@@ -214,7 +214,7 @@ backends:
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 536 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 539 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 ```
 
 静态检查（CI 门禁）：

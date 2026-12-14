@@ -43,6 +43,20 @@ class ClusterSpec(BaseModel):
 
     @field_validator("gpu_pools")
     @classmethod
+    def validate_non_empty(cls, v: list[GpuPool]) -> list[GpuPool]:
+        """至少需要一个 GPU 池.
+
+        空列表能通过加载，但候选空间直接为空，Plan 只会报出
+        「无法生成任何可行部署方案」——读者会去翻 SLO/显存约束，而真实原因是
+        cluster.yaml 里一个池都没声明。与 ``profiles 不能为空`` 保持同一口径：
+        结构性缺失在模型边界就拒绝。
+        """
+        if not v:
+            raise ValueError("gpu_pools 不能为空：至少需要一个 GPU 资源池")
+        return v
+
+    @field_validator("gpu_pools")
+    @classmethod
     def validate_unique_pool_ids(cls, v: list[GpuPool]) -> list[GpuPool]:
         """池 id 必须唯一.
 
