@@ -183,6 +183,14 @@ final_score = Σ(weight_i × score_i)
 - 低置信度方案在评分中被 confidence 权重惩罚
 - 决策报告对低置信度方案标注更强的验证建议
 
+**输入错误必须能定位**：外部输入（model/cluster/backends/runtime_profiles/slo/deployment_plan 与
+traffic/telemetry）的字段校验失败统一转成 `InputLoadError`，消息形如
+`Telemetry 数据 字段校验失败: /path/telemetry.jsonl:3: p95_ttft_ms: 缺少必填字段; ...`——
+指出是哪个文件、JSONL 还指出第几行、常见原因译成中文，单次最多列 3 处并汇总总条数。
+直接把 pydantic 的 `ValidationError` 抛出去（`Field required [type=missing,
+input_value=...] For further information visit https://errors.pydantic.dev/...`）时既没有
+文件名也没有行号，上千行遥测里无从下手。
+
 ---
 
 ## 9. 闭环控制是否安全，是否会产生配置震荡
@@ -249,7 +257,7 @@ final_score = Σ(weight_i × score_i)
 **被拒绝的建议**：Prefix Cache 单阈值判断 — AI 最初只检查 `prefix_reuse_rate > 0.3`，在场景二中 9% 覆盖率 + 50% 复用率会错误启用。修正为覆盖率 × 复用率双重检查。
 
 **验证策略**：
-- 494 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+- 498 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 - 对抗性测试（空数据、极端输入）
 - 人工审查决策报告的推理自洽性
 

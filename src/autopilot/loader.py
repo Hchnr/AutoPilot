@@ -3,8 +3,10 @@
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TypeVar
 
 import yaml
+from pydantic import BaseModel, ValidationError
 
 from autopilot.models import (
     BackendsConfig,
@@ -20,6 +22,57 @@ from autopilot.models import (
 
 class InputLoadError(ValueError):
     """输入文件解析错误，携带文件与行号上下文."""
+
+
+M = TypeVar("M", bound=BaseModel)
+
+# pydantic 的校验错误原文是英文，且末尾带 pydantic 文档链接。直接倒给用户既不知道
+# 是哪个文件、也不知道是第几条记录，CLI 里还会和其它「Error: ...」风格不一致。
+# 这里把最常见的两类翻译成中文，其余保留原文（如范围/类型约束的具体说明）。
+_VALIDATION_MESSAGE_HINTS = {
+    "Field required": "缺少必填字段",
+    "Extra inputs are not permitted": "不支持的字段",
+    "Input should be a valid dictionary or instance of ": "应为映射/对象: ",
+}
+
+
+def _format_validation_error(error: ValidationError, limit: int = 3) -> str:
+    """把 pydantic 校验错误压成一行：``字段: 原因; ...``（最多列 limit 条）."""
+    items = error.errors()
+    parts = []
+    for item in items[:limit]:
+        loc = ".".join(str(p) for p in item["loc"]) or "<root>"
+        msg = item["msg"]
+        for prefix, hint in _VALIDATION_MESSAGE_HINTS.items():
+            if msg.startswith(prefix):
+                msg = hint + msg[len(prefix) :] if prefix.endswith(" ") else hint
+                break
+        parts.append(f"{loc}: {msg}")
+    if len(items) > limit:
+        parts.append(f"...（共 {len(items)} 处字段错误）")
+    return "; ".join(parts)
+
+
+def _validate_model(
+    model: type[M],
+    data: dict,
+    path: str | Path,
+    kind: str,
+    lineno: int | None = None,
+) -> M:
+    """构造校验模型，失败时抛带文件（与行号）的 InputLoadError.
+
+    直接调用 ``Model(**data)`` 会让 ``ValidationError`` 冒到 CLI，输出是
+    「Field required [type=missing, input_value=...] + pydantic 文档链接」的一坨，
+    既没有文件名也没有行号（telemetry/traffic 有上千行时无从定位）。
+    """
+    try:
+        return model(**data)
+    except ValidationError as e:
+        where = f"{path}:{lineno}" if lineno is not None else f"{path}"
+        raise InputLoadError(
+            f"{kind} 字段校验失败: {where}: {_format_validation_error(e)}"
+        ) from e
 
 
 def _encoding_hint(path: Path) -> str:
@@ -88,23 +141,10 @@ def load_yaml(path: str | Path) -> dict:
     return data
 
 
-def load_jsonl(path: str | Path) -> list[dict]:
-    """加载 JSONL 文件，坏行附带文件/行号报错.
-
-    每一行必须解析为 JSON 对象(dict)。合法 JSON 但非对象（如 ``123``、
-    ``"str"``、``[1,2]``）会在此处以清晰错误拒绝，而不是等到 ``**record``
-    展开时抛 TypeError traceback。
-
-    读取失败（如把目录当作输入文件传入）同样抛 ``InputLoadError``，
-    避免泄漏 ``IsADirectoryError`` 等裸 ``OSError`` traceback。
-
-    用 ``utf-8-sig`` 读取以容忍 UTF-8 BOM：此前用 ``utf-8`` 时，BOM 会留在首行
-    开头导致第一行 JSON 解析失败（``Unexpected UTF-8 BOM``），而同样的文件作为
-    YAML 却能正常加载——Windows 编辑器（记事本/Excel）默认写 BOM，这个不一致
-    会让「看起来完全正常」的 telemetry/traffic 文件莫名报首行错误。
-    """
+def _iter_jsonl(path: str | Path) -> list[tuple[int, dict]]:
+    """加载 JSONL 文件，返回 ``(行号, 记录)``，坏行附带文件/行号报错."""
     path = Path(path)
-    records = []
+    records: list[tuple[int, dict]] = []
     try:
         with open(path, encoding="utf-8-sig") as f:
             for lineno, line in enumerate(f, start=1):
@@ -122,7 +162,7 @@ def load_jsonl(path: str | Path) -> list[dict]:
                         f"JSONL 每行应为对象(dict): {path}:{lineno} "
                         f"(实际 {type(record).__name__})"
                     )
-                records.append(record)
+                records.append((lineno, record))
     except UnicodeDecodeError as e:
         # 同 load_yaml：非 UTF-8 内容在逐行解码时抛 UnicodeDecodeError，
         # 必须转成带路径的 InputLoadError 而不是泄漏裸 traceback。
@@ -134,51 +174,81 @@ def load_jsonl(path: str | Path) -> list[dict]:
     return records
 
 
+def load_jsonl(path: str | Path) -> list[dict]:
+    """加载 JSONL 文件，坏行附带文件/行号报错.
+
+    每一行必须解析为 JSON 对象(dict)。合法 JSON 但非对象（如 ``123``、
+    ``"str"``、``[1,2]``）会在此处以清晰错误拒绝，而不是等到 ``**record``
+    展开时抛 TypeError traceback。
+
+    读取失败（如把目录当作输入文件传入）同样抛 ``InputLoadError``，
+    避免泄漏 ``IsADirectoryError`` 等裸 ``OSError`` traceback。
+
+    用 ``utf-8-sig`` 读取以容忍 UTF-8 BOM：此前用 ``utf-8`` 时，BOM 会留在首行
+    开头导致第一行 JSON 解析失败（``Unexpected UTF-8 BOM``），而同样的文件作为
+    YAML 却能正常加载——Windows 编辑器（记事本/Excel）默认写 BOM，这个不一致
+    会让「看起来完全正常」的 telemetry/traffic 文件莫名报首行错误。
+    """
+    return [record for _, record in _iter_jsonl(path)]
+
+
 def load_model_spec(path: str | Path) -> ModelSpec:
     """加载模型 spec."""
     data = load_yaml(path)
-    return ModelSpec(**data)
+    return _validate_model(ModelSpec, data, path, "模型配置")
 
 
 def load_cluster(path: str | Path) -> ClusterSpec:
     """加载集群配置."""
     data = load_yaml(path)
-    return ClusterSpec(**data)
+    return _validate_model(ClusterSpec, data, path, "集群配置")
 
 
 def load_backends(path: str | Path) -> BackendsConfig:
     """加载后端配置."""
     data = load_yaml(path)
-    return BackendsConfig.from_dict(data)
+    try:
+        return BackendsConfig.from_dict(data)
+    except ValidationError as e:
+        raise InputLoadError(
+            f"后端配置 字段校验失败: {path}: {_format_validation_error(e)}"
+        ) from e
 
 
 def load_traffic(path: str | Path) -> list[TrafficRecord]:
-    """加载流量数据."""
-    records = load_jsonl(path)
-    return [TrafficRecord(**r) for r in records]
+    """加载流量数据（逐条校验，错误带文件行号）."""
+    return [
+        _validate_model(TrafficRecord, record, path, "流量数据", lineno)
+        for lineno, record in _iter_jsonl(path)
+    ]
 
 
 def load_profiles(path: str | Path) -> ProfilesConfig:
     """加载运行画像."""
     data = load_yaml(path)
-    return ProfilesConfig(**data)
+    return _validate_model(ProfilesConfig, data, path, "运行画像")
 
 
 def load_slo(path: str | Path) -> SloConfig:
     """加载 SLO 配置."""
     data = load_yaml(path)
-    return SloConfig(**data)
+    return _validate_model(SloConfig, data, path, "SLO 配置")
 
 
 def load_telemetry(path: str | Path) -> list[TelemetryRecord]:
     """加载 Telemetry 数据，按真实时刻升序排序.
 
+    逐条校验并带上文件行号：一份按窗口采样的 telemetry 动辄上千行，
+    只报「Field required」而不说是第几行时无从定位。
+
     决策引擎的「连续窗口」与窗口序号推算都依赖时间顺序，
     这里统一按解析后的真实时刻排序（而非 ISO 字符串字典序），
     避免混用不同时区偏移时排序错误。
     """
-    records = load_jsonl(path)
-    telemetry = [TelemetryRecord(**r) for r in records]
+    telemetry = [
+        _validate_model(TelemetryRecord, record, path, "Telemetry 数据", lineno)
+        for lineno, record in _iter_jsonl(path)
+    ]
     try:
         telemetry.sort(key=lambda t: _parse_iso_epoch(t.timestamp))
     except ValueError as e:
@@ -196,4 +266,4 @@ def load_deployment_plan(path: str | Path) -> DeploymentPlan:
     """
     data = load_yaml(path)
     data.pop("slo_snapshot", None)
-    return DeploymentPlan(**data)
+    return _validate_model(DeploymentPlan, data, path, "部署方案")

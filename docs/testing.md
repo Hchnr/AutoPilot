@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 494 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 498 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -37,6 +37,7 @@ python -m mypy  # 类型检查门禁
 | 输入读取失败路径 | test_loader + test_reconciler | 目录/非法 JSONL 行/非 UTF-8 编码（GBK、二进制垃圾）传入时抛 InputLoadError，CLI 无 traceback；UTF-16/UTF-32 BOM 报错时点名具体编码并提示另存为 UTF-8；UTF-8 BOM 与 `\r` 单换行被容忍且 YAML/JSONL 行为一致；状态文件被写坏成非 UTF-8 时按无历史状态降级 |
 | 非有限数值拒绝 | test_loader | telemetry/SLO/cluster/profile 的 ±Inf/NaN 在加载期拒绝，避免污染分析摘要与硬约束 |
 | 未知字段拒绝 | test_loader | 外部输入模型（含 reconcile 的 deployment_plan）字段名拼写偏差在加载期拒绝，避免静默回退默认值 |
+| 字段校验错误可定位 | test_loader | 字段校验失败时错误消息指明文件、JSONL 还给出行号（`path:3:`），常见原因译成中文，不再出现 pydantic 原始输出与文档链接；单次最多列 3 条并汇总总条数 |
 | Workload 峰谷识别 | test_workload_analyzer | 明显峰谷判为有时间模式；均匀流量（含跨窗口边界、完整窗口不足 3 个、低量整窗口计数差 ≤1 条）不误报 |
 | 短 trace 突发识别 | test_workload_analyzer | 观测时长 < 60s 时窗口退化为「时长/4」：30s 内前 10% 时间的尖峰识别为 burst_ratio > 2（此前恒为 1.0，与均匀流量无法区分）；均匀短 trace 不因窗口变小凭空出现突发；≥ 60s 仍按整 60s 归一化 |
 | 报告生成 | test_reporter | plan 报告各分支、reconcile 报告（含无数据时区分「数据不足」与「无需调整」、冷却压制时区分「被压制」与「健康」、错误率偏高时区分「异常」与「健康」、产出动作时错误率偏高改由 `## Unresolved Signals` 段落输出且不再写「延迟与 SLO 正常」、无动作但另有延迟/容量信号时同样不写「延迟与 SLO 正常」，仅错误率单独成立时才保留该判断） |
@@ -273,6 +274,17 @@ python -m mypy  # 类型检查门禁
 | `test_gpu_pool_capacity_recorded`（test_candidate_generator） | 每个候选方案记录的 `gpu_pool_capacity` 等于其所属池的 `count` |
 | `test_gpu_pool_capacity_shown` / `test_gpu_pool_capacity_absent_for_legacy_plan`（test_reporter） | 报告给出池可用卡数；旧 plan（字段缺失）不凭空写出该行 |
 | `test_plan_without_pool_capacity_loads`（test_loader） | 旧 plan 文件缺该字段时正常加载为 `None`，扩容退化为只看预算 |
+
+### 字段校验失败的错误信息
+
+**文件**: `tests/test_loader.py`（`TestFieldValidationErrorMessage`）
+
+| 用例 | 验证内容 |
+|------|----------|
+| `test_telemetry_error_carries_path_and_lineno` | 回归：第 3 行记录缺字段时报 `path:3:`，原因译成「缺少必填字段」，消息中不含 `errors.pydantic.dev`（此前直接把 `ValidationError` 冒到 CLI，既无文件名也无行号） |
+| `test_traffic_error_carries_path_and_lineno` | traffic.jsonl 同样带行号定位到坏记录 |
+| `test_many_field_errors_are_truncated` | 一次 7 处字段错误时只列 3 条并追加「（共 7 处字段错误）」，避免淹没关键信息 |
+| `test_yaml_error_has_no_lineno_suffix` | YAML 配置是单文档，路径后不拼接 `:None` 之类的伪行号 |
 
 ---
 

@@ -274,7 +274,9 @@ class TestSloValidation:
             "constraints:\n  p95_ttft_ms: 0\n",
             encoding="utf-8",
         )
-        with pytest.raises(ValidationError):
+        with pytest.raises(
+            InputLoadError, match="constraints.p95_ttft_ms: Input should be greater than 0"
+        ):
             load_slo(p)
 
 
@@ -295,7 +297,9 @@ class TestNonFiniteValuesRejected:
             '"kv_cache_utilization": 0.5}\n',
             encoding="utf-8",
         )
-        with pytest.raises(ValidationError):
+        with pytest.raises(
+            InputLoadError, match="p95_itl_ms: Input should be a finite number"
+        ):
             load_telemetry(p)
 
     def test_telemetry_nan_rejected(self, tmp_path):
@@ -306,7 +310,9 @@ class TestNonFiniteValuesRejected:
             '"kv_cache_utilization": 0.5}\n',
             encoding="utf-8",
         )
-        with pytest.raises(ValidationError):
+        with pytest.raises(
+            InputLoadError, match="request_rate: Input should be a finite number"
+        ):
             load_telemetry(p)
 
     def test_slo_infinite_ttft_rejected(self, tmp_path):
@@ -316,7 +322,10 @@ class TestNonFiniteValuesRejected:
             "constraints:\n  p95_ttft_ms: .inf\n",
             encoding="utf-8",
         )
-        with pytest.raises(ValidationError):
+        with pytest.raises(
+            InputLoadError,
+            match="constraints.p95_ttft_ms: Input should be a finite number",
+        ):
             load_slo(p)
 
     def test_cluster_infinite_memory_rejected(self):
@@ -660,7 +669,10 @@ class TestTrafficRecordBounds:
         p.write_text('{"timestamp_ms": 1, "input_tokens": -1, "output_tokens": 5}\n')
         from autopilot.loader import load_traffic
 
-        with pytest.raises(ValidationError):
+        with pytest.raises(
+            InputLoadError,
+            match="input_tokens: Input should be greater than or equal to 0",
+        ):
             load_traffic(p)
 
     def test_zero_tokens_accepted(self, tmp_path):
@@ -680,7 +692,10 @@ class TestTrafficRecordBounds:
             '{"timestamp_ms": 1, "input_tokens": 1, "output_tokens": 1, '
             f'"priority": "{bad}"}}\n'
         )
-        with pytest.raises(ValidationError):
+        with pytest.raises(
+            InputLoadError,
+            match="priority: Input should be 'interactive', 'batch' or 'background'",
+        ):
             load_traffic(p)
 
     @pytest.mark.parametrize("ok", ["interactive", "batch", "background"])
@@ -704,7 +719,7 @@ class TestTrafficRecordBounds:
             '{"timestamp_ms": 1, "input_tokens": 1, "output_tokens": 1, '
             '"prority": "batch"}\n'
         )
-        with pytest.raises(ValidationError):
+        with pytest.raises(InputLoadError, match="prority: 不支持的字段"):
             load_traffic(p)
 
 
@@ -732,7 +747,7 @@ class TestTelemetryRecordFields:
 
         p = tmp_path / "telemetry.jsonl"
         p.write_text(self._row(omm_count=99) + "\n")
-        with pytest.raises(ValidationError):
+        with pytest.raises(InputLoadError, match="omm_count: 不支持的字段"):
             load_telemetry(p)
 
     def test_known_fields_accepted(self, tmp_path):
@@ -994,7 +1009,7 @@ class TestDeploymentPlanDtypes:
             "kv_cache_dtype: int-4\nmax_num_seqs: 64\nmax_num_batched_tokens: 8192\n"
             "enable_prefix_cache: false\nenable_chunked_prefill: false\n"
         )
-        with pytest.raises(ValidationError):
+        with pytest.raises(InputLoadError, match="不支持的 KV cache dtype: int-4"):
             load_deployment_plan(p)
 
     def test_plan_without_pool_capacity_loads(self, tmp_path):
@@ -1054,7 +1069,7 @@ class TestDeploymentPlanDtypes:
             "enable_prefix_cache: false\nenable_chunked_prefill: true\n"
             "prefill_chunk: 8192\n"  # 拼写偏差（应为 prefill_chunk_size）
         )
-        with pytest.raises(ValidationError):
+        with pytest.raises(InputLoadError, match="prefill_chunk: 不支持的字段"):
             load_deployment_plan(p)
 
     def test_reconcile_load_accepts_slo_snapshot_extras(self, tmp_path):
@@ -1133,7 +1148,8 @@ class TestTelemetryRecordBounds:
         base.update(over)
         p = tmp_path / "telemetry.jsonl"
         p.write_text(json.dumps(base) + "\n")
-        with pytest.raises(ValidationError):
+        field = next(iter(over))
+        with pytest.raises(InputLoadError, match=f"{field}: Input should be "):
             load_telemetry(p)
 
     def test_valid_record_accepted(self, tmp_path):
@@ -1179,6 +1195,74 @@ class TestTelemetryRecordBounds:
         assert result.exit_code != 0
         assert "Traceback" not in result.output
 
+
+
+class TestFieldValidationErrorMessage:
+    """回归: 字段校验失败的报错要能定位（文件 + JSONL 行号）且不夹 pydantic 原文."""
+
+    def test_telemetry_error_carries_path_and_lineno(self, tmp_path):
+        """回归: 字段校验失败必须指出文件与第几条记录.
+
+        此前 ``ValidationError`` 直接冒到 CLI，输出形如
+        ``1 validation error for TelemetryRecord ... Field required
+        [type=missing, input_value={...}] For further information visit
+        https://errors.pydantic.dev/...``：没有文件名、没有行号，一份上千行的
+        telemetry 里根本无从定位，还夹着对运维无意义的 pydantic 文档链接。
+        """
+        p = tmp_path / "telemetry.jsonl"
+        p.write_text(
+            '{"timestamp": "2026-01-01T00:00:00Z", "request_rate": 1, '
+            '"p95_ttft_ms": 100, "p95_itl_ms": 10, "gpu_utilization": 0.5, '
+            '"kv_cache_utilization": 0.5}\n'
+            '{"timestamp": "2026-01-01T00:01:00Z", "request_rate": 1, '
+            '"p95_ttft_ms": 100, "p95_itl_ms": 10, "gpu_utilization": 0.5, '
+            '"kv_cache_utilization": 0.5}\n'
+            '{"timestamp": "2026-01-01T00:02:00Z", "request_rate": 1}\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(InputLoadError) as excinfo:
+            load_telemetry(p)
+        msg = str(excinfo.value)
+        assert f"{p}:3:" in msg
+        assert "缺少必填字段" in msg
+        assert "errors.pydantic.dev" not in msg
+
+    def test_traffic_error_carries_path_and_lineno(self, tmp_path):
+        from autopilot.loader import load_traffic
+
+        p = tmp_path / "traffic.jsonl"
+        p.write_text(
+            '{"timestamp_ms": 1, "input_tokens": 1, "output_tokens": 1}\n'
+            '{"timestamp_ms": 2, "input_tokens": -1, "output_tokens": 1}\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(InputLoadError) as excinfo:
+            load_traffic(p)
+        assert f"{p}:2:" in str(excinfo.value)
+
+    def test_many_field_errors_are_truncated(self, tmp_path):
+        """回归: 一次报出十几条 pydantic 错误会淹没有效信息，最多列 3 条."""
+        from autopilot.loader import load_model_spec
+
+        p = tmp_path / "model.yaml"
+        p.write_text("name: x\n", encoding="utf-8")
+        with pytest.raises(InputLoadError) as excinfo:
+            load_model_spec(p)
+        msg = str(excinfo.value)
+        assert "（共 7 处字段错误）" in msg
+        assert msg.count("缺少必填字段") == 3
+
+    def test_yaml_error_has_no_lineno_suffix(self, tmp_path):
+        """对照: YAML 配置是单文档，路径后不应出现 ``:None`` 之类的行号片段."""
+        from autopilot.loader import load_model_spec
+
+        p = tmp_path / "model.yaml"
+        p.write_text("name: x\n", encoding="utf-8")
+        with pytest.raises(InputLoadError) as excinfo:
+            load_model_spec(p)
+        msg = str(excinfo.value)
+        assert f"{p}:None" not in msg
+        assert f"{p}: parameter_count" in msg
 
 
 class TestNaiveTimestamps:
