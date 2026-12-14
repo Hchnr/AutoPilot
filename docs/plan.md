@@ -324,6 +324,8 @@ class SafeguardEngine:
 - P95 TTFT: ...ms (SLO: ...ms)
 - P95 ITL: ...ms (SLO: ...ms)
 
+> 两个延迟估算都按**峰值并发**（`workload.peak_concurrency`）计算：SLO 是对每一个请求的承诺，峰值时刻的请求同样要满足，而容量余量本来就用 `peak_rps` 估算。突发 trace 下报告会在 Workload Summary 里同时写出平均并发与 `Peak concurrency: N at peak RPS`——只写平均并发会让读者以为 SLO 判定的分母是它，看不出峰值时并发高出一个量级（每副本并发超过批次上限就要排多轮）。
+
 ## Alternatives
 | # | GPU Pool | Backend | TP | PP | Precision | KV Dtype | Replicas | Cost/hr | Score | Trade-off |
 |---|----------|---------|----|----|-----------|----------|----------|---------|-------|-----------|

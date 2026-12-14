@@ -198,6 +198,10 @@ def analyze_workload(records: list[TrafficRecord]) -> WorkloadSummary:
         + avg_input * (ASSUMED_PREFILL_MS_PER_TOKEN / 1000.0)
     )
     estimated_concurrency = rps_info["avg_rps"] * estimated_processing_time_s
+    # 峰值口径的同一估算：延迟/SLO 判定要用它。SLO 承诺覆盖峰值时刻的请求，
+    # 而容量余量本来就按 peak_rps 算；延迟若按平均并发算，突发流量下 TTFT 会被
+    # 系统性低估 burst_ratio 倍，让「峰值一定超 SLO」的方案以「在 SLO 内」被推荐。
+    peak_concurrency = rps_info["peak_rps"] * estimated_processing_time_s
 
     # Workload 分类
     avg_io_ratio = avg_input / max(avg_output, 1)
@@ -224,6 +228,7 @@ def analyze_workload(records: list[TrafficRecord]) -> WorkloadSummary:
         total_requests=total_requests,
         requests_with_prefix=requests_with_prefix,
         estimated_concurrency=estimated_concurrency,
+        peak_concurrency=peak_concurrency,
         is_prefill_heavy=is_prefill_heavy,
         is_latency_sensitive=is_latency_sensitive,
         has_time_pattern=time_pattern["has_time_pattern"],

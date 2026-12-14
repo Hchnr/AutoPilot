@@ -99,6 +99,14 @@ ITL  = base_itl × 通信惩罚 × 负载因子
   （ITL 反映批内单步耗时，饱和在上限）。否则估算会宣称「每副本并发 45 > 批次上限 20」
   的方案 TTFT 仍在 SLO 内。
 
+- `每副本并发` 的分母取**峰值并发** `max(peak_concurrency, estimated_concurrency)`，而不是
+  平均负载下的 `estimated_concurrency`。SLO 承诺要对最坏时刻成立，而容量余量本来就用
+  `peak_rps` 规划，若延迟估算改用平均并发，突发流量下 TTFT 会被低估近一个数量级
+  （实测：平时 1 rps、2 分钟 15 rps 的 trace，平均并发 8.3、峰值并发 66.1，
+  旧口径算出 174ms「在 SLO 内」，按峰值排队后约 835ms 已超 800ms）。
+  旧产物或手工构造的 `WorkloadSummary` 没有 `peak_concurrency`（默认 0）时回退到
+  `estimated_concurrency`，行为与此前一致。
+
 ### 容量余量
 
 容量余量同时考虑 prefill 与 decode 两个瓶颈，取两者中更紧的一侧：

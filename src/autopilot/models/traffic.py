@@ -56,6 +56,12 @@ class WorkloadSummary(BaseModel):
 
     # 并发估算
     estimated_concurrency: float
+    # 峰值负载下的并发（同一 Little's law 系数，把 avg_rps 换成 peak_rps）。
+    # SLO 是对「每一个请求」的承诺，峰值时刻的请求同样要满足；而 estimated_concurrency
+    # 是平均速率下的并发，突发流量下两者相差 burst_ratio 倍。延迟/SLO 估算按这个值算
+    # （容量余量本来就用 peak_rps），否则同一份产物里两个指标用了不同负载口径。
+    # 默认 0 表示未知（旧产物/手工构造），消费方回退到 estimated_concurrency。
+    peak_concurrency: float = 0.0
 
     # 分类
     is_prefill_heavy: bool  # input_tokens 占比高

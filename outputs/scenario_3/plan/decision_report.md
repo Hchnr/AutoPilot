@@ -10,6 +10,7 @@
 - Prefix reuse rate: 98.52%
 - Prefix coverage: 50.75%
 - Estimated concurrency: 1.8 (Little's law with an assumed 20ms decode + 0.5ms prefill per token — an assumption, not a measurement; see Unverified Assumptions)
+- Peak concurrency: 4.1 at peak RPS (same assumption; the latency/SLO estimates below and this plan's TTFT/ITL checks are sized on this, not on the average-load figure above)
 - Workload type: decode-heavy
 - Latency sensitivity: high
 - Time pattern: yes (peak=0.13 RPS, valley=0.07 RPS)

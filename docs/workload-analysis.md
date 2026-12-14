@@ -83,6 +83,8 @@ Workload 分析器将原始请求日志（`traffic.jsonl`）转化为结构化�
 
 估算结果用于设定 `max_num_seqs` 的初始值（`_decide_max_num_seqs`：并发 × 1.5，下限 16，上限按显存容量分档 64/128/256）和计算容量需求。
 
+**同一个公式还算一份峰值并发**：`peak_concurrency = peak_rps × W`（`WorkloadSummary.peak_concurrency`）。延迟/SLO 判定用这一份，不用平均并发——SLO 是对每一个请求的承诺，峰值时刻的请求同样要满足，而容量余量本来就用 `peak_rps` 估算；两处口径不一致会让突发流量的 TTFT 被低估 `burst_ratio` 倍（实测 8.3 平均并发 / 66.1 峰值并发的 trace，旧算法把 835ms 报成 174ms）。缺省值 0 表示未知（旧产物、手工构造的 summary），消费方回退到 `estimated_concurrency`；突发时报告会把两个数字都写出来。
+
 初始值只按显存**容量档位**粗分，真正的 KV 占用还取决于 `max_num_seqs × 上下文长度`，因此生成候选时还会按「显存实际放得下的最大值」收敛（`_fit_max_num_seqs`）：先试初始值，放不下则在 `[16, 初始值)` 上二分（显存随 `max_num_seqs` 单调不减），连 16 都放不下才判定该 `(pool, backend, precision, tp, pp, kv_dtype)` 组合不可行。缺少这一步时，高并发 + 长上下文会出现「压低并发明明能跑，却报无可行方案」的假阴性。
 
 ### 时间模式检测
@@ -103,5 +105,6 @@ Workload 分析器将原始请求日志（`traffic.jsonl`）转化为结构化�
 | prefix 覆盖率 > 30% 且复用率 > 30% | 启用 Prefix Cache |
 | burst_ratio | 容量余量大小 |
 | estimated_concurrency | max_num_seqs 初始值 |
+| peak_concurrency | TTFT/ITL 与 SLO 判定（并发分母） |
 | is_prefill_heavy | Prefill 分块大小调优 |
 | is_latency_sensitive | 评分器权重调整 |

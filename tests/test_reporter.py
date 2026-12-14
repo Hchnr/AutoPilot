@@ -117,6 +117,26 @@ class TestPlanReporter:
             result, workload or _workload(), slo or _slo(), _model(), _backends()
         )
 
+    def test_peak_concurrency_disclosed_when_trace_is_bursty(self):
+        """回归: 突发流量下必须同时写出平均/峰值并发，说明 SLO 按哪个算.
+
+        延迟估算按峰值并发（SLO 覆盖峰值时刻的请求），容量余量也按 peak_rps；
+        只写「Estimated concurrency: 6.0」会让读者以为 SLO 判定的分母就是这个
+        平均值，看不出突发时并发高出一个量级。
+        """
+        report = self._render(
+            _plan(), workload=_workload().model_copy(update={"peak_concurrency": 60.0})
+        )
+        assert "- Peak concurrency: 60.0 at peak RPS" in report
+        assert "sized on this, not on the average-load figure above" in report
+
+    def test_no_peak_concurrency_line_for_smooth_traffic(self):
+        """对照: 峰值与平均并发一致时不重复输出同一行."""
+        report = self._render(
+            _plan(), workload=_workload().model_copy(update={"peak_concurrency": 6.0})
+        )
+        assert "Peak concurrency" not in report
+
     def test_required_sections_present(self):
         report = self._render(_plan())
         for section in [

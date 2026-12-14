@@ -135,6 +135,14 @@ def generate_plan_report(
         f"{ASSUMED_PREFILL_MS_PER_TOKEN:g}ms prefill per token — an assumption, not a "
         "measurement; see Unverified Assumptions)"
     )
+    # 延迟/SLO 按峰值并发估算，而上面一行是平均并发。两个数字都写出来，读者才
+    # 不会以为「Estimated concurrency 8.3」就是 SLO 判定的分母（突发时差 7.9 倍）。
+    if workload.peak_concurrency > workload.estimated_concurrency:
+        lines.append(
+            f"- Peak concurrency: {workload.peak_concurrency:.1f} at peak RPS "
+            f"(same assumption; the latency/SLO estimates below and this plan's TTFT/ITL "
+            f"checks are sized on this, not on the average-load figure above)"
+        )
     lines.append(
         f"- Workload type: {'prefill-heavy' if workload.is_prefill_heavy else 'decode-heavy'}"
     )

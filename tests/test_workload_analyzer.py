@@ -455,3 +455,39 @@ class TestDegenerateInputs:
         assert _percentile([5.0], 50) == 5.0
         assert _percentile([0.0, 10.0], 50) == 5.0
         assert _percentile([0.0, 10.0], 100) == 10.0
+
+    def test_peak_concurrency_uses_peak_rps(self):
+        """回归: 峰值并发与平均并发同一公式，只是把 avg_rps 换成 peak_rps.
+
+        延迟/SLO 判定按峰值并发估算（SLO 覆盖峰值时刻的请求），而容量余量
+        本来就按 peak_rps 算；两处口径必须同源，否则突发流量的 TTFT 会被
+        低估 burst_ratio 倍，「峰值必然超 SLO」的方案会以「在 SLO 内」被推荐。
+        """
+        base = 1719100800000
+        # 前 10 秒打完 100 条，最后一条把跨度拉到 ~20 分钟：avg 低、60s 窗峰值高
+        records = [
+            TrafficRecord(timestamp_ms=base + i * 100, input_tokens=1000, output_tokens=100)
+            for i in range(100)
+        ]
+        records.append(
+            TrafficRecord(timestamp_ms=base + 1_190_000, input_tokens=1000, output_tokens=100)
+        )
+        result = analyze_workload(records)
+        processing_s = (
+            ASSUMED_DECODE_MS_PER_TOKEN * 100 + ASSUMED_PREFILL_MS_PER_TOKEN * 1000
+        ) / 1000.0
+
+        assert result.peak_concurrency == pytest.approx(
+            result.peak_rps * processing_s, rel=1e-9
+        )
+        assert result.estimated_concurrency == pytest.approx(
+            result.avg_rps * processing_s, rel=1e-9
+        )
+        # 突发形态下峰值并发必须明显高于平均并发
+        assert result.peak_concurrency > result.estimated_concurrency * 1.5
+
+    def test_uniform_traffic_peak_and_average_concurrency_agree(self):
+        """对照: 峰值并发不得低于平均并发（否则 SLO 判定会被放松）."""
+        for records in (_make_records(200), _make_records(50)):
+            result = analyze_workload(records)
+            assert result.peak_concurrency >= result.estimated_concurrency

@@ -130,6 +130,47 @@ class TestScorer:
         expected_delta = (4000 - 1000) / prefill_tps * 1000.0
         assert abs((ttft_long - ttft_short) - expected_delta) < 1.0
 
+    def test_latency_uses_peak_not_average_concurrency(
+        self, profiles, cluster, workload
+    ):
+        """回归: 延迟/SLO 判定按峰值并发，不是平均并发.
+
+        突发流量下平均并发 6、峰值并发 60：每副本批量上限 16 时峰值要排 4 轮、
+        批内负载系数 1.6，TTFT 应是平均口径的数倍。此前按 estimated_concurrency
+        估算，会让「峰值必然超 SLO」的方案以「在 SLO 内」被推荐；而同一份报告里
+        的容量余量本来就按 peak_rps 算，两个口径必须同源。
+        """
+        from autopilot.planner.scorer import _estimate_latency, _resolve_profile
+
+        profile_lookup = ProfileLookup(profiles=profiles)
+        plan = _make_plan(replicas=1, max_num_seqs=16)
+        gp, pr = _resolve_profile(plan, profile_lookup, cluster)
+
+        calm = workload.model_copy(update={"peak_concurrency": 6.0})
+        bursty = workload.model_copy(update={"peak_concurrency": 60.0})
+        ttft_calm, _, _ = _estimate_latency(plan, calm, gp, pr)
+        ttft_bursty, _, _ = _estimate_latency(plan, bursty, gp, pr)
+
+        assert ttft_bursty > ttft_calm * 3
+
+    def test_missing_peak_concurrency_falls_back_to_average(
+        self, profiles, cluster, workload
+    ):
+        """对照: 旧产物/手工构造没有峰值并发时，回退到平均并发而不是 0."""
+        from autopilot.planner.scorer import _estimate_latency, _resolve_profile
+
+        profile_lookup = ProfileLookup(profiles=profiles)
+        plan = _make_plan(replicas=1, max_num_seqs=16)
+        gp, pr = _resolve_profile(plan, profile_lookup, cluster)
+
+        legacy = workload.model_copy(update={"peak_concurrency": 0.0})
+        ttft_legacy, _, _ = _estimate_latency(plan, legacy, gp, pr)
+        ttft_average, _, _ = _estimate_latency(
+            plan, workload.model_copy(update={"peak_concurrency": 6.0}), gp, pr
+        )
+
+        assert ttft_legacy == pytest.approx(ttft_average)
+
     def test_capacity_headroom_considers_prefill(self, profiles, cluster, workload):
         """验证: 容量余量受 prefill 瓶颈约束（高读入时余量下降）."""
         from autopilot.planner.scorer import (

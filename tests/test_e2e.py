@@ -456,6 +456,56 @@ class TestEndToEndScenario1:
         )
         assert result.recommended.replicas >= 1
 
+    def test_bursty_trace_reports_peak_concurrency(self, tmp_path):
+        """回归: 突发 trace 的延迟/SLO 判定必须按峰值并发，而不只写平均并发.
+
+        此前估算只用平均并发的 TTFT：一份平均 8 并发、峰值 66 并发的 trace 会被
+        推荐 TP=4×2 副本，报告按平均并发算出 174ms、判定「在 SLO 内」，而峰值时
+        每副本 33 > 批量上限 16，要排 3 轮、批内负载系数 1.6，实际约 835ms——超了
+        800ms 的 SLO。容量余量一直按 peak_rps 算，延迟也必须同源。
+        """
+        base_ms = 1_780_000_000_000
+        rows = [
+            {
+                "timestamp_ms": base_ms + i * 250,
+                "input_tokens": 1000,
+                "output_tokens": 190,
+                "priority": "interactive",
+            }
+            for i in range(400)
+        ]
+        # 把跨度拉到 ~15 分钟：同样的请求量，平均速率被摊薄，峰值仍集中在前 100 秒
+        rows.append(
+            {
+                "timestamp_ms": base_ms + 900_000,
+                "input_tokens": 1000,
+                "output_tokens": 190,
+                "priority": "interactive",
+            }
+        )
+        traffic_path = tmp_path / "burst_traffic.jsonl"
+        traffic_path.write_text(
+            "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
+        )
+
+        result = plan_workflow(
+            model_path=str(self.SCENARIO / "model.yaml"),
+            cluster_path=str(self.SCENARIO / "cluster.yaml"),
+            backends_path=str(self.SCENARIO / "backends.yaml"),
+            traffic_path=str(traffic_path),
+            profiles_path=str(self.SCENARIO / "runtime_profiles.yaml"),
+            slo_path=str(self.SCENARIO / "slo.yaml"),
+            write_output=False,
+        )
+
+        summary = result.workload_summary
+        assert summary["peak_concurrency"] > summary["estimated_concurrency"] * 2
+        # 推荐方案在峰值并发下的每副本并发必须装得进一个批次：装不下就会在峰值
+        # 排更多轮，而这正是修复前把 ~835ms 报成 174ms 的原因
+        plan = result.recommended
+        assert summary["peak_concurrency"] / plan.replicas <= plan.max_num_seqs
+        assert plan.estimated_p95_ttft_ms <= 800.0
+
     def test_write_output_without_output_dir_raises(self):
         """对照: 要写产物却没有输出目录时，给出清晰错误而不是 TypeError."""
         with pytest.raises(ValueError, match="必须提供 output_dir"):

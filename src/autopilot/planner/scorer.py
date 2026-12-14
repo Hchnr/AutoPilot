@@ -68,6 +68,10 @@ def _estimate_latency(
     - 超出上限的请求不是被同时处理，而是等下一轮调度，即排队轮次
       = ceil(每副本并发 / max_num_seqs)，只放大 TTFT（ITL 反映的是批内单步耗时）。
     否则估算会宣称「每副本并发 45 > 批次上限 20」的方案 TTFT 仍在 SLO 内。
+
+    并发本身取 `workload.peak_concurrency`（峰值负载口径，缺省回退到平均并发）：
+    SLO 覆盖峰值时刻的请求，而容量余量本来就按 peak_rps 估算；若延迟按平均并发
+    估算，突发流量（如 burst_ratio 7.9）下 TTFT 会被低估近一个数量级。
     """
     if gpu_pool is None or profile_result is None:
         return 999999.0, 999999.0, 0.0
@@ -79,8 +83,13 @@ def _estimate_latency(
     topology = gpu_pool.topology
     comm_penalty = profile.communication_penalty[topology]
 
-    # 每副本并发拆成「批内并发」与「排队轮次」，见 docstring
-    concurrency_per_replica = workload.estimated_concurrency / max(plan.replicas, 1)
+    # 每副本并发拆成「批内并发」与「排队轮次」，见 docstring。
+    # 并发按**峰值**负载取：SLO 是对每一个请求的承诺，峰值时刻的请求同样要满足；
+    # estimated_concurrency 是平均速率下的并发，突发流量下两者相差 burst_ratio 倍。
+    # 用平均并发会把突发场景的 TTFT 系统性低估，让「峰值必然超 SLO」的方案以
+    # 「在 SLO 内」被推荐——而同一份报告里的容量余量本来就按 peak_rps 算。
+    peak_concurrency = max(workload.peak_concurrency, workload.estimated_concurrency)
+    concurrency_per_replica = peak_concurrency / max(plan.replicas, 1)
     batch_limit = max(plan.max_num_seqs, 1)
     in_batch_concurrency = min(concurrency_per_replica, batch_limit)
     load_factor = 1.0 + 0.1 * max(0, in_batch_concurrency - 10)

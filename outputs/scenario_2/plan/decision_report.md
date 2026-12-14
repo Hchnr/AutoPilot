@@ -10,6 +10,7 @@
 - Prefix reuse rate: 50.00%
 - Prefix coverage: 9.33%
 - Estimated concurrency: 4.7 (Little's law with an assumed 20ms decode + 0.5ms prefill per token — an assumption, not a measurement; see Unverified Assumptions)
+- Peak concurrency: 10.2 at peak RPS (same assumption; the latency/SLO estimates below and this plan's TTFT/ITL checks are sized on this, not on the average-load figure above)
 - Workload type: decode-heavy
 - Latency sensitivity: high
 - Time pattern: no significant pattern
@@ -40,7 +41,7 @@
 
 ## Scoring Breakdown
 
-- Overall score: 0.8538
+- Overall score: 0.8525
 - Optimization objective: minimize_hourly_cost
 - Confidence: 1.00
 
@@ -74,18 +75,18 @@
 
 ## Estimated Latency
 
-- P95 TTFT: 155ms (SLO: 2000.0ms)
+- P95 TTFT: 158ms (SLO: 2000.0ms)
 - P95 ITL: 16ms (SLO: 35.0ms)
-- Estimated P99 end-to-end latency: 63229ms (P95 TTFT + P95 ITL × (P99 output tokens - 1) = 155 + 16 × 3942)
-- ⚠️ **Estimated end-to-end latency exceeds the declared P99 budget**: 63229ms > p99_e2e_ms = 30000.0ms. AutoPilot only enforces P95 TTFT and P95 ITL when choosing a plan, so this plan passes every checked constraint while still missing the end-to-end budget. Either add replicas / a faster pool to cut per-token latency, or raise p99_e2e_ms if the budget was never meant to bind
+- Estimated P99 end-to-end latency: 64429ms (P95 TTFT + P95 ITL × (P99 output tokens - 1) = 158 + 16 × 3942)
+- ⚠️ **Estimated end-to-end latency exceeds the declared P99 budget**: 64429ms > p99_e2e_ms = 30000.0ms. AutoPilot only enforces P95 TTFT and P95 ITL when choosing a plan, so this plan passes every checked constraint while still missing the end-to-end budget. Either add replicas / a faster pool to cut per-token latency, or raise p99_e2e_ms if the budget was never meant to bind
 
 ## Alternatives
 
 | # | GPU Pool | Backend | TP | PP | Precision | KV Dtype | Replicas | Cost/hr | Score | Trade-off |
 |---|----------|---------|----|----|-----------|----------|----------|---------|-------|-----------|
-| 1 | h800-sxm | sglang | 4 | 1 | bf16 | fp8 | 1 | $14.0 | 0.847 | higher latency, less headroom |
-| 2 | h800-sxm | sglang | 4 | 1 | bf16 | auto(→bf16) | 1 | $14.0 | 0.847 | higher latency, less headroom |
-| 3 | h800-sxm | vllm | 4 | 1 | bf16 | fp8 | 1 | $14.0 | 0.841 | higher latency, less headroom |
+| 1 | h800-sxm | sglang | 4 | 1 | bf16 | fp8 | 1 | $14.0 | 0.845 | higher latency, less headroom |
+| 2 | h800-sxm | sglang | 4 | 1 | bf16 | auto(→bf16) | 1 | $14.0 | 0.845 | higher latency, less headroom |
+| 3 | h800-sxm | vllm | 4 | 1 | bf16 | fp8 | 1 | $14.0 | 0.840 | higher latency, less headroom |
 
 ## Confidence Assessment
 
