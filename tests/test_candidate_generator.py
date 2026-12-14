@@ -392,10 +392,9 @@ class TestReplicasSizedByCapacityDemand:
         backends,
         slo,
         long_input_low_concurrency,
+        unmatched_profiles,
     ):
         """无 profile 时不能用保守猜测值放大副本数（会让成本虚高）."""
-        from autopilot.models import ProfilesConfig
-
         candidates = generate_candidates(
             model,
             cluster,
@@ -403,7 +402,7 @@ class TestReplicasSizedByCapacityDemand:
             long_input_low_concurrency,
             MemoryEstimator(model=model),
             slo,
-            ProfileLookup(profiles=ProfilesConfig(profiles=[])),
+            ProfileLookup(profiles=unmatched_profiles),
         )
         targets = [
             c

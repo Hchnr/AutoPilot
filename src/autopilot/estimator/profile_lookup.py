@@ -1,6 +1,7 @@
 """Profile 查询与缺失处理."""
 
 import logging
+from collections import Counter
 
 from autopilot.estimator.memory import DEFAULT_RUNTIME_OVERHEAD_GB
 from autopilot.models.profile import (
@@ -38,6 +39,14 @@ class ProfileLookup:
     def __init__(self, profiles: ProfilesConfig):
         self.profiles = profiles.profiles
         self._cache: dict[tuple[str, str, str, int], ProfileLookupResult] = {}
+        # 各级匹配（exact/interpolated/scaled/default）按查询组合去重计数：
+        # 无解时要能回答「这个结论是不是建立在没有校准数据的默认画像上」。
+        self.source_counts: Counter[str] = Counter()
+
+    @property
+    def default_hits(self) -> int:
+        """完全无校准数据（走保守默认画像）的查询组合数."""
+        return self.source_counts["default"]
 
     def lookup(
         self,
@@ -63,6 +72,17 @@ class ProfileLookup:
         return result
 
     def _lookup_uncached(
+        self,
+        gpu_type: str,
+        backend: str,
+        precision: str,
+        tp: int,
+    ) -> ProfileLookupResult:
+        result = self._resolve(gpu_type, backend, precision, tp)
+        self.source_counts[result.source] += 1
+        return result
+
+    def _resolve(
         self,
         gpu_type: str,
         backend: str,

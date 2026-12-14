@@ -642,6 +642,47 @@ class TestCliErrors:
         # 不应泄漏 traceback
         assert "Traceback" not in result.output
 
+    def test_empty_profiles_reports_clear_error(self, tmp_path):
+        """回归: 空画像文件在加载边界就报错，而不是静默降级后报「无可行方案」.
+
+        空 profiles 不会报错却让每次查询都回退到保守默认画像，最终只表现为
+        「无法生成任何可行部署方案」——用户会去换池/加卡，而该做的是补画像。
+        """
+        profiles_path = tmp_path / "profiles.yaml"
+        profiles_path.write_text("profiles: []\n")
+
+        args = _plan_args(str(tmp_path / "plan"))
+        i = args.index("--profiles")
+        args[i + 1] = str(profiles_path)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code != 0
+        assert "profiles 不能为空" in result.output
+        assert "Traceback" not in result.output
+
+    def test_unmatched_profiles_points_at_missing_calibration(self, tmp_path):
+        """回归: 画像一条都匹配不上时，无解报错要指出结论建立在默认画像上."""
+        profiles_path = tmp_path / "profiles.yaml"
+        profiles_path.write_text(
+            "profiles:\n"
+            "  - gpu_type: Ghost-GPU-0GB\n"
+            "    backend: ghost-runtime\n"
+            "    precision: bf16\n"
+            "    tp: 4\n"
+            "    maximum_prefill_tokens_per_second: 1000\n"
+            "    maximum_decode_tokens_per_second: 100\n"
+            "    base_ttft_ms: 1000\n"
+            "    base_itl_ms: 100\n"
+        )
+
+        args = _plan_args(str(tmp_path / "plan"))
+        i = args.index("--profiles")
+        args[i + 1] = str(profiles_path)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code != 0
+        assert "没有任何可用校准画像" in result.output
+        assert "请先补齐画像" in result.output
+        assert "Traceback" not in result.output
+
     def test_reconcile_invalid_plan_reports_clean_error(self, tmp_path):
         """验证: reconcile 输入非法时给出清晰错误，而非 traceback."""
         bad_plan = tmp_path / "plan.yaml"

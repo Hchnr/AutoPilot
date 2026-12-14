@@ -139,6 +139,14 @@ def plan_workflow(
         message = "无法生成任何可行部署方案"
         if detail:
             message += f"：{detail}"
+        if profile_lookup is not None and profile_lookup.default_hits:
+            # 结论建立在保守默认画像上时，先补校准数据再谈换池/加卡：默认画像的吞吐
+            # 只有实测的几分之一，据此扩容会系统性买多卡。
+            message += (
+                f"；其中 {profile_lookup.default_hits} 个组合没有任何可用校准画像"
+                "（runtime_profiles 未匹配 gpu_type/backend/precision/tp 组合），"
+                "估算回退到保守默认值，请先补齐画像再判断该换池还是加卡"
+            )
         raise RuntimeError(message)
 
     recommended = ranked[0]

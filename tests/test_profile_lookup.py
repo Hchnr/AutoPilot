@@ -137,13 +137,13 @@ class TestProfileLookup:
         assert result.profile.maximum_decode_tokens_per_second == 6000.0 * 0.8
         assert result.profile.maximum_prefill_tokens_per_second == 20000.0 * 0.8
 
-    def test_default_profile_uses_shared_penalty_constant(self):
+    def test_default_profile_uses_shared_penalty_constant(self, unmatched_profiles):
         """回归: 「无匹配 profile」兜底的通信惩罚必须与模型默认同源.
 
         此前这里另写 pcie=1.5，而 RuntimeProfile 默认与文档（PCIe 1.3~1.4）都是
         1.35，同一概念出现第三套数字，默认档的延迟估算会莫名比文档偏慢 11%。
         """
-        result = ProfileLookup(profiles=ProfilesConfig(profiles=[])).lookup(
+        result = ProfileLookup(profiles=unmatched_profiles).lookup(
             "H800-80GB", "vllm", "bf16", 1
         )
         assert result.source == "default"
@@ -189,13 +189,26 @@ class TestProfileLookup:
         assert result.profile.communication_penalty["pcie"] == 1.4
         assert result.profile.communication_penalty["nvlink"] == 1.0
 
-    def test_empty_profiles(self):
-        """验证: 空 profile 列表不崩溃."""
-        lookup = ProfileLookup(profiles=ProfilesConfig(profiles=[]))
+    def test_no_matching_profiles(self, unmatched_profiles):
+        """验证: 画像存在但没有一条匹配时不崩溃，降级到保守默认."""
+        lookup = ProfileLookup(profiles=unmatched_profiles)
         result = lookup.lookup("H800-80GB", "vllm", "bf16", 4)
         assert result.source == "default"
         assert result.confidence <= 0.3
         assert result.profile is not None
+        assert lookup.default_hits == 1
+
+    def test_source_counts_dedup_repeated_lookup(self, unmatched_profiles):
+        """回归: 同一组合重复查询只计一次.
+
+        候选生成器与评分器会各查一次同一组合，按调用次数累计会让无解提示里的
+        「N 个组合没有校准画像」翻倍。
+        """
+        lookup = ProfileLookup(unmatched_profiles)
+        for _ in range(3):
+            lookup.lookup("H800-80GB", "vllm", "bf16", 4)
+        assert lookup.default_hits == 1
+        assert sum(lookup.source_counts.values()) == 1
 
     def test_default_overhead_matches_shared_constant(self, profiles):
         """回归: 「无匹配 profile」的默认运行时开销须与全局默认同源.
@@ -504,11 +517,25 @@ class TestCrossGpuCap:
         )
 
 
-def test_lookup_with_no_profiles_falls_back_to_conservative_default():
-    """回归: profile 列表为空时走保守默认回退（source=default），不抛 IndexError."""
-    lookup = ProfileLookup(ProfilesConfig(profiles=[]))
+def test_lookup_with_no_matching_profile_falls_back_to_conservative_default(
+    unmatched_profiles,
+):
+    """回归: 没有一条画像匹配时走保守默认回退（source=default），不抛异常."""
+    lookup = ProfileLookup(unmatched_profiles)
     result = lookup.lookup(
         gpu_type="H800-80GB", backend="vllm", precision="bf16", tp=4
     )
     assert result.source == "default"
     assert result.confidence == 0.3
+
+
+def test_empty_profiles_rejected():
+    """回归: 空画像列表在模型边界即被拒绝.
+
+    空列表不会报错，却让每次查询都降级到保守默认，最终只表现为「无可行方案」，
+    用户会去换池/加卡而不是补画像。
+    """
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="profiles 不能为空"):
+        ProfilesConfig(profiles=[])

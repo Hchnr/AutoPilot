@@ -177,7 +177,7 @@ gpu_pools:
     hourly_cost_per_gpu: 2.8
 ```
 
-为获得准确延迟估算，建议在 `runtime_profiles.yaml` 中添加对应 profile。
+为获得准确延迟估算，建议在 `runtime_profiles.yaml` 中添加对应 profile。`profiles` 不能为空（加载时直接报错）；若画像与集群的 `gpu_type`/backend/precision/tp 组合一条都匹配不上，工具会回退到保守默认画像并在「无可行方案」的报错中提示补齐画像，而不是让你按默认吞吐去加卡。
 
 ### 新模型
 
@@ -213,7 +213,7 @@ backends:
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 521 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 525 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 ```
 
 静态检查（CI 门禁）：

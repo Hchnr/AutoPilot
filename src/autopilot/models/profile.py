@@ -104,6 +104,19 @@ class ProfilesConfig(BaseModel):
 
     @field_validator("profiles")
     @classmethod
+    def validate_non_empty(cls, v: list[RuntimeProfile]) -> list[RuntimeProfile]:
+        """画像列表不能为空.
+
+        空列表不会报错却让每一次查询都降级到保守默认画像（置信度 0.3），
+        最终表现为「无法生成任何可行部署方案」——用户会去换池/加卡，而真正
+        该做的是补校准数据。在加载边界直接拒绝，把根因说清楚。
+        """
+        if not v:
+            raise ValueError("profiles 不能为空：至少需要一条校准画像")
+        return v
+
+    @field_validator("profiles")
+    @classmethod
     def validate_unique_profile_keys(
         cls, v: list[RuntimeProfile]
     ) -> list[RuntimeProfile]:

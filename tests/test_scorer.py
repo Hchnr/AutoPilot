@@ -911,7 +911,9 @@ class TestDegenerateScorerPaths:
 class TestExtremeThresholdGuards:
     """极端但合法的阈值下的防御分支."""
 
-    def test_ghost_pool_memory_headroom_zero_with_huge_slo(self, cluster, workload):
+    def test_ghost_pool_memory_headroom_zero_with_huge_slo(
+        self, cluster, workload, unmatched_profiles
+    ):
         """SLO 阈值极大时哨兵延迟可通过硬约束，pool 缺失的显存余量防御为 0."""
         slo = SloConfig(
             objective=SloObjective(primary="minimize_hourly_cost"),
@@ -926,7 +928,7 @@ class TestExtremeThresholdGuards:
             [plan],
             workload,
             slo,
-            ProfileLookup(ProfilesConfig(profiles=[])),
+            ProfileLookup(unmatched_profiles),
             cluster,
         )
         # ghost pool 成本为 inf，仍会产出评分但显存余量走防御分支

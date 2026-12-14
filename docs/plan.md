@@ -179,6 +179,13 @@ d 个连 1 副本都超出 maximum_gpu_count，e 个 TTFT 超 SLO，f 个 ITL �
 （为 0 的项不出现）。这几类原因对应完全不同的处置动作：换池/加卡、换精度、放宽质量下限、
 提高 GPU 预算、放宽延迟阈值。每个候选只计入最先命中的原因，因此各项之和不超过评估总数。
 
+**画像缺失先说画像**: 淘汰分布只回答「卡在哪」，若估算本身就建立在保守默认画像上
+（`ProfileLookup._default_profile`，confidence 0.3），换池/加卡会按偏低的吞吐系统性多买卡。
+因此 `ProfileLookup` 按查询组合（去重后）统计各级匹配来源，无解且存在默认画像命中时，报错追加
+「其中 N 个组合没有任何可用校准画像（runtime_profiles 未匹配 gpu_type/backend/precision/tp 组合），
+估算回退到保守默认值，请先补齐画像再判断该换池还是加卡」。空 `profiles` 列表则在加载边界直接拒绝
+（`profiles 不能为空：至少需要一条校准画像`）——空文件不是合法输入，只会把配置错误伪装成容量不足。
+
 ### 4.6 Profile 查询与缺失处理 (`src/autopilot/estimator/profile_lookup.py`)
 
 **查找策略**:
