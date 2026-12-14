@@ -36,7 +36,7 @@ Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。�
 | OOM 事件 | count > 0 | 1（立即）|
 | 错误率偏高 | 平均 > 5% | 1（立即，仅标记不自动改配置）|
 
-> TTFT/ITL 阈值优先从 `slo.yaml` 读取（`reconcile --slo` 显式指定，或从 `deployment_plan.yaml` 的 `slo_snapshot` 复用 plan 阶段的同源配置）；两者都缺失时才退化为内置默认 800/45。
+> TTFT/ITL 阈值优先从 `slo.yaml` 读取（`reconcile --slo` 显式指定，或从 `deployment_plan.yaml` 的 `slo_snapshot` 复用 plan 阶段的同源配置）；两者都缺失时才退化为内置默认 800/45。这组默认值只有一处定义：`models/slo.py` 的 `DEFAULT_P95_TTFT_MS` / `DEFAULT_P95_ITL_MS`——`SloConstraints` 的字段默认值、reconcile 的回退值、CLI 与报告文案都引用同一常量。此前是两套（`SloConstraints` 默认 1000/50、回退默认 800/45），一份只写 `objective` + `constraints: {}` 的配置文件会静默拿到 1000/50，而「完全没 SLO」时用的是 800/45。
 >
 > **阈值来源必须透明。** CLI 与 `decision_log.md` 每次都输出实际生效的阈值与来源，例如 `SLO thresholds applied: p95 TTFT ≤ 800ms, p95 ITL ≤ 45ms (source: plan snapshot (deployment_plan.yaml))`。判定语句（「TTFT SLO 连续 3 个窗口违反」）如果不带阈值就无法复核：同一份 telemetry 在快照 800ms 与显式 `--slo` 2000ms 下结论完全相反。退化为内置默认时还会额外告警「本次使用内置默认阈值」，因为此时判定基于假设的 800/45ms——若部署真实 SLO 更宽松（如 2000ms），正常窗口会被误判为违反并给出错误扩容建议，需人工复核后再执行。`analysis_summary.slo_source` 取值 `explicit`/`snapshot`/`default`，`analysis_summary.slo_thresholds` 记录生效数值。
 

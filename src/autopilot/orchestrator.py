@@ -21,13 +21,12 @@ from autopilot.loader import (
     load_traffic,
 )
 from autopilot.models import PlanResult, ReconcileResult
+from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 from autopilot.planner.candidate_generator import generate_candidates
 from autopilot.planner.diagnostics import CandidateDiagnostics
 from autopilot.planner.scorer import score_and_rank
 from autopilot.reconciler.analyzer import analyze_telemetry
 from autopilot.reconciler.decision_engine import (
-    DEFAULT_ITL_SLO,
-    DEFAULT_TTFT_SLO,
     decide_actions,
     dedupe_same_window,
     is_error_rate_elevated,
@@ -256,8 +255,10 @@ def reconcile_workflow(
     # 3 个窗口违反」这类判定，但不写阈值就无法复核——同一份 telemetry 在快照
     # 800ms 与显式 --slo 2000ms 下结论完全相反。
     analysis["slo_thresholds"] = {
-        "p95_ttft_ms": constraints.p95_ttft_ms if constraints else DEFAULT_TTFT_SLO,
-        "p95_itl_ms": constraints.p95_itl_ms if constraints else DEFAULT_ITL_SLO,
+        "p95_ttft_ms": constraints.p95_ttft_ms
+        if constraints
+        else DEFAULT_P95_TTFT_MS,
+        "p95_itl_ms": constraints.p95_itl_ms if constraints else DEFAULT_P95_ITL_MS,
     }
     # 同一窗口的重复行被合并时如实披露：会被计入「连续窗口」判断的观测变少，
     # 运维需要知道实际证据窗口数而不是原始行数。

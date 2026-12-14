@@ -8,6 +8,7 @@ from click.testing import CliRunner
 
 from autopilot import __version__
 from autopilot.cli import main
+from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 
 EXAMPLES = Path(__file__).parent.parent / "examples" / "scenario_1_customer_service"
 EXAMPLES_S2 = Path(__file__).parent.parent / "examples" / "scenario_2_long_generation"
@@ -615,6 +616,11 @@ class TestCli:
         )
         assert result.exit_code == 0, result.output
         assert "内置默认阈值" in result.output
+        # 文案里的数值必须来自 models/slo.py 的同一常量，不能另抄一份
+        assert (
+            f"（TTFT {DEFAULT_P95_TTFT_MS:g}ms / ITL {DEFAULT_P95_ITL_MS:g}ms）"
+            in result.output
+        )
 
     def test_reconcile_no_default_warning_with_snapshot(self, tmp_path):
         """对照: plan 自带 slo_snapshot 时不得出现默认阈值告警."""

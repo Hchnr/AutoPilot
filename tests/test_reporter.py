@@ -10,6 +10,7 @@ from autopilot.models import (
     SloObjective,
     WorkloadSummary,
 )
+from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 from autopilot.models.telemetry import ReconcileAction, ReconcileResult
 from autopilot.reporter.plan_reporter import (
     _describe_tradeoff,
@@ -503,7 +504,10 @@ class TestReconcileReporter:
         )
         report = generate_reconcile_report(result)
         assert "SLO thresholds unknown" in report
-        assert "800" in report
+        # 文案数值必须来自 models/slo.py 的同一常量（曾经这里是手抄的 800/45）
+        assert (
+            f"(TTFT {DEFAULT_P95_TTFT_MS:g}ms / ITL {DEFAULT_P95_ITL_MS:g}ms)" in report
+        )
 
     def test_snapshot_slo_source_not_warned(self):
         """对照: 阈值来自 plan 快照/显式文件时不产生默认阈值告警."""

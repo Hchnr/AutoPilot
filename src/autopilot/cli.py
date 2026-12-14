@@ -5,7 +5,12 @@ import logging
 import click
 
 from autopilot import __version__
+from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 from autopilot.orchestrator import plan_workflow, reconcile_workflow
+from autopilot.reconciler.decision_engine import (
+    CONSECUTIVE_WINDOWS_SCALE_DOWN,
+    CONSECUTIVE_WINDOWS_SCALE_UP,
+)
 from autopilot.reporter.plan_reporter import confidence_level
 
 #: 置信度档位 → 终端摘要里的画像来源说明（与报告 Confidence 一节同口径）
@@ -163,7 +168,8 @@ def reconcile(plan_path, telemetry, slo_path, output):
     if result.analysis_summary.get("slo_source") == "default":
         click.echo(
             "⚠️ 未找到 --slo 文件或 plan 快照：本次使用内置默认阈值"
-            "（TTFT 800ms / ITL 45ms）。以下判定基于假设阈值，请核对实际 SLO。"
+            f"（TTFT {DEFAULT_P95_TTFT_MS:g}ms / ITL {DEFAULT_P95_ITL_MS:g}ms）。"
+            "以下判定基于假设阈值，请核对实际 SLO。"
         )
     # 同一 5 分钟窗口的重复记录会被合并（连续窗口确认按窗口计数）：必须显式告知，
     # 否则原始行数与实际参与判定的窗口数不一致，运维会误以为证据窗口更多。
@@ -279,8 +285,8 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         noticed = True
     # 信号已出现但连续窗口数未达确认阈值：既不能操作，也不能声称健康。
     for key, metric, need in (
-        ("pending_ttft_violations", "TTFT", 3),
-        ("pending_itl_violations", "ITL", 3),
+        ("pending_ttft_violations", "TTFT", CONSECUTIVE_WINDOWS_SCALE_UP),
+        ("pending_itl_violations", "ITL", CONSECUTIVE_WINDOWS_SCALE_UP),
     ):
         windows_seen = summary.get(key, 0)
         if windows_seen:
@@ -293,7 +299,7 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
     if pending_low:
         click.echo(
             f"已连续 {pending_low} 个窗口 GPU 利用率偏低，"
-            "未达 5 窗口确认阈值：本次不缩容，继续观察。"
+            f"未达 {CONSECUTIVE_WINDOWS_SCALE_DOWN} 窗口确认阈值：本次不缩容，继续观察。"
         )
         noticed = True
     return noticed

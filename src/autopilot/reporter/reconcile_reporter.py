@@ -1,5 +1,6 @@
 """Reconcile 报告生成器."""
 
+from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 from autopilot.models.telemetry import ReconcileAction, ReconcileResult
 from autopilot.reconciler.analyzer import MIN_TREND_SAMPLES
 
@@ -92,7 +93,8 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
         if analysis.get("slo_source") == "default":
             lines.append(
                 "- ⚠️ **SLO thresholds unknown**: no `--slo` file or plan snapshot "
-                "was found; conservative built-in defaults (TTFT 800ms / ITL 45ms) "
+                "was found; conservative built-in defaults "
+                f"(TTFT {DEFAULT_P95_TTFT_MS:g}ms / ITL {DEFAULT_P95_ITL_MS:g}ms) "
                 "were used. Any violation/action below is judged against these "
                 "assumed thresholds, not your actual SLO — verify before acting."
             )

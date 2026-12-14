@@ -4,6 +4,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+#: 内置默认 SLO 阈值。**唯一来源**：``SloConstraints`` 的字段默认值、reconcile 在既无
+#: ``--slo`` 又无 plan 快照时的回退值、以及终端/报告里展示的「内置默认阈值」都读这里。
+#: 此前这三处各自硬编码 800/45 与 1000/50：一份只写 ``objective`` 的 slo.yaml 会
+#: 静默拿到 1000/50，而完全没有 SLO 时 reconcile 用的是 800/45，两者的「默认」不同。
+DEFAULT_P95_TTFT_MS = 800.0
+DEFAULT_P95_ITL_MS = 45.0
+
 
 class SloConstraints(BaseModel):
     """延迟和资源约束.
@@ -15,8 +22,8 @@ class SloConstraints(BaseModel):
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
-    p95_ttft_ms: float = Field(default=1000.0, gt=0)
-    p95_itl_ms: float = Field(default=50.0, gt=0)
+    p95_ttft_ms: float = Field(default=DEFAULT_P95_TTFT_MS, gt=0)
+    p95_itl_ms: float = Field(default=DEFAULT_P95_ITL_MS, gt=0)
     # 保留字段：当前评分器未将端到端延迟作为硬约束/评分项，仅随配置透传
     p99_e2e_ms: float = Field(default=10000.0, gt=0)
 

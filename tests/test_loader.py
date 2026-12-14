@@ -13,6 +13,7 @@ from autopilot.loader import (
     load_yaml,
 )
 from autopilot.models import TelemetryRecord
+from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 
 
 class TestLoadYaml:
@@ -333,6 +334,21 @@ class TestSloValidation:
             match="constraints.minimum_capacity_headroom: 不能取 1.0（100% 余量）",
         ):
             load_slo(p)
+
+    def test_partial_slo_uses_same_defaults_as_reconcile_fallback(self, tmp_path):
+        """回归: 只写 objective 的 slo.yaml 与「完全没 SLO」必须用同一套默认阈值.
+
+        此前是两套：SloConstraints 默认 1000/50，而 reconcile 无 SLO 时回退到
+        800/45，终端与报告却统一宣称「内置默认阈值（TTFT 800ms / ITL 45ms）」。
+        """
+        p = tmp_path / "slo.yaml"
+        p.write_text(
+            "objective:\n  primary: minimize_hourly_cost\nconstraints: {}\n",
+            encoding="utf-8",
+        )
+        constraints = load_slo(p).constraints
+        assert constraints.p95_ttft_ms == DEFAULT_P95_TTFT_MS == 800.0
+        assert constraints.p95_itl_ms == DEFAULT_P95_ITL_MS == 45.0
 
     def test_capacity_headroom_below_one_accepted(self, tmp_path):
         """0.99 这类「极保守但可达」的余量必须仍然可加载（只有 1.0 不可达）."""

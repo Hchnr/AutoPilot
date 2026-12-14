@@ -5,7 +5,11 @@ from collections.abc import Callable
 
 from autopilot.estimator.memory import KV_DTYPE_BYTES
 from autopilot.models import DeploymentPlan, ReconcileAction
-from autopilot.models.slo import SloConstraints
+from autopilot.models.slo import (
+    DEFAULT_P95_ITL_MS,
+    DEFAULT_P95_TTFT_MS,
+    SloConstraints,
+)
 from autopilot.models.telemetry import TelemetryRecord
 from autopilot.planner.candidate_generator import MIN_MAX_NUM_SEQS
 from autopilot.reconciler.safeguards import SafeguardEngine
@@ -16,10 +20,6 @@ logger = logging.getLogger(__name__)
 # fp8 KV 的每元素字节数；仅当现有 KV dtype 占用更多字节时切换才省显存
 _FP8_KV_BYTES = KV_DTYPE_BYTES["fp8"]
 
-
-# 默认 SLO（当未提供 slo 配置时使用的保守缺省值）
-DEFAULT_TTFT_SLO = 800.0
-DEFAULT_ITL_SLO = 45.0
 
 # 连续窗口确认数
 CONSECUTIVE_WINDOWS_SCALE_UP = 3
@@ -82,8 +82,8 @@ def decide_actions(
     if safeguard is None:
         safeguard = SafeguardEngine()
 
-    ttft_slo = constraints.p95_ttft_ms if constraints else DEFAULT_TTFT_SLO
-    itl_slo = constraints.p95_itl_ms if constraints else DEFAULT_ITL_SLO
+    ttft_slo = constraints.p95_ttft_ms if constraints else DEFAULT_P95_TTFT_MS
+    itl_slo = constraints.p95_itl_ms if constraints else DEFAULT_P95_ITL_MS
 
     # --- 计算各信号 ---
     # 「连续窗口」必须是时间上相邻的窗口：telemetry 中间若缺了若干窗口（采集
