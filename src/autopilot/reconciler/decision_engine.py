@@ -229,8 +229,16 @@ def decide_actions(
             )
     elif itl_violations >= CONSECUTIVE_WINDOWS_SCALE_UP:
         # GPU 接近饱和 → 算力瓶颈，扩容；否则是单副本批处理过大拖慢 per-token
-        # 延迟，降低 max_num_seqs 更直接（与文档触发矩阵一致）
-        gpu_saturated = max(gpu_utils) > GPU_UTIL_HIGH_THRESHOLD
+        # 延迟，降低 max_num_seqs 更直接（与文档触发矩阵一致）。
+        # 判据只看**违反 ITL 的那几个窗口**：用全程 max 会把很久以前的一次尖峰
+        # （扩容前的预热突发、历史压测）永久算作「此刻算力饱和」，于是「降批次」
+        # 分支再也走不到，只能用加副本去治本来由批内排队造成的 per-token 延迟
+        # ——实测：8 个窗口里仅第 5 个窗口 GPU 95%、其余与最后 3 个违反窗口都是
+        # 45%，全程 max 口径给出 scale_replicas（副本 1→2，成本翻倍），
+        # 按违反窗口判定则应降 max_num_seqs。
+        gpu_saturated = (
+            max(gpu_utils[-itl_violations:]) > GPU_UTIL_HIGH_THRESHOLD
+        )
         if not gpu_saturated and _can_adjust_batch(plan):
             candidates.append(
                 ReconcileAction(

@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 619 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 621 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -28,7 +28,7 @@ python -m mypy  # 类型检查门禁
 | 连续窗口判断 | test_reconciler | 精确边界（2 窗口不触发、3 窗口触发）；防震荡文档示例序列与操作映射一致；ITL 达并发下限时扩容；连续窗口按「窗口」计数：同窗口重复行只算 1 窗、缺窗口中断连续、未达阈值标记「确认中」而非报健康 |
 | Cooldown 和防震荡 | test_safeguards + test_e2e + test_reconciler | 冷却期阻断、单次单操作、跨周期状态；降批量建议不低于规划器下限 `MIN_MAX_NUM_SEQS`（低于它的值规划器不会再产出，会导致 OOM→过低→抬回 的震荡） |
 | 跨周期状态文件健壮性 | test_reconciler + test_e2e + test_cli | 损坏/非 dict/非数值状态文件优雅降级，且**区分「没有历史」与「历史读不出来」**：`load_state()` 返回丢弃原因（`unreadable`/`not_a_dict`/`missing_field`/`invalid_window`，含非 UTF-8），CLI 打印「状态文件无法使用…冷却期不生效」、`decision_log.md` 打印 `Cooldown history unreadable` 并把安全检查清单的「冷却期生效」改写成「本轮不生效」；首次运行无状态文件时零告警；状态文件路径为目录时写入转清晰错误；输出目录产物集合与 README 清单一致（有操作 3 个文件、无操作 2 个文件）；状态文件记录的上次操作窗口在未来（时钟回拨/telemetry 回放）时忽略冷却历史，并在产物中披露「冷却期本次不生效、可能与上次操作重复」 |
-| 决策优先级与 SLO 同源 | test_reconciler | OOM 优先、自定义 SLO 阈值、风险分级单一来源、OOM/KV 临界在并发下限时升级为降 KV/换池（不静默无操作）；达 GPU 上限时 TP 为偶数才减半，奇数 TP 改换池（避免给出 KV head 无法均分的非法 TP）；减半后显存约翻倍放不下（占用 >50%）时不给 change_tp 改换池；换池建议的 reason 引用生效 KV dtype（int4/int8/fp8），不误称 fp8；KV 临界按**最近一个窗口**判定（前 5 窗 55%、末窗 98% 也必须动作，且理由写明 latest window），历史窗口的尖峰不残留告警 |
+| 决策优先级与 SLO 同源 | test_reconciler | OOM 优先、自定义 SLO 阈值、风险分级单一来源、OOM/KV 临界在并发下限时升级为降 KV/换池（不静默无操作）；达 GPU 上限时 TP 为偶数才减半，奇数 TP 改换池（避免给出 KV head 无法均分的非法 TP）；减半后显存约翻倍放不下（占用 >50%）时不给 change_tp 改换池；换池建议的 reason 引用生效 KV dtype（int4/int8/fp8），不误称 fp8；KV 临界按**最近一个窗口**判定（前 5 窗 55%、末窗 98% 也必须动作，且理由写明 latest window），历史窗口的尖峰不残留告警；ITL 分支的 GPU 饱和判据同理只看**违反 ITL 的那几个窗口**（8 窗里仅首窗 95%、末 3 窗 45% 时必须降 max_num_seqs 而非扩副本；违反窗口内 GPU 95% 时仍扩容） |
 | 错误率健康判定 | test_reconciler | 平均错误率 > 5% 判为异常；边界/缺字段保守；高错误率不产出配置操作 |
 | 不可操作信号披露 | test_reconciler + test_reporter + test_cli + test_e2e | KV 偏高但 dtype 已最低占用、GPU 低利用但副本数已为 1 时标记而非静默；两标记可同时成立且 CLI/decision_log 逐条输出，不合并也不退化为「可接受范围」；错误率偏高/冷却期压制等提示彼此独立，可同时输出（错误率 37% + KV 92% 时 KV 容量风险不被吞掉）；提示不被同周期动作掩盖——错误率 37% 同时给出降并发建议时，CLI 与 decision_log 仍输出「错误率偏高」并说明动作只针对延迟/SLO 信号（`## Unresolved Signals`）；无动作时「延迟指标正常」这句话本身也是前提判断：错误率 37% 与「TTFT 违反 2 窗口（未达阈值）」「冷却期压制」「KV 无自动手段」同时成立时不得再写「延迟正常」，只有错误率单独成立时才保留该说法；「无自动缓解手段」只在候选列表里没有任何真正降显存的建议时成立（KV 96% + fp8 权重同时给出 `max_num_seqs 128 → 96` 时不得再声称 `no automated relief available`，被冷却压制的缓解手段也不算「不存在」） |
 | 阈值来源透明 | test_cli + test_e2e + test_reporter | 无 --slo/快照时标记 slo_source=default 并告警；有快照时标记 snapshot 不告警；CLI 与报告每次都输出生效阈值 + 来源（explicit/snapshot/default 三态各有用例），旧产物缺 slo_thresholds 时不编造阈值行；显式 `--slo` 只覆盖文件里写出的字段，其余**逐字段**沿用快照/内置默认（只改 TTFT 的文件不得把 ITL 退回内置默认 45ms 而漏掉真实违反），继承来的阈值在终端与 decision_log 里单独标注来源；`plan` 阶段同样区分「声明值」与「内置默认值」：`slo.yaml` 漏写的六项约束凡取默认值都要在终端（`⚠️ slo.yaml 未声明 …`）与报告（`Assumed from built-in defaults` + `## Unverified Assumptions` 里的过度/不足预留后果）点名，已声明的字段不得混进清单；**这份出处要随 plan 产物传下去**——`deployment_plan.yaml` 记录 `slo_assumed_constraints`，reconcile 侧逐字段来源区分 `snapshot` 与 `snapshot_assumed`，后者在终端按 ⚠️ 输出、报告写 `Thresholds assumed, never declared`，旧产物（无该键）仍按 `snapshot` 处理 |

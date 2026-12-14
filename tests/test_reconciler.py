@@ -491,6 +491,37 @@ class TestDecisionPriority:
         assert actions[0].action == "scale_replicas"
         assert actions[0].to_value == current_plan.replicas + 1
 
+    def test_itl_violation_stale_gpu_spike_does_not_force_scale_up(self, current_plan):
+        """回归: 历史窗口的一次 GPU 尖峰不应把「降批次」分支永久关掉.
+
+        8 个窗口里只有第 1 个窗口 GPU 到 95%（例如扩容前的预热突发），
+        其余窗口与最后 3 个违反 ITL 的窗口 GPU 都是 45%。按全程 max 判定会得出
+        「算力饱和 → 扩容」，副本 1→2 成本翻倍，却治不了批内排队造成的
+        per-token 延迟；按违反窗口判定则应降 max_num_seqs。
+        """
+        telemetry = _make_telemetry(count=8, itl=30, gpu_util=0.45)
+        telemetry[0] = telemetry[0].model_copy(update={"gpu_utilization": 0.95})
+        for i in range(5, 8):
+            telemetry[i] = telemetry[i].model_copy(update={"p95_itl_ms": 90})
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "adjust_max_num_seqs"
+        assert actions[0].to_value < current_plan.max_num_seqs
+
+    def test_itl_violation_gpu_high_inside_streak_scales_up(self, current_plan):
+        """回归: 违反窗口内 GPU 接近饱和时仍应扩容（判据范围只看违反窗口）."""
+        telemetry = _make_telemetry(count=8, itl=30, gpu_util=0.45)
+        for i in range(5, 8):
+            telemetry[i] = telemetry[i].model_copy(
+                update={"p95_itl_ms": 90, "gpu_utilization": 0.95}
+            )
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+        assert actions[0].to_value == current_plan.replicas + 1
+
     def test_itl_violation_batch_at_floor_scales_up(self, current_plan):
         """回归: ITL 违反、GPU 未饱和但并发已达下限(max_num_seqs ≤ 32)时应扩容.
 
