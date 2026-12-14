@@ -42,6 +42,8 @@ Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。�
 >
 > **显式 `--slo` 只覆盖它写出的字段。** 合并顺序是「逐字段」的：`--slo` 文件里出现的字段优先，其余字段沿用 `slo_snapshot`，没有快照才用内置默认。曾经的实现是整体替换——一份只写 `p95_ttft_ms` 的文件会让 ITL 悄悄退回内置默认 45ms，而快照里写的是 30ms；实测 40ms 的真实 ITL 违反因此被判成「在可接受范围内」，扩容建议直接消失。继承来的阈值由 `analysis_summary.slo_threshold_sources` 逐字段记录（`explicit`/`snapshot`/`default`），终端与 `decision_log.md` 会单独标注（`Thresholds not set by --slo: ...`），来自内置默认时按告警输出。
 
+> **plan 阶段同样区分「声明值」与「默认值」。** `SloConstraints` 每个字段都有默认值，所以 `slo.yaml` 漏写 TTFT 时规划器仍会按 800ms 过滤候选，报告却写成 `SLO: P95 TTFT ≤ 800ms`，读起来与用户写的一模一样。现在 `plan` 用 `model_fields_set` 判断哪些约束是文件里真正写出的，其余在终端输出 `⚠️ slo.yaml 未声明 …（候选按这些内置默认值过滤）`、在 `decision_report.md` 的 Resource Constraints 里输出 `Assumed from built-in defaults`，并在 `## Unverified Assumptions` 说明两种后果：真实 SLO 更宽松 → 过度预留多买卡；更严格 → 推荐方案本身不达标而报告逐项写着「已满足」。
+
 > **「连续窗口」按窗口计数，而非按行计数。** telemetry 每行代表一个 5 分钟窗口：
 >
 > - 同一窗口内的多行记录（导出重试/重复采集）只保留**最新**一行，合并条数写入 `analysis_summary.duplicate_windows_merged`，并在 CLI 与 `decision_log.md` 显式提示。否则一次观测就能凑满「3 个连续窗口」，绕过防震荡确认。

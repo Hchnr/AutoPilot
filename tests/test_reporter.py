@@ -229,6 +229,46 @@ class TestPlanReporter:
         assert "End-to-end latency is derived, not measured" in section
         assert "p99_e2e_ms in slo.yaml is never used to reject candidates" in section
 
+    def test_assumed_constraints_disclosed_when_slo_omits_fields(self):
+        """回归: slo.yaml 漏写的约束取了内置默认值，报告必须点名而不是伪装成声明值.
+
+        ``_slo()`` 只声明 TTFT/ITL，其余四项走内置默认。报告若一律写
+        ``SLO: ... max GPU count 16``，读者会当成自己写的目标：真实 SLO 更宽松时
+        方案被过度预留，更严格时推荐方案不达标而报告仍在自夸「已满足」。
+        """
+        report = self._render(_plan())
+        assumed_lines = [
+            line
+            for line in report.splitlines()
+            if "Assumed from built-in defaults" in line
+        ]
+        assert len(assumed_lines) == 1
+        assumed = assumed_lines[0]
+        assert "P95 TTFT" not in assumed and "P95 ITL" not in assumed
+        assert "min quality retention 0.99" in assumed
+        assert "min capacity headroom 20%" in assumed
+        assert "max GPU count 16" in assumed
+        section = report.split("## Unverified Assumptions")[1].split("\n## ")[0]
+        assert "over-provisioned" in section
+        assert "can violate it" in section
+
+    def test_fully_declared_slo_has_no_assumed_constraints_line(self):
+        """对照: 六项约束都写在 slo.yaml 里时不产生「内置默认」提示."""
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                p95_ttft_ms=800,
+                p95_itl_ms=45,
+                p99_e2e_ms=30000,
+                minimum_quality_retention=0.99,
+                minimum_capacity_headroom=0.20,
+                maximum_gpu_count=16,
+            ),
+        )
+        report = self._render(_plan(), slo=slo)
+        assert "Assumed from built-in defaults" not in report
+        assert "fall back to built-in defaults" not in report
+
     def test_unverified_assumptions_disclose_backend_version_floor(self):
         """回归: backends.yaml 的 version 只是声明，AutoPilot 从不校验实际版本.
 

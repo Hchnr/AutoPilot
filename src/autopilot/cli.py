@@ -5,13 +5,14 @@ import logging
 import click
 
 from autopilot import __version__
+from autopilot.loader import load_slo
 from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 from autopilot.orchestrator import plan_workflow, reconcile_workflow
 from autopilot.reconciler.decision_engine import (
     CONSECUTIVE_WINDOWS_SCALE_DOWN,
     CONSECUTIVE_WINDOWS_SCALE_UP,
 )
-from autopilot.reporter.plan_reporter import confidence_level
+from autopilot.reporter.plan_reporter import assumed_constraints, confidence_level
 
 #: 置信度档位 → 终端摘要里的画像来源说明（与报告 Confidence 一节同口径）
 _CONFIDENCE_NOTES = {
@@ -151,6 +152,14 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
     # 置信度此前只写进 decision_report.md：终端摘要只给 score，精确匹配（1.0）与
     # 保守默认（0.3）看起来同样权威，而后者意味着延迟/容量估算可能差数倍。
     click.echo(f"推荐方案置信度: {rec.confidence:.2f}（{_confidence_note(rec.confidence)}）")
+    # slo.yaml 未声明的约束会取内置默认值，且直接参与候选淘汰：不提示的话，终端
+    # 摘要与报告都读起来像「方案已满足你声明的 SLO」，而真实 SLO 可能差一个量级。
+    assumed = assumed_constraints(load_slo(slo))
+    if assumed:
+        click.echo(
+            "⚠️ slo.yaml 未声明 " + "、".join(assumed)
+            + "：候选按这些内置默认值过滤，与实际 SLO 不符时请补全后重跑"
+        )
     if dry_run:
         click.echo("dry-run: 未写入任何文件")
     else:

@@ -62,6 +62,44 @@ class TestCli:
         assert not out.exists()
         assert "dry-run" in result.output
 
+    def test_plan_warns_on_constraints_left_to_builtin_defaults(self, tmp_path):
+        """回归: slo.yaml 漏写的约束会按内置默认值过滤候选，终端必须点名.
+
+        示例 slo.yaml 六项齐全，所以此前没人发现: 一份只写 ``p95_ttft_ms`` 的 SLO
+        文件会让 ITL/质量/余量/卡数四项按 45ms、0.99、20%、16 卡过滤，终端与报告
+        却把这些数字呈现得像用户自己声明的目标。
+        """
+        slo = tmp_path / "slo.yaml"
+        slo.write_text(
+            "objective:\n"
+            "  primary: minimize_hourly_cost\n"
+            "constraints:\n"
+            "  p95_ttft_ms: 800\n",
+            encoding="utf-8",
+        )
+        out = tmp_path / "plan"
+        args = _plan_args(str(out))
+        args[args.index("--slo") + 1] = str(slo)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        assert "slo.yaml 未声明" in result.output
+        assert f"P95 ITL {DEFAULT_P95_ITL_MS:g}ms" in result.output
+        assert "max GPU count" in result.output
+        # 已声明的 TTFT 不得出现在「未声明」清单里
+        warn_line = result.output.split("slo.yaml 未声明", 1)[1].split("\n", 1)[0]
+        assert "P95 TTFT" not in warn_line
+        report = (out / "decision_report.md").read_text(encoding="utf-8")
+        assert "Assumed from built-in defaults" in report
+
+    def test_plan_no_default_constraint_warning_when_slo_complete(self, tmp_path):
+        """对照: 示例 SLO 六项齐全时不得出现「内置默认」提示."""
+        out = tmp_path / "plan"
+        result = CliRunner().invoke(main, _plan_args(str(out)))
+        assert result.exit_code == 0, result.output
+        assert "slo.yaml 未声明" not in result.output
+        report = (out / "decision_report.md").read_text(encoding="utf-8")
+        assert "Assumed from built-in defaults" not in report
+
     def test_plan_reports_exact_confidence(self, tmp_path):
         """回归: 终端摘要必须给出推荐方案置信度，精确匹配时说明画像来源."""
         out = tmp_path / "plan"

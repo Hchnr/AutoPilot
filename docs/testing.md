@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 585 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 589 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -31,7 +31,7 @@ python -m mypy  # 类型检查门禁
 | 决策优先级与 SLO 同源 | test_reconciler | OOM 优先、自定义 SLO 阈值、风险分级单一来源、OOM/KV 临界在并发下限时升级为降 KV/换池（不静默无操作）；达 GPU 上限时 TP 为偶数才减半，奇数 TP 改换池（避免给出 KV head 无法均分的非法 TP）；减半后显存约翻倍放不下（占用 >50%）时不给 change_tp 改换池；换池建议的 reason 引用生效 KV dtype（int4/int8/fp8），不误称 fp8 |
 | 错误率健康判定 | test_reconciler | 平均错误率 > 5% 判为异常；边界/缺字段保守；高错误率不产出配置操作 |
 | 不可操作信号披露 | test_reconciler + test_reporter + test_cli + test_e2e | KV 偏高但 dtype 已最低占用、GPU 低利用但副本数已为 1 时标记而非静默；两标记可同时成立且 CLI/decision_log 逐条输出，不合并也不退化为「可接受范围」；错误率偏高/冷却期压制等提示彼此独立，可同时输出（错误率 37% + KV 92% 时 KV 容量风险不被吞掉）；提示不被同周期动作掩盖——错误率 37% 同时给出降并发建议时，CLI 与 decision_log 仍输出「错误率偏高」并说明动作只针对延迟/SLO 信号（`## Unresolved Signals`）；无动作时「延迟指标正常」这句话本身也是前提判断：错误率 37% 与「TTFT 违反 2 窗口（未达阈值）」「冷却期压制」「KV 无自动手段」同时成立时不得再写「延迟正常」，只有错误率单独成立时才保留该说法；「无自动缓解手段」只在候选列表里没有任何真正降显存的建议时成立（KV 96% + fp8 权重同时给出 `max_num_seqs 128 → 96` 时不得再声称 `no automated relief available`，被冷却压制的缓解手段也不算「不存在」） |
-| 阈值来源透明 | test_cli + test_e2e + test_reporter | 无 --slo/快照时标记 slo_source=default 并告警；有快照时标记 snapshot 不告警；CLI 与报告每次都输出生效阈值 + 来源（explicit/snapshot/default 三态各有用例），旧产物缺 slo_thresholds 时不编造阈值行；显式 `--slo` 只覆盖文件里写出的字段，其余**逐字段**沿用快照/内置默认（只改 TTFT 的文件不得把 ITL 退回内置默认 45ms 而漏掉真实违反），继承来的阈值在终端与 decision_log 里单独标注来源 |
+| 阈值来源透明 | test_cli + test_e2e + test_reporter | 无 --slo/快照时标记 slo_source=default 并告警；有快照时标记 snapshot 不告警；CLI 与报告每次都输出生效阈值 + 来源（explicit/snapshot/default 三态各有用例），旧产物缺 slo_thresholds 时不编造阈值行；显式 `--slo` 只覆盖文件里写出的字段，其余**逐字段**沿用快照/内置默认（只改 TTFT 的文件不得把 ITL 退回内置默认 45ms 而漏掉真实违反），继承来的阈值在终端与 decision_log 里单独标注来源；`plan` 阶段同样区分「声明值」与「内置默认值」：`slo.yaml` 漏写的六项约束凡取默认值都要在终端（`⚠️ slo.yaml 未声明 …`）与报告（`Assumed from built-in defaults` + `## Unverified Assumptions` 里的过度/不足预留后果）点名，已声明的字段不得混进清单 |
 | 高风险操作识别 | test_safeguards + test_cli | 各类操作风险分级；需重启的操作在 CLI 摘要与 decision_log.md 两处都点明（热更新的 scale 操作不出现该标记） |
 | CLI 入口 | test_cli | version/plan(dry-run)/reconcile/错误输入/输出路径为文件或不可写目录/空 telemetry 区分「无数据」与「无需调整」/冷却期压制不报「可接受范围」/错误率偏高不报「可接受范围」/错误率偏高与降并发建议同现时两者都要输出/同一窗口重复行时披露合并条数且不误报调整/未达确认阈值报「确认中」不报「可接受范围」/利用率偏低未达 5 窗也报「确认中」/状态文件为未来窗口时披露「冷却历史被丢弃」/错误率偏高与「TTFT 违反 2 窗口」同现时不得打印「延迟指标正常」（旧实现同屏自相矛盾）/推荐方案置信度与画像来源说明（精确匹配时说明来源，缩放/默认时必须追加压测验证提示）/`-v`/`-vv` 日志级别 |
 | 输入读取失败路径 | test_loader + test_reconciler | 目录/非法 JSONL 行/非 UTF-8 编码（GBK、二进制垃圾）传入时抛 InputLoadError，CLI 无 traceback；UTF-16/UTF-32 BOM 报错时点名具体编码并提示另存为 UTF-8；UTF-8 BOM 与 `\r` 单换行被容忍且 YAML/JSONL 行为一致；状态文件被写坏成非 UTF-8 时按无历史状态降级 |
@@ -348,6 +348,8 @@ python -m mypy  # 类型检查门禁
 | `test_applied_thresholds_and_source_reported` / `test_threshold_line_absent_without_recorded_thresholds`（test_reporter） | `decision_log.md` 对 explicit/snapshot/default 三态都写出生效阈值与可读来源；产物未记录 `slo_thresholds` 时不得凭空编造阈值行 |
 | `test_partial_slo_keeps_snapshot_threshold` / `test_partial_slo_discloses_inherited_threshold` / `test_partial_slo_without_snapshot_warns_on_assumed_threshold`（test_cli） | 回归：只写 `p95_ttft_ms` 的 `--slo` 文件曾把其余阈值整体退回内置默认——快照 ITL=30ms、实测 40ms 的真实违反被判成「可接受范围」。现在逐字段合并：TTFT 用文件值、ITL 沿用快照 30ms 并给出扩容动作；继承值在终端与 `decision_log.md` 都标明「来自 plan 快照」；无快照时继承的是内置默认，按告警（⚠️）披露 |
 | `test_partial_explicit_slo_discloses_inherited_threshold` / `test_inherited_threshold_from_default_flagged`（test_reporter） | `decision_log.md` 的 `Thresholds not set by --slo` 只列继承字段（已声明的 TTFT 不得出现），并区分 `plan snapshot (deployment_plan.yaml)` 与 `built-in default` 两种来源 |
+| `test_assumed_constraints_disclosed_when_slo_omits_fields` / `test_fully_declared_slo_has_no_assumed_constraints_line`（test_reporter） | 回归：`slo.yaml` 漏写的约束取内置默认值时，报告必须列出具体字段与生效数值（`min quality retention 0.99`、`min capacity headroom 20%`、`max GPU count 16`…），已声明的 TTFT/ITL 不得混进该行；`## Unverified Assumptions` 要写清「更宽松→过度预留、更严格→方案不达标却判为满足」两种后果。六项全声明时不出现任何「内置默认」字样 |
+| `test_plan_warns_on_constraints_left_to_builtin_defaults` / `test_plan_no_default_constraint_warning_when_slo_complete`（test_cli） | `plan` 终端摘要同样点名未声明约束（`⚠️ slo.yaml 未声明 …`），已声明字段不得出现；示例场景六项齐全时零提示，避免告警噪音 |
 | `test_capacity_headroom_of_one_rejected` / `test_capacity_headroom_below_one_accepted`（test_loader） | 回归：`minimum_capacity_headroom: 1.0` 表示「目标利用率 0」，任何有流量的 trace 都无解；此前放行后所有组合被判「容量余量低于下限」，最终只报「无法生成任何可行部署方案，请加卡/换池」。现在加载期直接拒绝并给出「请改成 0.2~0.5 这类可达的预留比例」，0.99 这类极保守但可达的值仍可加载 |
 | `test_candidates_respect_backend_declared_capabilities`（test_invariants） | 属性测试：30 组变异配置下，推荐与备选方案的精度/TP/PP/KV dtype 必须落在**自己选中的后端**声明内，prefix cache 与 chunked prefill 只在后端 features 支持时启用（否则产物拿去启动会直接失败）；沿用固定种子，失败可复现 |
 | `test_scale_up_at_budget_rejects_tp_halving_that_would_oom` / `..._keeps_tp_halving_when_memory_fits` / `..._keeps_tp_halving_for_legacy_plan`（test_reconciler） | 扩容撞上限时，「TP 减半」建议必须先过显存关：已占 80%（headroom=0.2）时减半约 160% → 改建议换更大显存池并写明占用百分比；已占 40% 时仍给 change_tp；旧产物缺显存字段时保留原建议（未知即不阻断） |

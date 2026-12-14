@@ -32,6 +32,41 @@ def confidence_level(confidence: float) -> str:
     return "default"
 
 
+#: 约束字段 → (报告展示名, 单位)；顺序与报告 Resource Constraints 一致
+_CONSTRAINT_FIELDS: tuple[tuple[str, str, str], ...] = (
+    ("p95_ttft_ms", "P95 TTFT", "ms"),
+    ("p95_itl_ms", "P95 ITL", "ms"),
+    ("p99_e2e_ms", "P99 end-to-end", "ms"),
+    ("minimum_quality_retention", "min quality retention", ""),
+    ("minimum_capacity_headroom", "min capacity headroom", "ratio"),
+    ("maximum_gpu_count", "max GPU count", ""),
+)
+
+
+def assumed_constraints(slo: SloConfig) -> list[str]:
+    """列出 slo.yaml 未显式声明、因而取内置默认值的约束（含生效数值）.
+
+    ``SloConstraints`` 的字段默认值让「没写」与「写成默认值」在产物里长得一样：
+    报告一律写成 ``SLO: P95 TTFT ≤ 800ms``，读者会当成自己声明的目标，实际却是
+    内置默认。真实 SLO 更宽松时方案被过度预留（多买卡），更严格时方案本身不达标
+    而报告仍在自夸满足 SLO——两种都需要读者知道「这个数字不是你要的」。
+    """
+    declared = slo.constraints.model_fields_set
+    assumed: list[str] = []
+    for name, label, unit in _CONSTRAINT_FIELDS:
+        if name in declared:
+            continue
+        value = getattr(slo.constraints, name)
+        if unit == "ms":
+            shown = f"{value:g}ms"
+        elif unit == "ratio":
+            shown = f"{value:.0%}"
+        else:
+            shown = f"{value:g}"
+        assumed.append(f"{label} {shown}")
+    return assumed
+
+
 def generate_plan_report(
     result: PlanResult,
     workload: WorkloadSummary,
@@ -128,6 +163,15 @@ def generate_plan_report(
     lines.append(
         f"- Min capacity headroom: {slo.constraints.minimum_capacity_headroom:.0%}"
     )
+    # 「没写」与「写成默认值」必须能区分：下面这行是唯一说明上面几个数字里
+    # 哪些其实来自内置默认、并不是用户这次声明的目标。
+    assumed = assumed_constraints(slo)
+    if assumed:
+        lines.append(
+            "- ⚠️ **Assumed from built-in defaults** (not declared in slo.yaml): "
+            + ", ".join(assumed)
+            + " — candidates were filtered against these values"
+        )
     lines.append("")
 
     # Recommended Configuration
@@ -346,6 +390,17 @@ def generate_plan_report(
         lines.append(
             "- Latency estimates are based on interpolated, cross-GPU scaled, or "
             "default profiles and may differ from actual performance"
+        )
+    # 约束缺省值会直接决定候选淘汰与卡数：真实 SLO 更宽松时方案过度预留，
+    # 更严格时推荐方案本身就不达标。后果写清楚，读者才知道要不要重跑。
+    if assumed:
+        lines.append(
+            "- Constraints missing from slo.yaml fall back to built-in defaults ("
+            + ", ".join(assumed)
+            + "). If your real SLO is looser, this plan is over-provisioned (more GPUs "
+            "and cost than needed); if tighter, the recommended plan can violate it "
+            "while every checked constraint here is reported as met — declare them and "
+            "re-run plan"
         )
     lines.append("")
 
