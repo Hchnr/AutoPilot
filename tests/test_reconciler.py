@@ -9,6 +9,7 @@ from autopilot.models import DeploymentPlan, ReconcileResult
 from autopilot.models.slo import SloConstraints
 from autopilot.models.telemetry import TelemetryRecord
 from autopilot.orchestrator import _atomic_write_text
+from autopilot.planner.candidate_generator import MIN_MAX_NUM_SEQS
 from autopilot.reconciler.analyzer import analyze_telemetry
 from autopilot.reconciler.decision_engine import decide_actions, is_error_rate_elevated
 from autopilot.reconciler.safeguards import SafeguardEngine
@@ -462,7 +463,7 @@ class TestDecisionPriority:
         action = actions[0]
         assert action.action == "adjust_max_num_seqs"
         # OOM 分支为 ×0.6，TTFT 分支为 -32
-        assert action.to_value == max(int(current_plan.max_num_seqs * 0.6), 8)
+        assert action.to_value == max(int(current_plan.max_num_seqs * 0.6), MIN_MAX_NUM_SEQS)
         assert action.confidence == 0.95
 
     def test_oom_priority_over_kv_critical(self, current_plan):
@@ -471,7 +472,7 @@ class TestDecisionPriority:
         analysis = analyze_telemetry(telemetry)
         actions = decide_actions(current_plan, telemetry, analysis)
         assert len(actions) == 1
-        assert actions[0].to_value == max(int(current_plan.max_num_seqs * 0.6), 8)
+        assert actions[0].to_value == max(int(current_plan.max_num_seqs * 0.6), MIN_MAX_NUM_SEQS)
 
     def test_slo_threshold_from_constraints(self, current_plan):
         """自定义 SLO 约束应改变 TTFT 触发阈值."""
@@ -545,7 +546,7 @@ class TestDecisionPriority:
             pipeline_parallel=1,
             precision="bf16",
             kv_cache_dtype="auto",
-            max_num_seqs=8,  # 0.6*8=4 -> 被下限抬回 8 = 无变化
+            max_num_seqs=MIN_MAX_NUM_SEQS,  # 0.6*16=9 -> 被下限抬回 16 = 无变化
             max_num_batched_tokens=8192,
             enable_prefix_cache=True,
             enable_chunked_prefill=True,
@@ -581,6 +582,35 @@ class TestDecisionPriority:
         telemetry = _make_telemetry(count=3, oom=2)
         analysis = analyze_telemetry(telemetry)
         actions = decide_actions(plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "change_kv_cache_dtype"
+        assert actions[0].to_value == "fp8"
+
+    def test_oom_reduction_never_goes_below_planner_floor(self):
+        """回归: OOM 降批量不得低于规划器下限 MIN_MAX_NUM_SEQS.
+
+        此前 OOM 分支的下限硬编码为 8：plan 的 max_num_seqs=16（正是规划器下限）时
+        会被建议 16 → 9。但规划器永远不会产出小于下限的配置（单副本吞吐过低，宁可
+        换 TP/PP 或加卡），下一轮 plan 又回到 ≥16，于是 OOM→9→16→OOM 反复震荡；
+        而同一引擎的 KV 临界分支在同样情形下会升级为降 KV 精度/换池。现在两个分支
+        共用同一个下限，已在下限时直接升级缓解手段。
+        """
+        plan = DeploymentPlan(
+            gpu_pool="h800",
+            gpu_type="H800-80GB",
+            backend="vllm",
+            replicas=1,
+            tensor_parallel=4,
+            pipeline_parallel=1,
+            precision="bf16",  # auto KV → bf16（2B），切 fp8 可省一半
+            kv_cache_dtype="auto",
+            max_num_seqs=MIN_MAX_NUM_SEQS,
+            max_num_batched_tokens=8192,
+            enable_prefix_cache=True,
+            enable_chunked_prefill=True,
+        )
+        telemetry = _make_telemetry(count=1, oom=3)
+        actions = decide_actions(plan, telemetry, analyze_telemetry(telemetry))
         assert len(actions) == 1
         assert actions[0].action == "change_kv_cache_dtype"
         assert actions[0].to_value == "fp8"
@@ -689,7 +719,7 @@ class TestDecisionPriority:
         assert len(actions) == 1
         assert actions[0].action == "adjust_max_num_seqs"
         assert actions[0].to_value < actions[0].from_value
-        assert actions[0].to_value == max(int(current_plan.max_num_seqs * 0.6), 8)
+        assert actions[0].to_value == max(int(current_plan.max_num_seqs * 0.6), MIN_MAX_NUM_SEQS)
 
     def test_scale_up_within_gpu_budget(self, current_plan):
         """验证: GPU 预算充足时 SLO 违反走 scale_replicas 扩容."""

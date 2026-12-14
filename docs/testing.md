@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 559 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 560 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -26,7 +26,7 @@ python -m mypy  # 类型检查门禁
 | 方案排序 | test_scorer | 成本排序、不同目标权重差异、精度理由按实际精度表述 |
 | Profile 缺失降级 | test_profile_lookup + test_reporter | 精确/插值/缩放/默认四级；source→confidence 映射与文档一致；「无匹配 profile」默认运行时开销与全局默认同源、通信惩罚与 `DEFAULT_COMMUNICATION_PENALTY` 同源；TP 插值的通信惩罚取两档较大值（不比任一实测档乐观）；跨 GPU 缩放基准在 TP 距离并列时取吞吐最低者（保守）；决策报告的置信度说明区分「本卡插值」与「跨卡缩放」两种来源；缺失画像的降级提示聚合成一条汇总（缺口组合数 + 待补示例，示例条数有上限），逐组合明细只在 DEBUG 出现 |
 | 连续窗口判断 | test_reconciler | 精确边界（2 窗口不触发、3 窗口触发）；防震荡文档示例序列与操作映射一致；ITL 达并发下限时扩容；连续窗口按「窗口」计数：同窗口重复行只算 1 窗、缺窗口中断连续、未达阈值标记「确认中」而非报健康 |
-| Cooldown 和防震荡 | test_safeguards + test_e2e | 冷却期阻断、单次单操作、跨周期状态 |
+| Cooldown 和防震荡 | test_safeguards + test_e2e + test_reconciler | 冷却期阻断、单次单操作、跨周期状态；降批量建议不低于规划器下限 `MIN_MAX_NUM_SEQS`（低于它的值规划器不会再产出，会导致 OOM→过低→抬回 的震荡） |
 | 跨周期状态文件健壮性 | test_reconciler + test_e2e | 损坏/非 dict/非数值状态文件优雅降级；状态文件路径为目录时写入转清晰错误；输出目录产物集合与 README 清单一致（有操作 3 个文件、无操作 2 个文件）；状态文件记录的上次操作窗口在未来（时钟回拨/telemetry 回放）时忽略冷却历史，并在产物中披露「冷却期本次不生效、可能与上次操作重复」 |
 | 决策优先级与 SLO 同源 | test_reconciler | OOM 优先、自定义 SLO 阈值、风险分级单一来源、OOM/KV 临界在并发下限时升级为降 KV/换池（不静默无操作）；达 GPU 上限时 TP 为偶数才减半，奇数 TP 改换池（避免给出 KV head 无法均分的非法 TP）；减半后显存约翻倍放不下（占用 >50%）时不给 change_tp 改换池；换池建议的 reason 引用生效 KV dtype（int4/int8/fp8），不误称 fp8 |
 | 错误率健康判定 | test_reconciler | 平均错误率 > 5% 判为异常；边界/缺字段保守；高错误率不产出配置操作 |
@@ -346,6 +346,7 @@ python -m mypy  # 类型检查门禁
 | `test_concurrency_uses_documented_per_token_serving_time`（test_workload_analyzer） | 并发估算可被 `ASSUMED_DECODE_MS_PER_TOKEN` / `ASSUMED_PREFILL_MS_PER_TOKEN` 精确复现，且这两个对外披露的数值固定为 20ms / 0.5ms——改常量必须同步报告与文档 |
 | `test_concurrency_line_states_serving_time_assumption` / `test_unverified_assumptions_disclose_per_token_serving_time`（test_reporter） | 并发数字旁必须写明「按 20ms decode + 0.5ms prefill 假设推得」，`## Unverified Assumptions` 必须说明该假设同时决定 `max_num_seqs`（并发 × 1.5）以及真实延迟更高时批量与并发都会更大 |
 | `test_kv_critical_batch_reduction_is_not_labelled_unactionable`（test_reconciler） | KV 96% + fp8 权重（auto ≡ fp8，已是最低占用）时产出 `max_num_seqs 128 → 96`，该建议本身降 KV 占用，因此不得置 `kv_high_unactionable`、`decision_log.md` 也不得出现 `no automated relief available`（此前两者同屏自相矛盾） |
+| `test_oom_reduction_never_goes_below_planner_floor`（test_reconciler）+ `test_invariants` 中的 `adjust_max_num_seqs` 断言 | 降批量建议不得低于 `MIN_MAX_NUM_SEQS`（=16，与规划器同源）：OOM 分支曾硬编码下限 8，把 `max_num_seqs=16` 降到 9，而规划器不会产出 <16 的配置，下一轮 plan 又抬回去 → OOM→9→16→OOM 震荡；已在下限时应升级为降 KV 精度/换池（与 KV 临界分支一致） |
 
 ---
 

@@ -23,6 +23,7 @@ import yaml
 
 from autopilot.loader import InputLoadError
 from autopilot.orchestrator import plan_workflow, reconcile_workflow
+from autopilot.planner.candidate_generator import MIN_MAX_NUM_SEQS
 
 EXAMPLE = (
     Path(__file__).resolve().parent.parent
@@ -312,7 +313,9 @@ def test_reconcile_actions_respect_limits_and_cooldown(tmp_path):
                     )
                     assert needed <= slo["maximum_gpu_count"]
             if action.action == "adjust_max_num_seqs":
-                assert int(action.to_value) >= 1
+                # 降批量不得低于规划器下限：规划器不会产出更小的配置，否则下一轮
+                # plan 会把它抬回去，形成震荡
+                assert int(action.to_value) >= MIN_MAX_NUM_SEQS
             if action.action == "change_tp":
                 assert int(action.to_value) >= 1
                 assert int(action.from_value) % int(action.to_value) == 0

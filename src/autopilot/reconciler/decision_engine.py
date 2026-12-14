@@ -7,6 +7,7 @@ from autopilot.estimator.memory import KV_DTYPE_BYTES
 from autopilot.models import DeploymentPlan, ReconcileAction
 from autopilot.models.slo import SloConstraints
 from autopilot.models.telemetry import TelemetryRecord
+from autopilot.planner.candidate_generator import MIN_MAX_NUM_SEQS
 from autopilot.reconciler.safeguards import SafeguardEngine
 from autopilot.reconciler.state import window_index
 
@@ -113,7 +114,10 @@ def decide_actions(
 
     # 1. OOM（安全关键，最高优先级）
     if total_oom > 0:
-        reduced = max(int(plan.max_num_seqs * 0.6), 8)
+        # 下限必须与规划器一致（MIN_MAX_NUM_SEQS）：规划器永远不会产出更小的
+        # max_num_seqs，若这里降到 9，下一轮 plan 又会回到 ≥16，OOM→9→16→OOM
+        # 来回震荡；已经在下限时同样应升级为降 KV 精度/换池，而不是继续压并发。
+        reduced = max(int(plan.max_num_seqs * 0.6), MIN_MAX_NUM_SEQS)
         # 仅当确实能降低 max_num_seqs 时才产出操作；否则会产出无效甚至
         # 提高并发的操作，反而加剧 OOM
         if reduced < plan.max_num_seqs:
@@ -140,7 +144,7 @@ def decide_actions(
 
     # 2. KV Cache 临界（预防 OOM）
     if avg_kv > KV_CACHE_CRITICAL_THRESHOLD:
-        reduced = max(int(plan.max_num_seqs * 0.75), 16)
+        reduced = max(int(plan.max_num_seqs * 0.75), MIN_MAX_NUM_SEQS)
         # 仅当确实能降低 max_num_seqs 时才产出操作，避免空操作独占冷却窗口；
         # 无法降并发时同上，退化为显存缓解/换池建议。
         if reduced < plan.max_num_seqs:
@@ -172,7 +176,7 @@ def decide_actions(
                     action="adjust_max_num_seqs",
                     field="max_num_seqs",
                     from_value=plan.max_num_seqs,
-                    to_value=max(plan.max_num_seqs - 32, 16),
+                    to_value=max(plan.max_num_seqs - 32, MIN_MAX_NUM_SEQS),
                     reason=(
                         f"TTFT SLO violated for {ttft_violations} consecutive windows, "
                         "reducing concurrency to lower queuing delay"
@@ -205,7 +209,7 @@ def decide_actions(
                     action="adjust_max_num_seqs",
                     field="max_num_seqs",
                     from_value=plan.max_num_seqs,
-                    to_value=max(plan.max_num_seqs - 32, 16),
+                    to_value=max(plan.max_num_seqs - 32, MIN_MAX_NUM_SEQS),
                     reason=(
                         f"ITL SLO violated for {itl_violations} consecutive windows "
                         "at moderate GPU utilization, reducing batch to lower per-token latency"
