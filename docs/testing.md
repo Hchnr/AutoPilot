@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 452 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 454 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -144,6 +144,8 @@ python -m mypy  # 类型检查门禁
 | `test_goodput_ranking_differs_from_cost` | 不同优化目标产生不同的分数差距 |
 | `test_at_least_scored` | 方案有分数且大于 0 |
 | `test_rationale_generated` | 方案包含 tp、precision 等决策理由 |
+| `test_clamped_batch_is_explained` | 批量被显存从「并发 × 1.5」收敛时，rationale 与 decision_report 写明「受显存约束 X → Y」 |
+| `test_unclamped_batch_cites_concurrency` | 未触发收敛时按并发推导说明，且不出现「受显存约束」误述 |
 
 **验证思路**: 通过构造同配置不同副本数的方案对，验证排序受目标函数权重影响。
 

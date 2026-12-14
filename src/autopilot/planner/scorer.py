@@ -12,6 +12,7 @@ from autopilot.models import (
 from autopilot.planner.candidate_generator import (
     PREFIX_CACHE_MIN_COVERAGE,
     PREFIX_CACHE_MIN_REUSE,
+    _decide_max_num_seqs,
 )
 
 logger = logging.getLogger(__name__)
@@ -359,14 +360,36 @@ def _generate_rationale(
     """为方案生成决策理由."""
     rationale = {}
 
+    gpu_pool = next((p for p in cluster.gpu_pools if p.id == plan.gpu_pool), None)
+
     # TP 选择
     rationale["tp"] = (
         f"TP={plan.tensor_parallel}，将模型切分到 {plan.tensor_parallel} 张 GPU，减少单卡显存压力"
     )
-    if plan.tensor_parallel > 2:
-        gpu_pool = next((p for p in cluster.gpu_pools if p.id == plan.gpu_pool), None)
-        if gpu_pool and gpu_pool.topology == "nvlink":
-            rationale["tp"] += "；NVLink 互联支持大 TP 的高效通信"
+    if plan.tensor_parallel > 2 and gpu_pool and gpu_pool.topology == "nvlink":
+        rationale["tp"] += "；NVLink 互联支持大 TP 的高效通信"
+
+    # max_num_seqs 选择：显存受限时会从「并发 × 1.5」的原定值收敛。
+    # 收敛只发生在候选生成期的 INFO 日志里，产物（yaml/json/report）若不写明，
+    # 运维只能看到一个远小于并发推导值的批量，无法判断它是「按流量推导」还是
+    # 「被显存压下来」，也就无从解释同一 workload 换池后批量为何突变。
+    decided_max_num_seqs = (
+        _decide_max_num_seqs(workload, gpu_pool.memory_gb) if gpu_pool else None
+    )
+    if decided_max_num_seqs is not None and plan.max_num_seqs < decided_max_num_seqs:
+        rationale["max_num_seqs"] = (
+            f"受显存约束从原定的 {decided_max_num_seqs} 收敛到 {plan.max_num_seqs}"
+            f"（TP={plan.tensor_parallel} PP={plan.pipeline_parallel} "
+            f"KV dtype={_effective_kv_dtype(plan)}），避免单卡显存超限"
+        )
+    else:
+        rationale["max_num_seqs"] = (
+            f"按预估并发 {workload.estimated_concurrency:.1f} × 1.5 的批量余量取 "
+            f"{plan.max_num_seqs}（并受 {gpu_pool.memory_gb:.0f}GB 单卡显存档位上限约束）"
+            if gpu_pool
+            else f"按预估并发 {workload.estimated_concurrency:.1f} × 1.5 的批量余量取 "
+            f"{plan.max_num_seqs}"
+        )
 
     # PP 选择
     if plan.pipeline_parallel > 1:

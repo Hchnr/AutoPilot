@@ -10,6 +10,7 @@ from autopilot.models import (
     DeploymentPlan,
     GpuPool,
     ModelSpec,
+    PlanResult,
     ProfilesConfig,
     RuntimeProfile,
     SloConfig,
@@ -815,3 +816,153 @@ class TestExtremeThresholdGuards:
         assert ranked
         assert ranked[0].estimated_memory_headroom == 0.0
         assert ranked[0].estimated_hourly_cost == float("inf")
+
+
+class TestMaxNumSeqsRationale:
+    """max_num_seqs 必须在产物里说明来源（按并发推导 vs 被显存收敛）."""
+
+    @pytest.fixture
+    def narrow_gpu_setup(self):
+        """48GB 池 + 长上下文高并发：可行批量必然被显存从「并发×1.5」压下来."""
+        model = ModelSpec(
+            name="qwen3-32b",
+            architecture="decoder_only",
+            parameter_count="32B",
+            num_layers=64,
+            hidden_size=4096,
+            num_attention_heads=32,
+            num_kv_heads=8,
+            supported_precisions=["bf16", "fp8"],
+            max_model_len=32768,
+        )
+        cluster = ClusterSpec(
+            gpu_pools=[
+                GpuPool(
+                    id="l40s",
+                    gpu_type="L40S-48GB",
+                    count=16,
+                    memory_gb=48,
+                    topology="pcie",
+                    hourly_cost_per_gpu=1.0,
+                )
+            ]
+        )
+        backends = BackendsConfig.from_dict(
+            {
+                "backends": {
+                    "sglang": {
+                        "supported_precisions": ["bf16", "fp8"],
+                        "supported_kv_cache_dtypes": ["auto", "fp8"],
+                        "tp_values": [1, 2, 4],
+                        "pp_values": [1],
+                        "features": {"prefix_cache": True, "chunked_prefill": True},
+                    }
+                }
+            }
+        )
+        profiles = ProfilesConfig(
+            profiles=[
+                RuntimeProfile(
+                    gpu_type="L40S-48GB",
+                    backend="sglang",
+                    precision=precision,
+                    tp=tp,
+                    maximum_prefill_tokens_per_second=9000 * tp,
+                    maximum_decode_tokens_per_second=1500 * (tp**0.8),
+                    base_ttft_ms=260.0,
+                    base_itl_ms=26.0,
+                    runtime_memory_overhead_gb=6.0,
+                )
+                for precision in ("bf16", "fp8")
+                for tp in (1, 2, 4)
+            ]
+        )
+        workload = WorkloadSummary(
+            input_tokens_p50=5200,
+            input_tokens_p90=7000,
+            input_tokens_p99=8000,
+            output_tokens_p50=700,
+            output_tokens_p90=900,
+            output_tokens_p99=1000,
+            avg_rps=3.0,
+            peak_rps=5.0,
+            burst_ratio=1.67,
+            prefix_reuse_rate=0.5,
+            total_requests=1000,
+            requests_with_prefix=600,
+            estimated_concurrency=48.2,
+            is_prefill_heavy=True,
+            is_latency_sensitive=True,
+            has_time_pattern=False,
+        )
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                p95_ttft_ms=3000.0,
+                p95_itl_ms=60.0,
+                minimum_capacity_headroom=0.15,
+                maximum_gpu_count=16,
+            ),
+        )
+        return model, cluster, backends, profiles, workload, slo
+
+    def test_clamped_batch_is_explained(self, narrow_gpu_setup):
+        """回归: 批量被显存从 72 收敛到实际值时，产物必须写明收敛原因.
+
+        此前收敛只发生在候选生成期的 INFO 日志里，yaml/json/report 都不体现：
+        运维看到远小于「并发 × 1.5」的批量，无法判断是按流量推导还是被显存压下来。
+        """
+        from autopilot.planner.candidate_generator import _decide_max_num_seqs
+        from autopilot.reporter.plan_reporter import generate_plan_report
+
+        model, cluster, backends, profiles, workload, slo = narrow_gpu_setup
+        ranked = score_and_rank(
+            generate_candidates(
+                model=model,
+                cluster=cluster,
+                backends=backends,
+                workload=workload,
+                memory_estimator=MemoryEstimator(model),
+                slo=slo,
+                profile_lookup=ProfileLookup(profiles),
+            ),
+            workload,
+            slo,
+            ProfileLookup(profiles),
+            cluster,
+        )
+        assert ranked
+        plan = ranked[0]
+        decided = _decide_max_num_seqs(workload, 48)
+        assert plan.max_num_seqs < decided  # 前提：确实被显存收敛
+        reason = plan.rationale["max_num_seqs"]
+        assert "受显存约束" in reason
+        assert str(decided) in reason
+        assert str(plan.max_num_seqs) in reason
+
+        report = generate_plan_report(
+            PlanResult(
+                recommended=plan,
+                alternatives=ranked[1:3],
+                workload_summary=workload.model_dump(),
+                memory_details={},
+            ),
+            workload,
+            slo,
+            model,
+        )
+        assert "Why this max_num_seqs" in report
+        assert "受显存约束" in report
+
+    def test_unclamped_batch_cites_concurrency(self, narrow_gpu_setup):
+        """未触发收敛时说明按并发推导，且不得出现「受显存约束」这类误述."""
+        from autopilot.planner.scorer import _generate_rationale
+
+        _model, cluster, _backends, _profiles, workload, _slo = narrow_gpu_setup
+        # 低并发：原定批量取下限 16，与计划值一致，不会触发显存收敛
+        low_load = workload.model_copy(update={"estimated_concurrency": 1.1})
+        plan = _make_plan(gpu_pool="l40s", max_num_seqs=16)
+        reason = _generate_rationale(plan, low_load, cluster)["max_num_seqs"]
+        assert "受显存约束" not in reason
+        assert "批量余量" in reason
+        assert str(plan.max_num_seqs) in reason

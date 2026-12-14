@@ -17,6 +17,7 @@ pipeline_parallel: 1
 precision: fp8
 prefill_chunk_size: 1024
 rationale:
+  max_num_seqs: 按预估并发 4.7 × 1.5 的批量余量取 16（并受 80GB 单卡显存档位上限约束）
   pp: PP=1，模型规模在 TP 切分后单卡可容纳，无需流水线
   precision: 使用 FP8 量化，显存减半且质量损失极小(~0.5%)
   prefix_cache: 关闭 Prefix Cache，流量 prefix 覆盖率仅 9%(需 >30%)，收益有限且增加显存开销
