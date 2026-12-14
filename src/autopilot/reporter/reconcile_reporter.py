@@ -320,6 +320,7 @@ def _has_unresolved_non_error_signal(analysis: dict) -> bool:
         analysis.get("cooldown_blocked")
         or analysis.get("kv_high_unactionable")
         or analysis.get("low_util_unactionable")
+        or analysis.get("low_util_blocked_by_kv")
         or analysis.get("pending_ttft_violations")
         or analysis.get("pending_itl_violations")
         or analysis.get("pending_low_util_windows")
@@ -395,6 +396,23 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             "already at a single replica.** Scale-down is not possible; "
             "evaluate a smaller/cheaper GPU pool manually if cost savings "
             "matter. This is not a statement that the deployment is healthy.\n"
+        )
+    blocked = analysis.get("low_util_blocked_by_kv")
+    if blocked:
+        # 成本信号与容量信号冲突：缩容会把单副本 KV 占用按 replicas/(replicas-1)
+        # 放大（2→1 即翻倍）。旧实现两边都写，报告一边建议 2→1、一边说 KV 92%
+        # 请人工扩容，读者照着执行就会把「即将 OOM」变成「马上 OOM」。
+        notes.append(
+            f"**Scale-down suppressed by KV cache pressure.** GPU utilization "
+            f"stayed below the low-utilization threshold for "
+            f"{blocked.get('windows', 0)} consecutive windows, but KV cache is at "
+            f"{blocked.get('latest_kv', 0):.0%} (avg {blocked.get('avg_kv', 0):.0%}). "
+            f"Dropping from {blocked.get('replicas', 0)} to "
+            f"{max(blocked.get('replicas', 0) - 1, 1)} replica(s) would put roughly "
+            f"{blocked.get('projected_kv', 0):.0%} of the KV budget on a single "
+            "replica, so the cost saving is deferred: reduce max_num_seqs or move "
+            "to a larger-memory pool first. This is not a statement that the "
+            "deployment is healthy.\n"
         )
     # 信号已出现但连续窗口数未达确认阈值：未确认 ≠ 健康。
     for key, metric, need in (

@@ -66,7 +66,7 @@ ITL 违反   → 违反窗口内 GPU util > 0.9 或不可降并发（max_num_seq
 KV 临界    → 激进降低 max_num_seqs（× 0.75）
 KV 偏高    → 切换 FP8 KV Cache（仅当生效 dtype 每元素占用比 fp8 更多时；
               auto 在 fp8 权重下已等价、int8 与 fp8 同为 1B、int4 更小，均不切换）
-GPU 低     → 缩容（最小 1 副本）
+GPU 低     → 缩容（最小 1 副本；KV ≥ 高水位时不缩容，改为标记成本节省被推迟）
 OOM        → 激进降低 max_num_seqs（× 0.6，下限与规划器一致：MIN_MAX_NUM_SEQS=16）
 并发已在下限（OOM/KV 临界无法再降 max_num_seqs）→ 不静默无操作，依次升级：
               生效 dtype 比 fp8 占用更多则切 FP8 KV（中风险）；
@@ -168,6 +168,16 @@ OOM        → 激进降低 max_num_seqs（× 0.6，下限与规划器一致：M
 > plan 又把它抬回 ≥16，于是 OOM→9→16→OOM 反复震荡；同一引擎的 KV 临界分支在同样
 > 情形下却会升级为降 KV 精度/换池，两条安全关键分支行为还不一致。现在 OOM、KV
 > 临界、TTFT 三个分支共用 `MIN_MAX_NUM_SEQS`，并发已在下限时直接升级缓解手段。
+>
+> **缩容必须给 KV 留余量。** 缩容把同样的并发压到更少的副本上，单副本 KV 占用约按
+> `replicas/(replicas-1)` 放大（2→1 就是翻倍）。实测副本 2、GPU 连续 6 窗 15%、
+> KV 92%（dtype 已是 int4）时，旧实现一边给 `scale_replicas 2 → 1`（risk=low），
+> 一边在 `## Unresolved Signals` 说「KV 92% 请人工评估扩容」——照着执行，单副本
+> KV 会到约 184%，把「即将 OOM」变成「马上 OOM」。这与同一文件里
+> `_relieves_kv_pressure` 的口径也矛盾（缩容会抬高单卡占用，本来就不算缓解）。
+> 现在缩容要求最近窗口与均值都不超过 `KV_CACHE_HIGH_THRESHOLD`，否则置
+> `low_util_blocked_by_kv` 并在报告里写明「成本节省被推迟、投影占用 184%、先降
+> max_num_seqs 或换更大显存池」。
 
 ### 优先级
 

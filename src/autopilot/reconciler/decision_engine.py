@@ -289,7 +289,17 @@ def decide_actions(
 
     # 5. GPU 低利用率（成本节省，最保守）
     if consecutive_low >= CONSECUTIVE_WINDOWS_SCALE_DOWN:
-        if plan.replicas > 1:
+        # 缩容会把同样的并发压到更少的副本上，单副本 KV 占用约按
+        # replicas/(replicas-1) 放大（2→1 就是翻倍）。KV 已在高位时缩容等于把
+        # 「即将 OOM」变成「马上 OOM」——`_relieves_kv_pressure` 本来就写明
+        # 「缩容会抬高单卡占用，不能算作缓解」，不能一边这样判定、一边照旧缩容。
+        # 实测：副本 2、GPU 15% 持续 6 窗、KV 92%（dtype 已是 fp8）时，报告同时
+        # 给出 scale_replicas 2→1 (risk=low) 与「KV 92% 请人工评估扩容或换池」。
+        kv_has_headroom = (
+            kv_utils[-1] <= KV_CACHE_HIGH_THRESHOLD
+            and avg_kv <= KV_CACHE_HIGH_THRESHOLD
+        )
+        if plan.replicas > 1 and kv_has_headroom:
             candidates.append(
                 ReconcileAction(
                     action="scale_replicas",
@@ -303,6 +313,16 @@ def decide_actions(
                     confidence=0.70,
                 )
             )
+        elif plan.replicas > 1:
+            # 成本信号成立，但缩容会把 KV 占用推到危险区：显式记录抑制原因与
+            # 投影占用（2→1、92% → 184%），供输出层说明「为什么这次不省钱」。
+            analysis["low_util_blocked_by_kv"] = {
+                "avg_kv": avg_kv,
+                "latest_kv": kv_utils[-1],
+                "projected_kv": kv_utils[-1] * plan.replicas / (plan.replicas - 1),
+                "replicas": plan.replicas,
+                "windows": consecutive_low,
+            }
         else:
             # 副本数已为 1，无法进一步缩容：同样是「有信号但不可执行」，
             # 需显式标记供输出层如实提示人工评估，而非误报部署健康。

@@ -1225,6 +1225,53 @@ class TestErrorRateHealth:
         assert analysis.get("low_util_unactionable") is True
         assert "kv_high_unactionable" not in analysis
 
+    def test_scale_down_suppressed_when_kv_near_full(self):
+        """回归: KV 已在高位时不得缩容，否则「即将 OOM」会变成「马上 OOM」.
+
+        实测：副本 2、GPU 连续 6 窗 15%、KV 92%（dtype 已是 int4，无 dtype 手段），
+        旧实现同时给出 scale_replicas 2→1 (risk=low) 与「KV 92% 请人工评估扩容」
+        两条互相矛盾的建议；而 `_relieves_kv_pressure` 自己就写明「缩容会抬高单卡
+        占用，不能算作缓解」。缩容后单副本 KV 约 92% × 2/1 = 184%。
+        """
+        plan = _build_plan("int4", "int4")
+        telemetry = _make_telemetry(count=6, kv_util=0.92, gpu_util=0.15)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert actions == []
+        blocked = analysis["low_util_blocked_by_kv"]
+        assert blocked["replicas"] == 2
+        assert blocked["windows"] == 6
+        assert blocked["projected_kv"] == pytest.approx(0.92 * 2 / 1)
+        assert "low_util_unactionable" not in analysis
+
+    def test_scale_down_allowed_when_kv_has_headroom(self):
+        """对照: KV 有余量时低利用照样缩容，抑制只针对 KV 高位."""
+        plan = _build_plan("int4", "int4")
+        telemetry = _make_telemetry(count=6, kv_util=0.50, gpu_util=0.15)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+        assert actions[0].to_value == 1
+        assert "low_util_blocked_by_kv" not in analysis
+
+    def test_scale_down_suppression_is_reported(self):
+        """抑制必须写进报告：说明「为什么这次不省钱」及投影 KV 占用."""
+        plan = _build_plan("int4", "int4")
+        telemetry = _make_telemetry(count=6, kv_util=0.92, gpu_util=0.15)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=actions,
+                analysis_summary=analysis,
+                current_plan=plan.model_dump(),
+            )
+        )
+        assert "Scale-down suppressed by KV cache pressure" in report
+        assert "184% of the KV budget" in report
+        assert "No action needed" not in report
+
     def test_low_util_multi_replica_still_scales_down(self, current_plan):
         """对照: 副本数 >1 时低利用仍产出缩容操作，不加标记."""
         telemetry = _make_telemetry(count=5, gpu_util=0.10)

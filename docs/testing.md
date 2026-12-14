@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 623 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 626 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -51,6 +51,7 @@ python -m mypy  # 类型检查门禁
 | 观测速率与规划速率对账 | test_reconciler | plan 记录规划速率（`planned_avg_rps` / `planned_peak_rps`）；telemetry 峰值超过规划峰值 2 倍时，reconcile 必须声明「观测负载远超规划假设、方案的容量来自那个速率、请用真实 trace 重跑 plan」，不能只给出扩副本动作；倍数以内或旧 plan（字段缺失）不告警 |
 | 并发/批量假设披露 | test_workload_analyzer + test_reporter | `estimated_concurrency` 由「单 token 服务时间」假设（20ms decode + 0.5ms prefill）推出，又被「× 1.5」用来定 `max_num_seqs`；报告须在数字旁与 `## Unverified Assumptions` 两处声明这是假设而非实测，并说明真实延迟更高时并发与批量都偏小 |
 | 响应「峰值显存」的真实含义 | test_candidate_generator + test_reporter | KV/峰值显存按 trace 的 P99 上下文（`min(input_p99 + output_p99, max_model_len)`）预留，不是按 `max_model_len` 预留：方案记录 `kv_sizing_context_tokens`，报告在 `## Memory Estimation` 写出这个数字，并在它小于窗口长度时告警「显存余量不是最坏情况上界」（32768/5800 → 长上下文的 KV 约是假设序列的 5.6 倍，几条长请求就能吃光余量），`## Unverified Assumptions` 同步声明峰值/余量只对观测负载成立；上下文恰好按窗口预留时不告警；旧 plan（无该字段）不凭空写出估算口径 |
+| KV 高位时禁止缩容 | test_reconciler | 缩容把同样并发压到更少副本，单副本 KV 按 `replicas/(replicas-1)` 放大（2→1 即翻倍）：副本 2、GPU 连续 6 窗 15%、KV 92%（dtype 已是最低占用）时，旧实现同时输出 `scale_replicas 2 → 1`（risk=low）与「KV 92% 请人工评估扩容」，照做单副本 KV 约 184%。现在缩容要求最近窗口与均值都不超过 KV 高水位，否则置 `low_util_blocked_by_kv` 并在报告写明投影占用；KV 有余量（50%）时缩容照常发生，副本数已为 1 时仍走 `low_util_unactionable` |
 | 突发流量的 SLO 判定 | test_workload_analyzer + test_scorer + test_reporter + test_e2e | 延迟/SLO 判定按峰值并发（`peak_concurrency = peak_rps × 同一 Little's law 系数`），与容量余量用的 `peak_rps` 同源：旧实现按平均并发算出 174ms、判「在 SLO 内」，而峰值并发 66.1 / 2 副本 = 33 > 批量上限 16，要排 3 轮、批内负载系数 1.6，实际约 835ms，超了 800ms 的 SLO（且比正确方案贵 60%）；报告在突发时同时写出平均并发与 `Peak concurrency`，`peak_concurrency` 缺省 0 时回退平均并发（旧产物/手工构造），任何流量下峰值并发都不得低于平均并发 |
 | PP>1 的估算口径披露 | test_reporter | runtime profile 的键是 `(gpu_type, backend, precision, tp)`，没有 `pp` 维度：只能走 PP=2 的 70B 方案曾拿到 P95 TTFT 433ms、容量余量 55.54% 和 `High confidence (1.00): Profile data available for this configuration`，读者会以为 PP=2 拓扑也被校准过。现在 `PP>1` 时 `## Estimated Latency` 追加 ⚠️（说明数字来自单段画像、流水线 bubble 未建模、容量余量是上界），置信度行补「该画像描述的是 TP 单段拓扑」，`Why this pp` 同步写明；`PP=1` 时不出现任何多余行 |
 | 报告生成 | test_reporter | plan 报告各分支、reconcile 报告（含无数据时区分「数据不足」与「无需调整」、冷却压制时区分「被压制」与「健康」、错误率偏高时区分「异常」与「健康」、产出动作时错误率偏高改由 `## Unresolved Signals` 段落输出且不再写「延迟与 SLO 正常」、无动作但另有延迟/容量信号时同样不写「延迟与 SLO 正常」，仅错误率单独成立时才保留该判断） |
