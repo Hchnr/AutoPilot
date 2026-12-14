@@ -89,7 +89,7 @@ def _make_telemetry(
 
 
 def _make_growing_queue_telemetry(
-    ttft: float = 920, count: int = 5
+    ttft: float = 920, count: int = 5, kv: float = 0.7
 ) -> list[TelemetryRecord]:
     """生成队列深度持续增长且 TTFT 违反的 telemetry（触发扩容分支）."""
     return [
@@ -100,7 +100,7 @@ def _make_growing_queue_telemetry(
             p95_ttft_ms=ttft,
             p95_itl_ms=30,
             gpu_utilization=0.85,
-            kv_cache_utilization=0.7,
+            kv_cache_utilization=kv,
             error_rate=0.001,
         )
         for i, qd in enumerate(range(2, 2 + count * 6, 6))
@@ -748,7 +748,7 @@ class TestDecisionPriority:
         建议扩到 3 副本 = 12 卡——集群上根本没有这些卡，建议无法执行。
         """
         plan = current_plan.model_copy(update={"gpu_pool_capacity": 8})
-        telemetry = _make_growing_queue_telemetry(ttft=920)
+        telemetry = _make_growing_queue_telemetry(ttft=920, kv=0.3)
         analysis = analyze_telemetry(telemetry)
         constraints = SloConstraints(
             p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=16
@@ -774,7 +774,7 @@ class TestDecisionPriority:
     def test_scale_up_uses_budget_when_pool_capacity_is_larger(self, current_plan):
         """验证: 池容量大于预算时以预算为准，理由点明是预算限制."""
         plan = current_plan.model_copy(update={"gpu_pool_capacity": 64})
-        telemetry = _make_growing_queue_telemetry(ttft=920)
+        telemetry = _make_growing_queue_telemetry(ttft=920, kv=0.3)
         analysis = analyze_telemetry(telemetry)
         constraints = SloConstraints(
             p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=8
@@ -785,7 +785,7 @@ class TestDecisionPriority:
 
     def test_scale_up_at_gpu_budget_escalates(self, current_plan):
         """验证: 已达 maximum_gpu_count 上限时不扩容，升级为高风险重配置建议."""
-        telemetry = _make_growing_queue_telemetry(ttft=920)
+        telemetry = _make_growing_queue_telemetry(ttft=920, kv=0.3)
         analysis = analyze_telemetry(telemetry)
         # current_plan: replicas=2, tp=4 → 已用 8 GPU；上限 8 无空间
         constraints = SloConstraints(p95_ttft_ms=800, p95_itl_ms=45,
@@ -812,7 +812,7 @@ class TestDecisionPriority:
                 "estimated_memory_headroom": 0.2,
             }
         )
-        telemetry = _make_growing_queue_telemetry(ttft=920)
+        telemetry = _make_growing_queue_telemetry(ttft=920, kv=0.3)
         analysis = analyze_telemetry(telemetry)
         constraints = SloConstraints(
             p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=16
@@ -833,7 +833,7 @@ class TestDecisionPriority:
                 "estimated_memory_headroom": 0.6,
             }
         )
-        telemetry = _make_growing_queue_telemetry(ttft=920)
+        telemetry = _make_growing_queue_telemetry(ttft=920, kv=0.3)
         analysis = analyze_telemetry(telemetry)
         constraints = SloConstraints(
             p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=16
@@ -842,10 +842,38 @@ class TestDecisionPriority:
         assert actions[0].action == "change_tp"
         assert actions[0].to_value == 2
 
+    def test_scale_up_at_budget_uses_observed_kv_over_stale_plan_estimate(
+        self, current_plan
+    ):
+        """回归: 观测 KV 利用率超过 50% 时不给 TP 减半建议，即便 plan 估计「放得下」.
+
+        plan 快照的 estimated_memory_headroom 是**规划时**的估计，触发扩容的这波
+        流量本来就没被算进去。实测场景：plan 估计只占 40%（减半后 80%，看似可行），
+        但观测 KV 已达 60%——TP 减半令每卡 KV 需求翻倍到 120%，必然 OOM，而 OOM
+        正是触发扩容的症状。此时必须按观测值判否，改建议换更大显存的池。
+        """
+        plan = current_plan.model_copy(
+            update={
+                "gpu_pool_capacity": 8,
+                "estimated_peak_memory_per_gpu_gb": 32.0,
+                "estimated_memory_headroom": 0.6,
+            }
+        )
+        telemetry = _make_growing_queue_telemetry(ttft=920, kv=0.6)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(
+            p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=16
+        )
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert len(actions) == 1
+        assert actions[0].action == "change_gpu_pool"
+        assert "observed KV cache utilization 60%" in actions[0].reason
+        assert "plan estimate" not in actions[0].reason
+
     def test_scale_up_at_budget_keeps_tp_halving_for_legacy_plan(self, current_plan):
         """对照: 旧产物缺显存字段（默认 0）时无法判断，不因此静默改变建议."""
         plan = current_plan.model_copy(update={"gpu_pool_capacity": 8})
-        telemetry = _make_growing_queue_telemetry(ttft=920)
+        telemetry = _make_growing_queue_telemetry(ttft=920, kv=0.3)
         analysis = analyze_telemetry(telemetry)
         constraints = SloConstraints(
             p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=16

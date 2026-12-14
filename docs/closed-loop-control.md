@@ -77,9 +77,16 @@ OOM        → 激进降低 max_num_seqs（× 0.6，下限与规划器一致：M
 > 约翻倍：当前已占 80%（`estimated_memory_headroom=0.2`）时减半后约 160%，必然 OOM
 > ——而 OOM 正是触发扩容的那类症状，给出这种建议等于把问题原地放大。因此判定时用
 > `1 - memory_headroom` 估算当前占用，超过 50% 就不再建议 `change_tp`，改为建议换
-> 更大显存的池，并在理由里写明当前占用百分比。旧产物缺
-> `estimated_peak_memory_per_gpu_gb` / `estimated_memory_headroom`（默认 0）时无法
-> 判断，按「未知即不阻断」保留原建议。
+> 更大显存的池，并在理由里写明当前占用百分比。
+>
+> 两条判据取**更保守者**：plan 快照的 `estimated_memory_headroom` 是**规划时**的
+> 估计，而触发扩容的这波流量本来就没被算进那个估计里。所以观测到的平均 KV 利用率
+> 同样要过一遍同一把尺子——`avg_kv × 2 > 100%`（即观测值超过 50%）时一律判定为放
+> 不下，理由改写为 `observed KV cache utilization 92%`。否则会出现自相矛盾的输出：
+> 同一份报告一边告警「KV 利用率持续偏高（均值 92%）」，一边建议把 TP 4→2 让每卡
+> KV 需求翻倍。旧产物缺 `estimated_peak_memory_per_gpu_gb` /
+> `estimated_memory_headroom`（默认 0）时无法用快照判断，按「未知即不阻断」保留原
+> 建议（观测值判据仍然生效）。
 
 > **扩容上限有两个口径，取较小者。** `maximum_gpu_count` 是 SLO 给的**预算**，
 > `deployment_plan.yaml` 里的 `gpu_pool_capacity`（生成方案时该池的可用卡数）是

@@ -220,6 +220,7 @@ def decide_actions(
                     )
                 ),
                 confidence=0.87,
+                kv_utilization=avg_kv,
             )
     elif itl_violations >= CONSECUTIVE_WINDOWS_SCALE_UP:
         # GPU 接近饱和 → 算力瓶颈，扩容；否则是单副本批处理过大拖慢 per-token
@@ -246,6 +247,7 @@ def decide_actions(
                 constraints,
                 reason=f"ITL SLO violated for {itl_violations} consecutive windows",
                 confidence=0.82,
+                kv_utilization=avg_kv,
             )
 
     # 4. KV Cache 偏高（优化，切换 FP8）
@@ -435,20 +437,31 @@ def _memory_relief_action(plan: DeploymentPlan, reason: str) -> ReconcileAction:
     )
 
 
-def _tp_halving_overflows_memory(plan: DeploymentPlan) -> bool:
-    """TP 减半后单卡显存是否放不下.
+def _tp_halving_overflows_memory(
+    plan: DeploymentPlan, kv_utilization: float | None = None
+) -> tuple[bool, str]:
+    """TP 减半后单卡显存是否放不下，以及触发该判断的依据.
 
     权重与 KV 都按 1/tp 切分，TP 减半意味着每卡占用约翻倍。若当前已占用
     (1 - memory_headroom)，减半后约 2 倍——超过 100% 就必然 OOM，而 OOM 恰好是
     触发扩容的那类症状，给出这种建议等于把问题原地放大。
 
+    两条判据取更保守者：
+    - plan 快照的 estimated_memory_headroom 是**规划时**的估计；
+    - 观测到的 KV 利用率是**当下这波流量**的真实占用——触发扩容的流量本来就没被
+      算进 plan 估计里，只看快照会低估内存压力。KV 利用率的一半以上翻倍即溢出。
+
     旧 plan 文件没有 estimated_peak_memory_per_gpu_gb / estimated_memory_headroom
     （反序列化为 0），无法判断，按「未知即不阻断」处理，仍给 change_tp 建议。
     """
+    if kv_utilization is not None and kv_utilization * 2 > 1.0:
+        return True, f"observed KV cache utilization {kv_utilization:.0%}"
     if plan.estimated_peak_memory_per_gpu_gb <= 0 or plan.estimated_memory_headroom <= 0:
-        return False
+        return False, ""
     used_ratio = 1.0 - plan.estimated_memory_headroom
-    return used_ratio * 2 > 1.0
+    if used_ratio * 2 > 1.0:
+        return True, f"per-GPU memory already {used_ratio:.0%} used (plan estimate)"
+    return False, ""
 
 
 def _append_scale_up(
@@ -457,6 +470,7 @@ def _append_scale_up(
     constraints: SloConstraints | None,
     reason: str,
     confidence: float,
+    kv_utilization: float | None = None,
 ) -> None:
     """追加扩容候选，尊重 GPU 卡数硬约束.
 
@@ -495,11 +509,11 @@ def _append_scale_up(
     budget_note = (
         f"scaled to {limit_name} ({plan.replicas * gpus_per_replica}/{max_gpus} GPUs used)"
     )
-    if (
-        plan.tensor_parallel > 1
-        and plan.tensor_parallel % 2 == 0
-        and not _tp_halving_overflows_memory(plan)
-    ):
+    can_halve = plan.tensor_parallel > 1 and plan.tensor_parallel % 2 == 0
+    overflows, memory_note = (
+        _tp_halving_overflows_memory(plan, kv_utilization) if can_halve else (False, "")
+    )
+    if can_halve and not overflows:
         action = ReconcileAction(
             action="change_tp",
             field="tensor_parallel",
@@ -508,11 +522,10 @@ def _append_scale_up(
             reason=f"{reason}; {budget_note}, suggesting smaller TP instead",
             confidence=min(confidence, 0.7),
         )
-    elif plan.tensor_parallel > 1 and plan.tensor_parallel % 2 == 0:
+    elif can_halve:
         # 显存放不下减半后的配置：TP 减半令每卡权重+KV 翻倍，若当前已占用超过
-        # 50%，减半后必然 OOM——而 OOM 正是触发扩容的症状。此时不给出该建议，
-        # 改建议换更大显存的池（高风险，需人工确认）。
-        used_pct = (1.0 - plan.estimated_memory_headroom) * 100
+        # 50%（plan 估计或观测 KV 利用率任一成立），减半后必然 OOM——而 OOM 正是
+        # 触发扩容的症状。此时不给出该建议，改建议换更大显存的池（高风险，需人工确认）。
         action = ReconcileAction(
             action="change_gpu_pool",
             field="gpu_pool",
@@ -520,7 +533,7 @@ def _append_scale_up(
             to_value="",
             reason=(
                 f"{reason}; {budget_note}, halving TP={plan.tensor_parallel} would "
-                f"roughly double per-GPU memory (currently {used_pct:.0f}% used) "
+                f"roughly double per-GPU memory ({memory_note}) "
                 "and would not fit, suggesting a larger-memory GPU pool instead"
             ),
             confidence=min(confidence, 0.6),
