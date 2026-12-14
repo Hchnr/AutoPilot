@@ -206,6 +206,33 @@ def generate_plan_report(
     lines.append(
         f"- P95 ITL: {plan.estimated_p95_itl_ms:.0f}ms (SLO: {slo.constraints.p95_itl_ms}ms)"
     )
+    # 端到端延迟 = 首 token 等待 + 其余 token 的间隔之和。SLO 里声明的
+    # p99_e2e_ms 从不参与候选过滤，此前的报告也没有任何一行提及它，于是运维会
+    # 认为「SLO 三条都被检查了」。实测 scenario_3（输出 P99 2977 token）：TTFT
+    # 277ms + ITL 16ms × 2976 ≈ 47.9s，远超声明的 30s，报告却只字未提。
+    # 这里按 P99 输出长度推算一个可对照的估计值，超出声明的预算时明确告警，
+    # 而不是假装它「由 TTFT/ITL 间接覆盖」。
+    e2e_p99_ms = plan.estimated_p95_ttft_ms + plan.estimated_p95_itl_ms * max(
+        workload.output_tokens_p99 - 1.0, 0.0
+    )
+    lines.append(
+        f"- Estimated P99 end-to-end latency: {e2e_p99_ms:.0f}ms "
+        f"(P95 TTFT + P95 ITL × (P99 output tokens - 1) = "
+        f"{plan.estimated_p95_ttft_ms:.0f} + {plan.estimated_p95_itl_ms:.0f} × "
+        f"{max(workload.output_tokens_p99 - 1.0, 0.0):.0f})"
+    )
+    # 只在用户显式写了 p99_e2e_ms 时告警：默认值（10000ms）不是任何人的预算，
+    # 拿它去否定方案只会刷出一条无从处置的警告。
+    declared_e2e = "p99_e2e_ms" in slo.constraints.model_fields_set
+    if declared_e2e and e2e_p99_ms > slo.constraints.p99_e2e_ms:
+        lines.append(
+            "- ⚠️ **Estimated end-to-end latency exceeds the declared P99 budget**: "
+            f"{e2e_p99_ms:.0f}ms > p99_e2e_ms = {slo.constraints.p99_e2e_ms}ms. "
+            "AutoPilot only enforces P95 TTFT and P95 ITL when choosing a plan, so this "
+            "plan passes every checked constraint while still missing the end-to-end "
+            "budget. Either add replicas / a faster pool to cut per-token latency, or "
+            "raise p99_e2e_ms if the budget was never meant to bind"
+        )
     lines.append("")
 
     # Alternatives
@@ -286,6 +313,14 @@ def generate_plan_report(
         "derived from it (max num seqs ≈ concurrency × 1.5): if real per-token latency is "
         "higher, the true concurrency and the batch size needed to serve it are larger than "
         "reported, and throughput/SLO estimates below are optimistic"
+    )
+    # p99_e2e_ms 只在报告里被推算对照，从不参与候选过滤：声明在 SLO 里的字段
+    # 若不加这句，读者会以为「三条 SLO 都被当作硬约束检查过」。
+    lines.append(
+        "- End-to-end latency is derived, not measured: the figure above multiplies "
+        f"P95 ITL by the trace's P99 output length ({workload.output_tokens_p99:.0f} "
+        "tokens) and adds P95 TTFT. p99_e2e_ms in slo.yaml is never used to reject "
+        "candidates, so a plan can pass every checked constraint and still miss it"
     )
     # backends.yaml 里的 version 只是用户的声明，AutoPilot 从不去看实际部署
     # 的后端版本：声明后产物里没有任何痕迹，运维会以为「>=0.6.0」被校验过。

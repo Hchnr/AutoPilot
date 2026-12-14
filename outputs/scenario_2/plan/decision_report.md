@@ -74,6 +74,8 @@
 
 - P95 TTFT: 155ms (SLO: 2000.0ms)
 - P95 ITL: 16ms (SLO: 35.0ms)
+- Estimated P99 end-to-end latency: 63229ms (P95 TTFT + P95 ITL × (P99 output tokens - 1) = 155 + 16 × 3942)
+- ⚠️ **Estimated end-to-end latency exceeds the declared P99 budget**: 63229ms > p99_e2e_ms = 30000.0ms. AutoPilot only enforces P95 TTFT and P95 ITL when choosing a plan, so this plan passes every checked constraint while still missing the end-to-end budget. Either add replicas / a faster pool to cut per-token latency, or raise p99_e2e_ms if the budget was never meant to bind
 
 ## Alternatives
 
@@ -93,6 +95,7 @@
 - CUDA graph memory is included in runtime overhead estimate
 - Communication penalty factors are based on historical profiles, not measured for this specific deployment
 - Per-token serving time is assumed to be 20ms/token for decode plus 0.5ms/token for prefill, not measured on this GPU. It drives both the estimated concurrency above and the batch size derived from it (max num seqs ≈ concurrency × 1.5): if real per-token latency is higher, the true concurrency and the batch size needed to serve it are larger than reported, and throughput/SLO estimates below are optimistic
+- End-to-end latency is derived, not measured: the figure above multiplies P95 ITL by the trace's P99 output length (3943 tokens) and adds P95 TTFT. p99_e2e_ms in slo.yaml is never used to reject candidates, so a plan can pass every checked constraint and still miss it
 - Backend version floors are declared, not verified: vllm >=0.6.0, sglang >=0.4.0 come from backends.yaml and AutoPilot never inspects the deployed backend, so a binary older than the declared floor will silently serve this plan with fewer features (e.g. prefix cache / chunked prefill) than the estimates assume
 
 ## Pre-deployment Verification Recommendations

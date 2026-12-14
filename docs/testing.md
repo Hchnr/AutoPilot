@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 575 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 579 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -361,6 +361,7 @@ python -m mypy  # 类型检查门禁
 | `test_observed_load_far_above_plan_is_flagged` / `test_load_within_plan_factor_is_not_flagged` / `test_plan_without_planned_rps_skips_load_comparison`（test_reconciler） | plan 记录 `planned_avg_rps` / `planned_peak_rps`（规划速率），reconcile 的 telemetry 峰值超过规划峰值 2 倍时必须在 `Telemetry Analysis Summary` 告警「观测速率是规划的多少倍、方案的容量/延迟都来自那个速率、说明输入已过期，请用真实 trace 重跑 plan」；2 倍以内不告警，旧 plan（字段为 `None`）不做比较。修复前示例场景 1 规划 0.5 RPS、实测 21 RPS（42 倍）却只输出「扩到 2 副本」 |
 | `test_oversized_context_is_disclosed` / `test_normal_context_has_no_oversize_warning`（test_reporter） | P99 input + P99 output 超过 `max_model_len` 时，候选生成器把 KV 上下文取 `min(…, max_model_len)`（超出窗口的请求会被后端截断/拒绝），但报告曾一字不提，容量与延迟被读成全量流量的结论。现在 Workload Summary 里显式告警并说明 KV 估算按 `max_model_len` 封顶；装得下时不出现该告警 |
 | `test_unverified_assumptions_disclose_backend_version_floor` / `test_backend_version_floor_omitted_when_not_declared`（test_reporter） | `backends.yaml` 的 `version` 只是声明：AutoPilot 不读实际部署版本，此前它在任何产物里都不出现，运维会以为版本已被校验（而 prefix cache / chunked prefill 的能力正是按版本假设的）。现在按方案实际用到的后端在 `## Unverified Assumptions` 里披露「declared, not verified」；字段默认值由凭空编造的 `>=0.1.0` 改为 `None`，未声明时不产生该条 |
+| `test_end_to_end_latency_is_estimated_not_just_ttft_itl` / `test_declared_end_to_end_budget_violation_flagged` / `test_declared_end_to_end_budget_met_has_no_warning` / `test_unverified_assumptions_disclose_end_to_end_is_derived`（test_reporter） | 回归：`p99_e2e_ms` 此前只被透传、任何产物都不提及，报告只写 TTFT/ITL 两行，读者会以为三条 SLO 都被检查过。实测三个内置场景的推算端到端都超出自己声明的预算（8.2s>8s、63.2s>30s、47.9s>15s）。现在 `## Estimated Latency` 固定输出「P95 TTFT + P95 ITL × (P99 输出 token - 1)」推算值，显式声明预算且被超出时告警；默认 10000ms 不告警；`## Unverified Assumptions` 说明它是推算值且不参与候选淘汰 |
 
 ---
 

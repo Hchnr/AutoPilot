@@ -103,7 +103,7 @@ def _backends() -> BackendsConfig:
 class TestPlanReporter:
     """Plan 报告生成."""
 
-    def _render(self, plan: DeploymentPlan, alts=None, workload=None) -> str:
+    def _render(self, plan: DeploymentPlan, alts=None, workload=None, slo=None) -> str:
         result = PlanResult(
             recommended=plan,
             alternatives=alts or [],
@@ -113,7 +113,7 @@ class TestPlanReporter:
             },
         )
         return generate_plan_report(
-            result, workload or _workload(), _slo(), _model(), _backends()
+            result, workload or _workload(), slo or _slo(), _model(), _backends()
         )
 
     def test_required_sections_present(self):
@@ -184,6 +184,49 @@ class TestPlanReporter:
         """对照: 装得下的流量不得出现该告警，避免噪声."""
         report = self._render(_plan())
         assert "exceeds the model context window" not in report
+
+    def test_end_to_end_latency_is_estimated_not_just_ttft_itl(self):
+        """回归: p99_e2e_ms 声明了却从不被检查，报告里也没有任何一行提及.
+
+        此前报告只写 P95 TTFT 与 P95 ITL，读者会以为 SLO 的三条都被对照过；
+        实测 scenario_3（输出 P99 2977 token）TTFT 277ms + ITL 16ms × 2976
+        ≈ 47.9s，远超声明的 30s，报告却只字未提。现在按「TTFT + ITL × (P99
+        输出 token - 1)」给出端到端估计值：_plan() 300ms + 15ms × 799 = 12285ms。
+        """
+        report = self._render(_plan())
+        assert "Estimated P99 end-to-end latency: 12285ms" in report
+        # 默认 p99_e2e_ms（10000ms）不是任何人的预算，不得据此报警
+        assert "exceeds the declared P99 budget" not in report
+
+    def test_declared_end_to_end_budget_violation_flagged(self):
+        """回归: 显式声明的 p99_e2e_ms 被方案超出时必须告警，而不是沉默."""
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(p95_ttft_ms=800, p95_itl_ms=45, p99_e2e_ms=8000),
+        )
+        report = self._render(_plan(), slo=slo)
+        assert "exceeds the declared P99 budget" in report
+        assert "12285ms > p99_e2e_ms = 8000.0ms" in report
+        assert "only enforces P95 TTFT and P95 ITL" in report
+
+    def test_declared_end_to_end_budget_met_has_no_warning(self):
+        """对照: 声明的预算够宽时只给估计值，不得刷出警告."""
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                p95_ttft_ms=800, p95_itl_ms=45, p99_e2e_ms=20000
+            ),
+        )
+        report = self._render(_plan(), slo=slo)
+        assert "Estimated P99 end-to-end latency: 12285ms" in report
+        assert "exceeds the declared P99 budget" not in report
+
+    def test_unverified_assumptions_disclose_end_to_end_is_derived(self):
+        """验证: 假设清单写明端到端是推算值，且 p99_e2e_ms 不参与候选过滤."""
+        report = self._render(_plan())
+        section = report.split("## Unverified Assumptions")[1].split("\n## ")[0]
+        assert "End-to-end latency is derived, not measured" in section
+        assert "p99_e2e_ms in slo.yaml is never used to reject candidates" in section
 
     def test_unverified_assumptions_disclose_backend_version_floor(self):
         """回归: backends.yaml 的 version 只是声明，AutoPilot 从不校验实际版本.
