@@ -57,7 +57,7 @@ OOM        → 激进降低 max_num_seqs（× 0.6）
               生效 dtype 比 fp8 占用更多则切 FP8 KV（中风险）；
               已是 fp8 则建议换更大显存 GPU 池（高风险，人工确认）
 扩容至上限 → 达 maximum_gpu_count 时升级为高风险建议（人工确认）：
-              TP>1 建议 change_tp；TP=1 建议 change_gpu_pool
+              TP>1 且为偶数时建议 change_tp；TP=1 或 TP 为奇数时建议 change_gpu_pool
 ```
 
 > OOM/KV 临界在并发已到下限时若什么都不产出，报告会把「正在发生 OOM」误报为

@@ -206,7 +206,7 @@ for gpu_pool in cluster.gpu_pools:
 | KV Cache util > 0.90（偏高，切换 FP8 KV） | 1（立即） | change_kv_cache_dtype（仅当现有 dtype 每元素占用比 fp8 更多）；dtype 已是最低占用时标记 `kv_high_unactionable` 提示人工 | medium |
 | OOM count > 0 | 1（立即） | adjust_max_num_seqs（可降并发时）；并发已在下限则升级 change_kv_cache_dtype / change_gpu_pool | low / medium / high |
 | GPU util < 0.25（连续） | ≥5 | scale_replicas -1；副本数已为 1 时标记 `low_util_unactionable` 提示人工评估更小 GPU 池 | low |
-| 持续 SLO 违规, scale 已到 GPU 上限 | ≥3 | change_tp（TP>1）或 change_gpu_pool（TP=1） | high (需重启) |
+| 持续 SLO 违规, scale 已到 GPU 上限 | ≥3 | change_tp（TP>1 且为偶数，TP 减半必仍整除 KV head 数）或 change_gpu_pool（TP=1，或 TP 为奇数时无法保证减半后仍整除 head 数） | high (需重启) |
 | 平均错误率 > 5%（延迟正常） | 1（立即） | 无自动配置操作；仅标记供人工排查应用层/上游故障 | — |
 
 > `kv_high_unactionable` 与 `low_util_unactionable` 可以**同时**成立（如 KV 已 92%、

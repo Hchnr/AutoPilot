@@ -372,7 +372,7 @@ def _append_scale_up(
     budget_note = (
         f"scaled to GPU budget ({plan.replicas * gpus_per_replica}/{max_gpus})"
     )
-    if plan.tensor_parallel > 1:
+    if plan.tensor_parallel > 1 and plan.tensor_parallel % 2 == 0:
         action = ReconcileAction(
             action="change_tp",
             field="tensor_parallel",
@@ -380,6 +380,23 @@ def _append_scale_up(
             to_value=plan.tensor_parallel // 2,
             reason=f"{reason}; {budget_note}, suggesting smaller TP instead",
             confidence=min(confidence, 0.7),
+        )
+    elif plan.tensor_parallel > 1:
+        # TP 为奇数时 tp//2 **不整除** tp，也就不保证整除 KV head 数：例如
+        # kv_heads=5 的 GQA 模型合法 TP 只有 1/5，5//2=2 会给出一个 KV head 数
+        # 无法均分的非法配置。此层拿不到模型头数，故不臆造减半值，改为换池建议
+        # 交由人工按池规格选定（与「高不确定时保守」的原则一致）。
+        action = ReconcileAction(
+            action="change_gpu_pool",
+            field="gpu_pool",
+            from_value=plan.gpu_pool,
+            to_value="",
+            reason=(
+                f"{reason}; {budget_note}, TP={plan.tensor_parallel} is odd so it "
+                "cannot be halved without breaking KV-head divisibility, "
+                "suggesting a higher-compute GPU pool instead"
+            ),
+            confidence=min(confidence, 0.6),
         )
     else:
         action = ReconcileAction(

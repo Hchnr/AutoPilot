@@ -700,6 +700,36 @@ class TestDecisionPriority:
         assert actions[0].risk_level == "high"
         assert actions[0].requires_restart is True
 
+    def test_scale_up_at_budget_with_odd_tp_suggests_pool(self):
+        """回归: TP 为奇数时不给出「减半 TP」建议.
+
+        tp//2 并不整除奇数 tp，也就不保证整除 KV head 数：kv_heads=5 的 GQA 模型
+        合法 TP 只有 1/5，当时会产出 change_tp 5→2 这种 KV head 无法均分的非法
+        配置。此层拿不到模型头数，应保守改为换池建议。
+        """
+        plan = DeploymentPlan(
+            gpu_pool="h800",
+            gpu_type="H800-80GB",
+            backend="vllm",
+            replicas=1,
+            tensor_parallel=5,
+            pipeline_parallel=1,
+            precision="bf16",
+            kv_cache_dtype="auto",
+            max_num_seqs=32,
+            max_num_batched_tokens=8192,
+            enable_prefix_cache=True,
+            enable_chunked_prefill=True,
+        )
+        telemetry = _make_growing_queue_telemetry(ttft=920)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(p95_ttft_ms=800, p95_itl_ms=45,
+                                     maximum_gpu_count=5)
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert len(actions) == 1
+        assert actions[0].action == "change_gpu_pool"
+        assert "cannot be halved" in actions[0].reason
+
     def test_scale_up_at_budget_with_tp1_suggests_pool(self):
         """验证: TP 已为 1 且达 GPU 上限时，不产出 change_tp 空操作，改建议换池."""
         plan = DeploymentPlan(
