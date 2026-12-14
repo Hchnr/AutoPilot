@@ -1,5 +1,6 @@
 """CLI 入口测试（此前为 0% 覆盖）."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -223,6 +224,35 @@ class TestCli:
         assert second.exit_code == 0, second.output
         assert "冷却期" in second.output
         assert "可接受范围" not in second.output
+
+    def test_reconcile_future_state_window_discloses_discarded_cooldown(self, tmp_path):
+        """回归: 状态文件为「未来窗口」时忽略冷却历史，必须显式披露（而非只留日志）.
+
+        历史冷却被丢弃意味着本次可能重复执行上次操作；产物若与「从未有过操作」
+        无法区分，运维就失去了复核依据。
+        """
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        recon = tmp_path / "recon"
+        recon.mkdir(parents=True, exist_ok=True)
+        (recon / "reconcile_state.json").write_text(
+            json.dumps({"last_action_window": 999_999_999}), encoding="utf-8"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(EXAMPLES / "telemetry.jsonl"),
+                "--output",
+                str(recon),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "晚于当前观测窗口" in result.output
+        assert "本次冷却期不生效" in result.output
 
     def test_reconcile_elevated_error_rate_reports_not_healthy(self, tmp_path):
         """回归: 延迟正常但错误率偏高时不得报「可接受范围」，应提示人工排查."""

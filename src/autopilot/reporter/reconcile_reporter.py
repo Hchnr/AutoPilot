@@ -78,6 +78,16 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 "rows — keeping them would let one observation count as several "
                 "consecutive windows."
             )
+        # 状态文件的上次操作窗口在未来：历史冷却被丢弃，本次可能重复上次操作。
+        if analysis.get("state_ignored_reason") == "future_window":
+            lines.append(
+                "- ⚠️ **Cooldown history discarded**: the state file records the last "
+                f"action at window {analysis.get('state_last_action_window')}, later than "
+                f"the current telemetry window {analysis.get('current_window')}. The "
+                "history was ignored (clock rollback or replayed telemetry), so the "
+                "cooldown does NOT apply this cycle — confirm any action below is not a "
+                "duplicate of the previous one."
+            )
     lines.append("")
 
     # Current Plan

@@ -204,6 +204,11 @@ class TestEndToEndScenario1:
         )
         # 未来窗口被忽略：不再被冷却阻断，正常产出操作
         assert len(result.actions) > 0
+        # 回归: 丢弃冷却历史等于放弃防震荡保护，必须写进产物而非只留 WARNING 日志
+        assert result.analysis_summary["state_ignored_reason"] == "future_window"
+        assert result.analysis_summary["state_last_action_window"] == 999_999_999
+        log = (recon_output / "decision_log.md").read_text(encoding="utf-8")
+        assert "Cooldown history discarded" in log
 
     def test_reconcile_uses_plan_slo_snapshot(self, output_dir):
         """验证: reconcile 从 plan 的 slo_snapshot 复用同源阈值."""

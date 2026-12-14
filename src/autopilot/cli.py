@@ -130,6 +130,15 @@ def reconcile(plan_path, telemetry, slo_path, output):
             f"⚠️ 合并了 {merged_windows} 条与同窗口更新记录重复的 telemetry："
             "每个 5 分钟窗口仅按最新一条计入「连续窗口」，避免一次观测被误当成多个窗口。"
         )
+    # 状态文件的上次操作窗口在未来（时钟回拨/telemetry 回放）：历史冷却被丢弃，
+    # 本次可能重复执行上次操作，必须显式说明，而不是只在日志里留 WARNING。
+    if result.analysis_summary.get("state_ignored_reason") == "future_window":
+        click.echo(
+            "⚠️ 跨周期状态文件记录的上次操作窗口"
+            f"（{result.analysis_summary.get('state_last_action_window')}）晚于当前观测窗口"
+            f"（{result.analysis_summary.get('current_window')}）：已忽略该历史状态，"
+            "本次冷却期不生效，可能与上次操作重复——请核对时钟与 telemetry 顺序。"
+        )
     if not result.actions:
         # 区分「无数据」「被冷却期压制」「错误率异常」「有信号但无自动手段」
         # 「数据正常」多种情况：零 telemetry 时声称部署在可接受范围内是从零证据

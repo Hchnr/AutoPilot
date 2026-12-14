@@ -238,6 +238,12 @@ def reconcile_workflow(
             last_action_window,
             current_window,
         )
+        # 忽略历史状态等于放弃防震荡保护：本次可能重复执行上次操作。仅在日志里
+        # 留一句 WARNING（默认不显示）会让产物看起来像「从未有过操作」，必须把
+        # 丢弃原因和两个窗口号写进产物，运维才能判断是否真的可以执行。
+        analysis["state_ignored_reason"] = "future_window"
+        analysis["state_last_action_window"] = last_action_window
+        analysis["current_window"] = current_window
         last_action_window = None
     safeguard = SafeguardEngine(
         last_action_window=last_action_window,
