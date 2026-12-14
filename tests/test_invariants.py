@@ -5,6 +5,8 @@
 
 - Plan：推荐与备选方案的 TTFT/ITL、单卡显存、容量余量、卡数（池容量与 GPU 预算）
   都要真的在约束内——否则「可行方案」等于让人按错误容量下单。
+- Plan：方案启用的后端能力（KV dtype / TP / PP / 精度 / prefix cache / chunked
+  prefill）必须都在该后端自己的声明范围内，否则产物拿去启动会直接失败。
 - Reconcile：动作不得是空操作（改前改后相同）、扩容不得越过池容量与 GPU 预算、
   副本/并发/TP 不得降到非法值、冷却期内不得重复产出动作。
 - Reconcile：「当前部署在可接受范围内」不得与遥测中的风险信号同时出现。
@@ -147,6 +149,73 @@ def test_generated_plans_respect_declared_constraints(tmp_path):
             assert math.isfinite(plan.score)
 
     # 变异配置里应有相当一部分能给出方案，否则断言等于没跑
+    assert checked >= 10
+
+
+def test_candidates_respect_backend_declared_capabilities(tmp_path):
+    """回归: 推荐/备选方案不得启用后端未声明的能力.
+
+    KV dtype / TP / PP / 精度 / prefix cache / chunked prefill 都必须在**该方案自己
+    选中的后端**的声明范围内。这类越界不会在生成阶段抛异常，只会让运维把
+    deployment_plan.yaml 直接喂给 vLLM/SGLang 时启动失败（例如后端不支持 fp8 KV、
+    tp 不在 tp_values、pp 未实现）。
+    """
+    rng = random.Random(SEED + 1)
+    traffic = (EXAMPLE / "traffic.jsonl").read_text()
+    profiles = str(EXAMPLE / "runtime_profiles.yaml")
+    checked = 0
+
+    for index, (model, cluster, backends, slo) in enumerate(
+        _mutated_configs(rng, 30)
+    ):
+        # 在通用变异之上再收紧能力声明，专门制造「能力边界」场景
+        for spec in backends["backends"].values():
+            spec["supported_kv_cache_dtypes"] = rng.choice(
+                [["auto"], ["auto", "fp8"], ["fp8"]]
+            )
+            features = dict(spec.get("features") or {})
+            features["prefix_cache"] = rng.choice([True, False])
+            features["chunked_prefill"] = rng.choice([True, False])
+            spec["features"] = features
+
+        case = tmp_path / f"cap{index}"
+        case.mkdir()
+        traffic_path = case / "traffic.jsonl"
+        traffic_path.write_text(traffic)
+        try:
+            result = plan_workflow(
+                model_path=_dump(case, "model", model),
+                cluster_path=_dump(case, "cluster", cluster),
+                backends_path=_dump(case, "backends", backends),
+                traffic_path=str(traffic_path),
+                profiles_path=profiles,
+                slo_path=_dump(case, "slo", slo),
+                output_dir=str(case / "out"),
+                write_output=False,
+            )
+        except InputLoadError:
+            continue
+        except RuntimeError as error:
+            assert str(error).startswith("无法生成任何可行部署方案")
+            continue
+
+        for plan in [result.recommended, *result.alternatives]:
+            spec = backends["backends"][plan.backend]
+            assert plan.precision in spec["supported_precisions"]
+            assert plan.precision in model["supported_precisions"]
+            assert plan.tensor_parallel in spec["tp_values"]
+            assert plan.pipeline_parallel in spec["pp_values"]
+            assert plan.kv_cache_dtype in spec["supported_kv_cache_dtypes"]
+            if plan.enable_prefix_cache:
+                assert spec["features"]["prefix_cache"], (
+                    f"{plan.backend} 未声明 prefix_cache 却启用了"
+                )
+            if plan.enable_chunked_prefill:
+                assert spec["features"]["chunked_prefill"], (
+                    f"{plan.backend} 未声明 chunked_prefill 却启用了"
+                )
+            checked += 1
+
     assert checked >= 10
 
 

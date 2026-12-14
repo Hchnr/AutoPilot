@@ -18,6 +18,8 @@
 - Backend: vllm
 - Replicas: 1
 - TP: 4
+- PP: 1
+- GPU Pool Capacity: 8 GPUs
 - Precision: fp8
 - Max Num Seqs: 16
 

@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 549 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 552 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -46,6 +46,7 @@ python -m mypy  # 类型检查门禁
 | 零跨度 trace 披露 | test_workload_analyzer + test_reporter + test_e2e | 全部记录同时间戳（或只有一条记录）时无法测量 RPS，报告必须声明「按 1 秒跨度假设」并提示用真实时间戳重新导出，而不是把记录数当实测吞吐；有正跨度的 trace 不得出现该声明 |
 | 报告生成 | test_reporter | plan 报告各分支、reconcile 报告（含无数据时区分「数据不足」与「无需调整」、冷却压制时区分「被压制」与「健康」、错误率偏高时区分「异常」与「健康」、产出动作时错误率偏高改由 `## Unresolved Signals` 段落输出且不再写「延迟与 SLO 正常」、无动作但另有延迟/容量信号时同样不写「延迟与 SLO 正常」，仅错误率单独成立时才保留该判断） |
 | 扩展性（新后端/新 GPU） | test_backend_extensibility | 仅改配置即可进入搜索空间，无硬编码后端名单 |
+| 后端能力一致性（属性） | test_invariants | 固定种子变异 30 组配置：推荐与备选方案的精度/TP/PP/KV dtype 必须在该后端声明范围内，prefix cache / chunked prefill 只在后端 features 支持时启用——越界不会抛异常，但产物拿去启动会直接失败 |
 | 属性测试（固定种子） | test_invariants | 随机变异模型/池/后端/SLO 共 40 组与随机遥测 40 组，统一校验不可妥协的性质：推荐与备选方案的 TTFT/ITL、单卡显存、容量余量、卡数（池容量与 GPU 预算）都真的在约束内，成本等于卡数×单价；闭环动作不得空转（改前=改后）、扩容不得越过池容量与 GPU 预算、副本/并发/TP 不得降到非法值、冷却期内不得重复动作；`within acceptable parameters` 不得与遥测中的风险信号（OOM/KV 过高/错误率/延迟越界/长期低利用）同时出现。种子固定，失败可复现到具体那一组 |
 
 ---
@@ -338,6 +339,8 @@ python -m mypy  # 类型检查门禁
 | `test_zero_span_traffic_flags_assumed_rps`（test_e2e） | 端到端：同时间戳 trace 走完整 plan 流程后，`workload_summary.rps_span_unknown` 为真且 `decision_report.md` 带该声明 |
 | `test_reconcile_echoes_applied_thresholds_and_snapshot_source` / `test_reconcile_echoes_explicit_slo_thresholds`（test_cli） | 终端摘要必须打印「生效阈值 + 来源」：快照场景显示 800/45ms 与「plan 快照」，显式 `--slo`（2000/60ms）显示该文件的数值与「显式 --slo 文件」 |
 | `test_applied_thresholds_and_source_reported` / `test_threshold_line_absent_without_recorded_thresholds`（test_reporter） | `decision_log.md` 对 explicit/snapshot/default 三态都写出生效阈值与可读来源；产物未记录 `slo_thresholds` 时不得凭空编造阈值行 |
+| `test_candidates_respect_backend_declared_capabilities`（test_invariants） | 属性测试：30 组变异配置下，推荐与备选方案的精度/TP/PP/KV dtype 必须落在**自己选中的后端**声明内，prefix cache 与 chunked prefill 只在后端 features 支持时启用（否则产物拿去启动会直接失败）；沿用固定种子，失败可复现 |
+| `test_current_deployment_shows_pp_and_pool_capacity` / `test_current_deployment_omits_capacity_for_legacy_plan`（test_reporter） | `Current Deployment` 必须列出 PP 与 GPU 池容量（总卡数 = 副本 × TP × PP，扩容上限取预算/池容量较小者）；旧产物无 `gpu_pool_capacity` 时不写该行 |
 
 ---
 

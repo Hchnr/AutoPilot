@@ -143,6 +143,8 @@ OOM        → 激进降低 max_num_seqs（× 0.6）
 
 > **冷却历史被丢弃必须披露。** 若状态文件记录的 `last_action_window` 晚于当前 telemetry 窗口（时钟回拨、telemetry 回放或状态文件陈旧），该历史会被忽略并写入 `analysis_summary.state_ignored_reason="future_window"`（含 `state_last_action_window` / `current_window`）。CLI 与 `decision_log.md` 会显式提示「已忽略该历史状态，本次冷却期不生效，可能与上次操作重复」，因为此时本次操作不受跨周期冷却保护，运维需要复核是否重复执行。
 
+> **当前部署必须能核算总卡数。** `decision_log.md` 的 `Current Deployment` 段除 GPU 池/后端/副本数/TP 外，还固定列出 **PP** 与 **GPU Pool Capacity**：总卡数 = 副本 × TP × PP，而 `scale_replicas` 的上限取「GPU 预算 / 池容量」较小者。只写副本与 TP 时，读者既算不出当前占用，也无法判断扩容建议在池里是否放得下（旧产物没有 `gpu_pool_capacity` 时不写该行，不臆造数值）。
+
 ### 单次单操作
 
 即使检测到多个信号，也只输出一个操作。这使得：

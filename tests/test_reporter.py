@@ -278,6 +278,42 @@ class TestPlanReporter:
 class TestReconcileReporter:
     """Reconcile 报告生成."""
 
+    def test_current_deployment_shows_pp_and_pool_capacity(self):
+        """回归: Current Deployment 必须给出 PP 与池容量，否则无法核算总卡数/扩容上限.
+
+        总卡数 = replicas × TP × PP，而 scale_replicas 的上限取「GPU 预算 / 池容量」
+        较小者。此前只列 Replicas 与 TP：读者算不出当前占用，也无法判断扩容建议在
+        池里是否放得下。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={"status": "analyzed", "windows": 3},
+            current_plan={
+                "gpu_pool": "pool-a",
+                "backend": "vllm",
+                "replicas": 2,
+                "tensor_parallel": 2,
+                "pipeline_parallel": 2,
+                "precision": "bf16",
+                "max_num_seqs": 32,
+                "gpu_pool_capacity": 8,
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "- PP: 2" in report
+        assert "- GPU Pool Capacity: 8 GPUs" in report
+
+    def test_current_deployment_omits_capacity_for_legacy_plan(self):
+        """对照: 旧产物没有 gpu_pool_capacity 时不得凭空写出容量行."""
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={"status": "analyzed", "windows": 3},
+            current_plan={"replicas": 1, "tensor_parallel": 1, "pipeline_parallel": 1},
+        )
+        report = generate_reconcile_report(result)
+        assert "GPU Pool Capacity" not in report
+        assert "- PP: 1" in report
+
     def test_no_data(self):
         """回归: 无 telemetry 数据时不应声称「在可接受范围内」（零证据结论）."""
         result = ReconcileResult(actions=[], analysis_summary={"status": "no_data"})

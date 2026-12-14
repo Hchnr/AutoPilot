@@ -127,6 +127,13 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
         lines.append(f"- Backend: {plan.get('backend', 'N/A')}")
         lines.append(f"- Replicas: {plan.get('replicas', 'N/A')}")
         lines.append(f"- TP: {plan.get('tensor_parallel', 'N/A')}")
+        # PP 与池容量必须列出：总卡数 = replicas × TP × PP，扩容是否可执行取决于
+        # 池容量（scale_replicas 的上限就取「预算 / 池容量」较小者）。此前只写
+        # Replicas 与 TP，读者既算不出当前占用，也无法判断建议的扩容在池里放得下。
+        lines.append(f"- PP: {plan.get('pipeline_parallel', 'N/A')}")
+        capacity = plan.get("gpu_pool_capacity")
+        if capacity is not None:
+            lines.append(f"- GPU Pool Capacity: {capacity} GPUs")
         lines.append(f"- Precision: {plan.get('precision', 'N/A')}")
         lines.append(f"- Max Num Seqs: {plan.get('max_num_seqs', 'N/A')}")
     lines.append("")
