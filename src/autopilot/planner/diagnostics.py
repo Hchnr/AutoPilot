@@ -26,7 +26,6 @@ class CandidateDiagnostics:
     rejected_ttft: int = 0
     rejected_itl: int = 0
     rejected_capacity: int = 0
-    passed: int = 0
 
     def describe(self) -> str:
         """把淘汰分布拼成一行可读文本（为 0 的项不出现）."""

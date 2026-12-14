@@ -188,10 +188,14 @@ final_score = Σ(weight_i × score_i)
 **输入错误必须能定位**：外部输入（model/cluster/backends/runtime_profiles/slo/deployment_plan 与
 traffic/telemetry）的字段校验失败统一转成 `InputLoadError`，消息形如
 `Telemetry 数据 字段校验失败: /path/telemetry.jsonl:3: p95_ttft_ms: 缺少必填字段; ...`——
-指出是哪个文件、JSONL 还指出第几行、常见原因译成中文，单次最多列 3 处并汇总总条数。
+指出是哪个文件、JSONL 还指出第几行，单次最多列 3 处并汇总总条数。原因按 pydantic 的错误**类型**
+翻译并带回 ctx 里的边界值（`gpu_utilization: 应小于等于 1.0`、`input_tokens: 应为整数（无法解析）`、
+`priority: 取值必须是 'interactive', 'batch' 或 'background' 之一`），自定义校验器的中文原因会去掉
+pydantic 的 `Value error, ` 前缀；未收录的错误类型保留原文而不是吞成空串。
 直接把 pydantic 的 `ValidationError` 抛出去（`Field required [type=missing,
 input_value=...] For further information visit https://errors.pydantic.dev/...`）时既没有
-文件名也没有行号，上千行遥测里无从下手。
+文件名也没有行号，上千行遥测里无从下手；只译「缺少必填字段」而把越界/类型错误留成英文，则会让
+中文报错里混着 `Input should be greater than or equal to 0` 这类无法直接执行的句子。
 
 **时间戳在模型边界校验**：`TelemetryRecord.timestamp` 必须是可解析的 ISO 8601——
 窗口序号（`reconciler.state.window_index`）与「连续窗口」判定全靠它换算。此前它是裸 `str`，
@@ -264,7 +268,7 @@ input_value=...] For further information visit https://errors.pydantic.dev/...`�
 **被拒绝的建议**：Prefix Cache 单阈值判断 — AI 最初只检查 `prefix_reuse_rate > 0.3`，在场景二中 9% 覆盖率 + 50% 复用率会错误启用。修正为覆盖率 × 复用率双重检查。
 
 **验证策略**：
-- 514 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+- 521 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 - 对抗性测试（空数据、极端输入）
 - 人工审查决策报告的推理自洽性
 

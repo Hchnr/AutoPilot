@@ -284,8 +284,6 @@ def score_and_rank(
         return (p.score, p.estimated_memory_headroom, secondary)
 
     scored.sort(key=_sort_key, reverse=True)
-    if diagnostics is not None:
-        diagnostics.passed = len(scored)
 
     # 去重：仅 kv_cache_dtype 不同但实际行为等价的候选（如 fp8 权重下 auto≡fp8）
     passed = len(scored)

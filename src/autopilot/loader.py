@@ -1,9 +1,10 @@
 """数据加载工具."""
 
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import yaml
 from pydantic import BaseModel, ValidationError
@@ -28,29 +29,67 @@ M = TypeVar("M", bound=BaseModel)
 
 # pydantic 的校验错误原文是英文，且末尾带 pydantic 文档链接。直接倒给用户既不知道
 # 是哪个文件、也不知道是第几条记录，CLI 里还会和其它「Error: ...」风格不一致。
-# 这里把最常见的两类翻译成中文，其余保留原文（如范围/类型约束的具体说明）。
-_VALIDATION_MESSAGE_HINTS = {
-    "Field required": "缺少必填字段",
-    "Extra inputs are not permitted": "不支持的字段",
-    "Input should be a valid dictionary or instance of ": "应为映射/对象: ",
+# 按 pydantic 的错误类型（而非英文 msg 前缀）翻译，并把 ctx 里的边界值带回消息：
+# 越界时只说「Input should be greater than or equal to 0」等于不给可执行信息，
+# 而「应大于等于 0」才让人直接知道该改哪个值。未覆盖的类型保留原文。
+_VALIDATION_TYPE_HINTS: dict[str, str] = {
+    "missing": "缺少必填字段",
+    "extra_forbidden": "不支持的字段",
+    "greater_than": "应大于 {gt}",
+    "greater_than_equal": "应大于等于 {ge}",
+    "less_than": "应小于 {lt}",
+    "less_than_equal": "应小于等于 {le}",
+    "string_too_short": "长度不能少于 {min_length}",
+    "string_too_long": "长度不能超过 {max_length}",
+    "int_parsing": "应为整数（无法解析）",
+    "int_type": "应为整数",
+    "float_parsing": "应为数字（无法解析）",
+    "float_type": "应为数字",
+    "bool_parsing": "应为布尔值",
+    "bool_type": "应为布尔值",
+    "string_type": "应为字符串",
+    "list_type": "应为列表",
+    "dict_type": "应为映射/对象",
+    "model_type": "应为映射/对象: {class_name}",
+    "literal_error": "取值必须是 {expected} 之一",
+    "enum": "取值必须是 {expected} 之一",
+    "finite_number": "应为有限数值（不接受 NaN/Inf）",
 }
+
+# 自定义校验器（field_validator）抛的 ValueError，pydantic 会加上英文前缀
+_VALUE_ERROR_PREFIX = "Value error, "
 
 
 def _format_validation_error(error: ValidationError, limit: int = 3) -> str:
     """把 pydantic 校验错误压成一行：``字段: 原因; ...``（最多列 limit 条）."""
     items = error.errors()
-    parts = []
-    for item in items[:limit]:
-        loc = ".".join(str(p) for p in item["loc"]) or "<root>"
-        msg = item["msg"]
-        for prefix, hint in _VALIDATION_MESSAGE_HINTS.items():
-            if msg.startswith(prefix):
-                msg = hint + msg[len(prefix) :] if prefix.endswith(" ") else hint
-                break
-        parts.append(f"{loc}: {msg}")
+    parts = [f"{_error_loc(item)}: {_translate_error(item)}" for item in items[:limit]]
     if len(items) > limit:
         parts.append(f"...（共 {len(items)} 处字段错误）")
     return "; ".join(parts)
+
+
+def _error_loc(item: Mapping[str, Any]) -> str:
+    return ".".join(str(p) for p in item["loc"]) or "<root>"
+
+
+class _CtxView(dict[str, Any]):
+    """ctx 视图：模板里出现但 ctx 未提供的占位符渲染为空，不抛 KeyError."""
+
+    def __missing__(self, key: str) -> str:
+        return ""
+
+
+def _translate_error(item: Mapping[str, Any]) -> str:
+    """按错误类型把原因译成中文；未覆盖的类型保留 pydantic 原文."""
+    msg: str = item.get("msg", "")
+    template = _VALIDATION_TYPE_HINTS.get(item.get("type", ""))
+    if template is not None:
+        return template.format_map(_CtxView(item.get("ctx") or {}))
+    if msg.startswith(_VALUE_ERROR_PREFIX):
+        # 自定义校验器的中文原因不该被英文前缀包着
+        return msg[len(_VALUE_ERROR_PREFIX) :]
+    return msg
 
 
 def _validate_model(

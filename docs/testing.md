@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 514 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 521 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -37,7 +37,7 @@ python -m mypy  # 类型检查门禁
 | 输入读取失败路径 | test_loader + test_reconciler | 目录/非法 JSONL 行/非 UTF-8 编码（GBK、二进制垃圾）传入时抛 InputLoadError，CLI 无 traceback；UTF-16/UTF-32 BOM 报错时点名具体编码并提示另存为 UTF-8；UTF-8 BOM 与 `\r` 单换行被容忍且 YAML/JSONL 行为一致；状态文件被写坏成非 UTF-8 时按无历史状态降级 |
 | 非有限数值拒绝 | test_loader | telemetry/SLO/cluster/profile 的 ±Inf/NaN 在加载期拒绝，避免污染分析摘要与硬约束 |
 | 未知字段拒绝 | test_loader | 外部输入模型（含 reconcile 的 deployment_plan）字段名拼写偏差在加载期拒绝，避免静默回退默认值 |
-| 字段校验错误可定位 | test_loader | 字段校验失败时错误消息指明文件、JSONL 还给出行号（`path:3:`），常见原因译成中文，不再出现 pydantic 原始输出与文档链接；单次最多列 3 条并汇总总条数 |
+| 字段校验错误可定位 | test_loader | 字段校验失败时错误消息指明文件、JSONL 还给出行号（`path:3:`），按 pydantic 错误类型译成中文并带边界值（`应大于等于 0`），不再出现 pydantic 原始英文输出、`Value error, ` 前缀与文档链接；单次最多列 3 条并汇总总条数 |
 | 时间戳格式可定位 | test_loader | telemetry 的 `timestamp` 必须在模型边界可解析为 ISO 8601：坏时间戳的报错带文件与行号（此前要等到排序阶段才暴露，只有路径没有行号） |
 | 无解瓶颈分布 | test_diagnostics + test_candidate_generator + test_scorer + test_cli | 无可行方案时报出淘汰分布（超过池可用卡数/显存放不下/质量不足/超预算/TTFT/ITL/容量余量各若干），为 0 项不出现；各类原因分别计数不互相顶替 |
 | Workload 峰谷识别 | test_workload_analyzer | 明显峰谷判为有时间模式；均匀流量（含跨窗口边界、完整窗口不足 3 个、低量整窗口计数差 ≤1 条）不误报 |
@@ -293,6 +293,11 @@ python -m mypy  # 类型检查门禁
 | `test_yaml_error_has_no_lineno_suffix` | YAML 配置是单文档，路径后不拼接 `:None` 之类的伪行号 |
 | `test_invalid_timestamp_reports_error` / `test_timestamp_error_points_to_offending_line` | 坏时间戳的报错带文件与**行号**（第 2 行坏就报 `:2:`）；此前时间戳只在加载后排序时解析，报错没有行号 |
 | `test_timestamp_validation_applies_to_model_construction` | 校验器在模型边界生效：不经文件、直接构造 `TelemetryRecord` 也拒绝坏时间戳，避免库调用方绕过校验后在窗口换算处崩掉 |
+| `test_range_violation_is_localized_with_bound` | 回归：越界译成中文并带上边界值（`gpu_utilization: 应小于等于 1.0`），不再夹英文 `Input should be ...` |
+| `test_type_error_is_localized` / `test_enum_error_is_localized` | 回归：类型错误译为「应为整数（无法解析）」，枚举错误保留合法值清单但把说明译成中文 |
+| `test_custom_validator_message_has_no_value_error_prefix` | 自定义校验器的中文原因不再被 pydantic 的 `Value error, ` 前缀包着 |
+| `test_backends_error_carries_path` | 后端配置校验失败同样带文件名与中文原因，不裸抛 `ValidationError` |
+| `test_unmapped_error_type_keeps_original_message` / `test_ctx_view_tolerates_missing_placeholder` | 对照：未收录的错误类型保留原文；ctx 缺占位符时渲染为空串，报错路径本身不会崩 |
 
 ### 无可行方案时的瓶颈分布
 

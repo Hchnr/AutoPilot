@@ -311,7 +311,7 @@ class TestSloValidation:
             encoding="utf-8",
         )
         with pytest.raises(
-            InputLoadError, match="constraints.p95_ttft_ms: Input should be greater than 0"
+            InputLoadError, match="constraints.p95_ttft_ms: 应大于 0"
         ):
             load_slo(p)
 
@@ -334,7 +334,7 @@ class TestNonFiniteValuesRejected:
             encoding="utf-8",
         )
         with pytest.raises(
-            InputLoadError, match="p95_itl_ms: Input should be a finite number"
+            InputLoadError, match="p95_itl_ms: 应为有限数值（不接受 NaN/Inf）"
         ):
             load_telemetry(p)
 
@@ -347,7 +347,7 @@ class TestNonFiniteValuesRejected:
             encoding="utf-8",
         )
         with pytest.raises(
-            InputLoadError, match="request_rate: Input should be a finite number"
+            InputLoadError, match="request_rate: 应为有限数值（不接受 NaN/Inf）"
         ):
             load_telemetry(p)
 
@@ -360,7 +360,7 @@ class TestNonFiniteValuesRejected:
         )
         with pytest.raises(
             InputLoadError,
-            match="constraints.p95_ttft_ms: Input should be a finite number",
+            match="constraints.p95_ttft_ms: 应为有限数值（不接受 NaN/Inf）",
         ):
             load_slo(p)
 
@@ -707,7 +707,7 @@ class TestTrafficRecordBounds:
 
         with pytest.raises(
             InputLoadError,
-            match="input_tokens: Input should be greater than or equal to 0",
+            match="input_tokens: 应大于等于 0",
         ):
             load_traffic(p)
 
@@ -730,7 +730,7 @@ class TestTrafficRecordBounds:
         )
         with pytest.raises(
             InputLoadError,
-            match="priority: Input should be 'interactive', 'batch' or 'background'",
+            match="priority: 取值必须是 'interactive', 'batch' or 'background' 之一",
         ):
             load_traffic(p)
 
@@ -1185,7 +1185,7 @@ class TestTelemetryRecordBounds:
         p = tmp_path / "telemetry.jsonl"
         p.write_text(json.dumps(base) + "\n")
         field = next(iter(over))
-        with pytest.raises(InputLoadError, match=f"{field}: Input should be "):
+        with pytest.raises(InputLoadError, match=f"{field}: 应"):
             load_telemetry(p)
 
     def test_valid_record_accepted(self, tmp_path):
@@ -1299,6 +1299,109 @@ class TestFieldValidationErrorMessage:
         msg = str(excinfo.value)
         assert f"{p}:None" not in msg
         assert f"{p}: parameter_count" in msg
+
+    def test_range_violation_is_localized_with_bound(self, tmp_path):
+        """回归: 越界要译成中文并带上边界值（此前只有英文原文）.
+
+        只报 ``Input should be less than or equal to 1`` 时，中文报错里夹着英文，
+        且看不出「到底该压到多少以内」以外的上下文。
+        """
+        from autopilot.loader import load_telemetry
+
+        p = tmp_path / "telemetry.jsonl"
+        p.write_text(
+            '{"timestamp": "2026-01-01T00:00:00Z", "request_rate": 1, '
+            '"p95_ttft_ms": 100, "p95_itl_ms": 10, "gpu_utilization": 1.5, '
+            '"kv_cache_utilization": 0.5}\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(InputLoadError) as excinfo:
+            load_telemetry(p)
+        msg = str(excinfo.value)
+        assert "gpu_utilization: 应小于等于 1.0" in msg
+        assert "Input should be" not in msg
+
+    def test_type_error_is_localized(self, tmp_path):
+        """回归: 类型错误译成中文（此前是 int_parsing 的英文长句）."""
+        from autopilot.loader import load_traffic
+
+        p = tmp_path / "traffic.jsonl"
+        p.write_text(
+            '{"timestamp_ms": 1, "input_tokens": "abc", "output_tokens": 1}\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(InputLoadError) as excinfo:
+            load_traffic(p)
+        msg = str(excinfo.value)
+        assert "input_tokens: 应为整数（无法解析）" in msg
+        assert "Input should be" not in msg
+
+    def test_enum_error_is_localized(self, tmp_path):
+        """回归: 枚举取值错误保留合法值清单，但把说明译成中文."""
+        from autopilot.loader import load_traffic
+
+        p = tmp_path / "traffic.jsonl"
+        p.write_text(
+            '{"timestamp_ms": 1, "input_tokens": 1, "output_tokens": 1, '
+            '"priority": "urgent"}\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(InputLoadError) as excinfo:
+            load_traffic(p)
+        msg = str(excinfo.value)
+        assert "priority: 取值必须是 'interactive', 'batch' or 'background' 之一" in msg
+
+    def test_custom_validator_message_has_no_value_error_prefix(self, tmp_path):
+        """回归: 自定义校验器的中文原因不该被 pydantic 的 ``Value error, `` 包着."""
+        from autopilot.loader import load_telemetry
+
+        p = tmp_path / "telemetry.jsonl"
+        p.write_text(
+            '{"timestamp": "2026/01/01 00:00", "request_rate": 1, '
+            '"p95_ttft_ms": 100, "p95_itl_ms": 10, "gpu_utilization": 0.5, '
+            '"kv_cache_utilization": 0.5}\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(InputLoadError) as excinfo:
+            load_telemetry(p)
+        msg = str(excinfo.value)
+        assert "时间戳不是合法的 ISO 8601 时间" in msg
+        assert "Value error" not in msg
+
+    def test_backends_error_carries_path(self, tmp_path):
+        """回归: 后端配置校验失败同样要有文件名与中文原因，不能裸抛 ValidationError."""
+        from autopilot.loader import load_backends
+
+        p = tmp_path / "backends.yaml"
+        p.write_text(
+            "backends:\n"
+            "  vllm:\n"
+            "    supported_precisions: bf16\n"
+            "    supported_kv_cache_dtypes: [auto]\n"
+            "    tp_values: [1]\n"
+            "    pp_values: [1]\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(InputLoadError) as excinfo:
+            load_backends(p)
+        msg = str(excinfo.value)
+        assert f"{p}" in msg
+        assert "Input should be" not in msg
+
+    def test_unmapped_error_type_keeps_original_message(self):
+        """对照: 未收录的错误类型保留 pydantic 原文，不会被吞成空串."""
+        from autopilot.loader import _translate_error
+
+        assert (
+            _translate_error({"type": "some_new_type", "msg": "Input should be odd"})
+            == "Input should be odd"
+        )
+
+    def test_ctx_view_tolerates_missing_placeholder(self):
+        """对照: 模板里的占位符在 ctx 缺失时渲染为空串，不让报错路径自己崩掉."""
+        from autopilot.loader import _CtxView
+
+        assert _CtxView({"ge": 0})["lt"] == ""
 
 
 class TestNaiveTimestamps:
