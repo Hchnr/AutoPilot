@@ -980,6 +980,34 @@ class TestErrorRateHealth:
         assert analysis.get("kv_high_unactionable") is True
         assert "low_util_unactionable" not in analysis
 
+    def test_kv_critical_batch_reduction_is_not_labelled_unactionable(self):
+        """回归: 本轮已有降批量的缓解手段时，不得再声称「无自动缓解手段」.
+
+        此前该标记在候选生成阶段无条件置位：KV 96%、fp8 权重（auto≡fp8，已是最低
+        占用）时报告会一边建议 max_num_seqs 128 → 96（明确降低 KV 占用），一边在
+        Unresolved Signals 写 no automated relief available 并建议人工扩容。
+        """
+        plan = _build_plan("fp8", "auto").model_copy(
+            update={"max_num_seqs": 128, "gpu_pool_capacity": 8}
+        )
+        telemetry = _make_telemetry(count=3, kv_util=0.96)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(
+            plan, telemetry, analysis, SloConstraints(p95_ttft_ms=800, p95_itl_ms=45)
+        )
+        assert len(actions) == 1
+        assert actions[0].action == "adjust_max_num_seqs"
+        assert actions[0].to_value < actions[0].from_value
+        assert "kv_high_unactionable" not in analysis
+        report = generate_reconcile_report(
+            ReconcileResult(
+                current_plan=plan.model_dump(),
+                actions=actions,
+                analysis_summary=analysis,
+            )
+        )
+        assert "no automated relief available" not in report
+
     def test_kv_high_with_bf16_still_produces_action(self):
         """对照: KV 偏高且 dtype 可优化（bf16）时仍产出切换操作，不加标记."""
         plan = _build_plan("bf16", "auto")  # auto→bf16（2 字节），可切 fp8

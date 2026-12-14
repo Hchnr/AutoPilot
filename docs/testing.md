@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 558 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 559 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -30,7 +30,7 @@ python -m mypy  # 类型检查门禁
 | 跨周期状态文件健壮性 | test_reconciler + test_e2e | 损坏/非 dict/非数值状态文件优雅降级；状态文件路径为目录时写入转清晰错误；输出目录产物集合与 README 清单一致（有操作 3 个文件、无操作 2 个文件）；状态文件记录的上次操作窗口在未来（时钟回拨/telemetry 回放）时忽略冷却历史，并在产物中披露「冷却期本次不生效、可能与上次操作重复」 |
 | 决策优先级与 SLO 同源 | test_reconciler | OOM 优先、自定义 SLO 阈值、风险分级单一来源、OOM/KV 临界在并发下限时升级为降 KV/换池（不静默无操作）；达 GPU 上限时 TP 为偶数才减半，奇数 TP 改换池（避免给出 KV head 无法均分的非法 TP）；减半后显存约翻倍放不下（占用 >50%）时不给 change_tp 改换池；换池建议的 reason 引用生效 KV dtype（int4/int8/fp8），不误称 fp8 |
 | 错误率健康判定 | test_reconciler | 平均错误率 > 5% 判为异常；边界/缺字段保守；高错误率不产出配置操作 |
-| 不可操作信号披露 | test_reconciler + test_reporter + test_cli + test_e2e | KV 偏高但 dtype 已最低占用、GPU 低利用但副本数已为 1 时标记而非静默；两标记可同时成立且 CLI/decision_log 逐条输出，不合并也不退化为「可接受范围」；错误率偏高/冷却期压制等提示彼此独立，可同时输出（错误率 37% + KV 92% 时 KV 容量风险不被吞掉）；提示不被同周期动作掩盖——错误率 37% 同时给出降并发建议时，CLI 与 decision_log 仍输出「错误率偏高」并说明动作只针对延迟/SLO 信号（`## Unresolved Signals`）；无动作时「延迟指标正常」这句话本身也是前提判断：错误率 37% 与「TTFT 违反 2 窗口（未达阈值）」「冷却期压制」「KV 无自动手段」同时成立时不得再写「延迟正常」，只有错误率单独成立时才保留该说法 |
+| 不可操作信号披露 | test_reconciler + test_reporter + test_cli + test_e2e | KV 偏高但 dtype 已最低占用、GPU 低利用但副本数已为 1 时标记而非静默；两标记可同时成立且 CLI/decision_log 逐条输出，不合并也不退化为「可接受范围」；错误率偏高/冷却期压制等提示彼此独立，可同时输出（错误率 37% + KV 92% 时 KV 容量风险不被吞掉）；提示不被同周期动作掩盖——错误率 37% 同时给出降并发建议时，CLI 与 decision_log 仍输出「错误率偏高」并说明动作只针对延迟/SLO 信号（`## Unresolved Signals`）；无动作时「延迟指标正常」这句话本身也是前提判断：错误率 37% 与「TTFT 违反 2 窗口（未达阈值）」「冷却期压制」「KV 无自动手段」同时成立时不得再写「延迟正常」，只有错误率单独成立时才保留该说法；「无自动缓解手段」只在候选列表里没有任何真正降显存的建议时成立（KV 96% + fp8 权重同时给出 `max_num_seqs 128 → 96` 时不得再声称 `no automated relief available`，被冷却压制的缓解手段也不算「不存在」） |
 | 阈值来源透明 | test_cli + test_e2e + test_reporter | 无 --slo/快照时标记 slo_source=default 并告警；有快照时标记 snapshot 不告警；CLI 与报告每次都输出生效阈值 + 来源（explicit/snapshot/default 三态各有用例），旧产物缺 slo_thresholds 时不编造阈值行 |
 | 高风险操作识别 | test_safeguards + test_cli | 各类操作风险分级；需重启的操作在 CLI 摘要与 decision_log.md 两处都点明（热更新的 scale 操作不出现该标记） |
 | CLI 入口 | test_cli | version/plan(dry-run)/reconcile/错误输入/输出路径为文件或不可写目录/空 telemetry 区分「无数据」与「无需调整」/冷却期压制不报「可接受范围」/错误率偏高不报「可接受范围」/错误率偏高与降并发建议同现时两者都要输出/同一窗口重复行时披露合并条数且不误报调整/未达确认阈值报「确认中」不报「可接受范围」/利用率偏低未达 5 窗也报「确认中」/状态文件为未来窗口时披露「冷却历史被丢弃」/错误率偏高与「TTFT 违反 2 窗口」同现时不得打印「延迟指标正常」（旧实现同屏自相矛盾）/推荐方案置信度与画像来源说明（精确匹配时说明来源，缩放/默认时必须追加压测验证提示）/`-v`/`-vv` 日志级别 |
@@ -345,6 +345,7 @@ python -m mypy  # 类型检查门禁
 | `test_current_deployment_shows_pp_and_pool_capacity` / `test_current_deployment_omits_capacity_for_legacy_plan`（test_reporter） | `Current Deployment` 必须列出 PP 与 GPU 池容量（总卡数 = 副本 × TP × PP，扩容上限取预算/池容量较小者）；旧产物无 `gpu_pool_capacity` 时不写该行 |
 | `test_concurrency_uses_documented_per_token_serving_time`（test_workload_analyzer） | 并发估算可被 `ASSUMED_DECODE_MS_PER_TOKEN` / `ASSUMED_PREFILL_MS_PER_TOKEN` 精确复现，且这两个对外披露的数值固定为 20ms / 0.5ms——改常量必须同步报告与文档 |
 | `test_concurrency_line_states_serving_time_assumption` / `test_unverified_assumptions_disclose_per_token_serving_time`（test_reporter） | 并发数字旁必须写明「按 20ms decode + 0.5ms prefill 假设推得」，`## Unverified Assumptions` 必须说明该假设同时决定 `max_num_seqs`（并发 × 1.5）以及真实延迟更高时批量与并发都会更大 |
+| `test_kv_critical_batch_reduction_is_not_labelled_unactionable`（test_reconciler） | KV 96% + fp8 权重（auto ≡ fp8，已是最低占用）时产出 `max_num_seqs 128 → 96`，该建议本身降 KV 占用，因此不得置 `kv_high_unactionable`、`decision_log.md` 也不得出现 `no automated relief available`（此前两者同屏自相矛盾） |
 
 ---
 

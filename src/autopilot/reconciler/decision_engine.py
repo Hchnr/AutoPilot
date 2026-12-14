@@ -241,9 +241,10 @@ def decide_actions(
                 )
             )
         else:
-            # 有风险信号但无自动可执行的缓解手段（KV dtype 已是最低占用）：
-            # 不能静默吞掉，否则输出层会把「KV 已 92%」误报为部署健康。
-            analysis["kv_high_unactionable"] = True
+            # 生效 KV dtype 已是最低占用（见上方判定），本轮无法再切 dtype。
+            # 「无自动缓解手段」的结论要等候选列表成型后再下（见下方统一置位），
+            # 因为降批量/扩容/换池同样是缓解手段。
+            pass
 
     # 5. GPU 低利用率（成本节省，最保守）
     if consecutive_low >= CONSECUTIVE_WINDOWS_SCALE_DOWN:
@@ -265,6 +266,18 @@ def decide_actions(
             # 副本数已为 1，无法进一步缩容：同样是「有信号但不可执行」，
             # 需显式标记供输出层如实提示人工评估，而非误报部署健康。
             analysis["low_util_unactionable"] = True
+
+    # 「KV 偏高但无自动缓解手段」必须等候选列表成型后再判定：只要本轮存在任何真正
+    # 降显存的建议（降批量 / 切更低占用 dtype / 扩容 / 换更大显存池），「没有任何
+    # 自动手段能降低显存压力」就是假话。此前该标记在候选生成阶段无条件置位，
+    # decision_log.md 会一边建议 max_num_seqs 128 → 96（降低 KV 占用），一边在
+    # Unresolved Signals 声称 no automated relief available、建议人工扩容。
+    if avg_kv > KV_CACHE_HIGH_THRESHOLD and not any(
+        _relieves_kv_pressure(a) for a in candidates
+    ):
+        # 有风险信号但确实无自动可执行的缓解手段：不能静默吞掉，否则输出层会把
+        # 「KV 已 92%」误报为部署健康。
+        analysis["kv_high_unactionable"] = True
 
     # --- 取优先级最高且被守卫允许的操作 ---
     for action in candidates:
@@ -338,6 +351,22 @@ def _trailing_streak(
 def _can_adjust_batch(plan: DeploymentPlan) -> bool:
     """是否还有调整 batch 参数的空间."""
     return plan.max_num_seqs > 32
+
+
+def _relieves_kv_pressure(action: ReconcileAction) -> bool:
+    """该建议是否真的会降低 KV / 显存压力.
+
+    用于决定「KV 偏高却没有自动缓解手段」这句话是否成立：降批量、扩副本（每副本
+    承载更低并发）、切更低占用的 KV dtype、换更大显存的池都会降低压力；缩容与
+    TP 减半则会抬高单卡占用，不能算作缓解。
+    """
+    if action.action in ("adjust_max_num_seqs", "scale_replicas"):
+        from_value = int(action.from_value)
+        to_value = int(action.to_value)
+        if action.action == "adjust_max_num_seqs":
+            return to_value < from_value
+        return to_value > from_value
+    return action.action in ("change_kv_cache_dtype", "change_gpu_pool")
 
 
 def _memory_relief_action(plan: DeploymentPlan, reason: str) -> ReconcileAction:
