@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 462 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 466 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -33,7 +33,7 @@ python -m mypy  # 类型检查门禁
 | 不可操作信号披露 | test_reconciler + test_reporter + test_cli | KV 偏高但 dtype 已最低占用、GPU 低利用但副本数已为 1 时标记而非静默；两标记可同时成立且 CLI/decision_log 逐条输出，不合并也不退化为「可接受范围」；错误率偏高/冷却期压制等提示彼此独立，可同时输出（错误率 37% + KV 92% 时 KV 容量风险不被吞掉） |
 | 阈值来源透明 | test_cli + test_e2e + test_reporter | 无 --slo/快照时标记 slo_source=default 并告警；有快照时标记 snapshot 不告警 |
 | 高风险操作识别 | test_safeguards + test_cli | 各类操作风险分级；需重启的操作在 CLI 摘要与 decision_log.md 两处都点明（热更新的 scale 操作不出现该标记） |
-| CLI 入口 | test_cli | version/plan(dry-run)/reconcile/错误输入/输出路径为文件或不可写目录/空 telemetry 区分「无数据」与「无需调整」/冷却期压制不报「可接受范围」/错误率偏高不报「可接受范围」/同一窗口重复行时披露合并条数且不误报调整/未达确认阈值报「确认中」不报「可接受范围」/状态文件为未来窗口时披露「冷却历史被丢弃」 |
+| CLI 入口 | test_cli | version/plan(dry-run)/reconcile/错误输入/输出路径为文件或不可写目录/空 telemetry 区分「无数据」与「无需调整」/冷却期压制不报「可接受范围」/错误率偏高不报「可接受范围」/同一窗口重复行时披露合并条数且不误报调整/未达确认阈值报「确认中」不报「可接受范围」/利用率偏低未达 5 窗也报「确认中」/状态文件为未来窗口时披露「冷却历史被丢弃」/`-v`/`-vv` 日志级别 |
 | 输入读取失败路径 | test_loader + test_reconciler | 目录/非法 JSONL 行/非 UTF-8 编码（GBK、二进制垃圾）传入时抛 InputLoadError，CLI 无 traceback；UTF-16/UTF-32 BOM 报错时点名具体编码并提示另存为 UTF-8；UTF-8 BOM 与 `\r` 单换行被容忍且 YAML/JSONL 行为一致；状态文件被写坏成非 UTF-8 时按无历史状态降级 |
 | 非有限数值拒绝 | test_loader | telemetry/SLO/cluster/profile 的 ±Inf/NaN 在加载期拒绝，避免污染分析摘要与硬约束 |
 | 未知字段拒绝 | test_loader | 外部输入模型（含 reconcile 的 deployment_plan）字段名拼写偏差在加载期拒绝，避免静默回退默认值 |
@@ -188,6 +188,8 @@ python -m mypy  # 类型检查门禁
 | `test_window_gap_breaks_consecutive_streak` | 中间缺窗口（10:00 与 13:00/13:05）不拼成连续违反，仅计 2 窗口 |
 | `test_contiguous_windows_still_confirm` | 真正相邻的 3 个窗口仍按原逻辑触发（对照用例）|
 | `test_pending_violation_flagged_instead_of_healthy` | 未达确认阈值时标记 `pending_ttft_violations`，报告写「确认中」而非「无需调整」|
+| `test_pending_itl_violation_flagged` | ITL 连续违反 2 窗口（未达 3 窗）标记 `pending_itl_violations` 并写进报告 |
+| `test_pending_low_utilization_flagged` | 利用率偏低 4 窗口（未达 5 窗）标记 `pending_low_util_windows`，不报「无需调整」|
 
 **验证思路**: 在精确边界上测试（N-1 不触发、N 触发），确认连续性检查正确。
 

@@ -1060,7 +1060,67 @@ class TestWindowGranularity:
         assert actions == []
         assert analysis["pending_ttft_violations"] == 2
         report = generate_reconcile_report(
-            ReconcileResult(actions=[], analysis_summary=analysis, current_plan=current_plan.model_dump())
+            ReconcileResult(
+                actions=[],
+                analysis_summary=analysis,
+                current_plan=current_plan.model_dump(),
+            )
         )
         assert "below the 3-window confirmation threshold" in report
+        assert "No action needed" not in report
+
+    def test_pending_itl_violation_flagged(self, current_plan):
+        """回归: ITL 连续违反未达 3 窗时同样标记「确认中」并写进报告."""
+        telemetry = []
+        for stamp in ["2026-06-20T13:00:00Z", "2026-06-20T13:05:00Z"]:
+            telemetry.append(
+                TelemetryRecord(
+                    timestamp=stamp,
+                    request_rate=10.0,
+                    queue_depth=1,
+                    p95_ttft_ms=500,
+                    p95_itl_ms=60,
+                    gpu_utilization=0.85,
+                    kv_cache_utilization=0.5,
+                )
+            )
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert actions == []
+        assert analysis["pending_itl_violations"] == 2
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=[],
+                analysis_summary=analysis,
+                current_plan=current_plan.model_dump(),
+            )
+        )
+        assert "ITL SLO violated for 2 consecutive window(s)" in report
+
+    def test_pending_low_utilization_flagged(self, current_plan):
+        """回归: GPU 利用率偏低但未达 5 窗缩容阈值时标记「确认中」而非报健康."""
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T13:{i * 5:02d}:00Z",
+                request_rate=1.0,
+                queue_depth=0,
+                p95_ttft_ms=200,
+                p95_itl_ms=20,
+                gpu_utilization=0.1,
+                kv_cache_utilization=0.1,
+            )
+            for i in range(4)
+        ]
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert actions == []
+        assert analysis["pending_low_util_windows"] == 4
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=[],
+                analysis_summary=analysis,
+                current_plan=current_plan.model_dump(),
+            )
+        )
+        assert "GPU utilization low for 4 consecutive window(s)" in report
         assert "No action needed" not in report

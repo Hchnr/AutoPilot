@@ -225,6 +225,58 @@ class TestCli:
         assert "冷却期" in second.output
         assert "可接受范围" not in second.output
 
+    def test_reconcile_pending_low_utilization_reports_not_healthy(self, tmp_path):
+        """回归: 利用率偏低未达 5 窗阈值时提示「确认中」，不报「可接受范围」."""
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T13:{i * 5:02d}:00Z", '
+                '"request_rate": 0.5, "queue_depth": 0, '
+                '"p95_ttft_ms": 200, "p95_itl_ms": 20, '
+                '"gpu_utilization": 0.05, "kv_cache_utilization": 0.05, '
+                '"oom_count": 0, "error_rate": 0.0'
+                "}"
+                for i in range(4)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "GPU 利用率偏低" in result.output
+        assert "未达 5 窗口确认阈值" in result.output
+        assert "可接受范围" not in result.output
+
+    def test_verbose_flags_raise_log_level(self, tmp_path, monkeypatch):
+        """`-v`/`-vv` 分别把日志级别提到 INFO/DEBUG（此前无覆盖）.
+
+        断言 basicConfig 的入参而非根 logger 级别：basicConfig 在同一进程内只
+        生效一次（已有 handler 时不再改级别），直接读 logger.level 会误判。
+        """
+        import logging
+
+        levels = []
+        monkeypatch.setattr(logging, "basicConfig", lambda **kw: levels.append(kw["level"]))
+        for flag, expected in (("-v", logging.INFO), ("-vv", logging.DEBUG)):
+            result = CliRunner().invoke(
+                main, [flag, *_plan_args(str(tmp_path / f"plan{flag}")), "--dry-run"]
+            )
+            assert result.exit_code == 0, result.output
+            assert levels[-1] == expected
+
     def test_reconcile_future_state_window_discloses_discarded_cooldown(self, tmp_path):
         """回归: 状态文件为「未来窗口」时忽略冷却历史，必须显式披露（而非只留日志）.
 
