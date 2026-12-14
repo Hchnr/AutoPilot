@@ -3,6 +3,13 @@
 from autopilot.models.telemetry import ReconcileAction, ReconcileResult
 from autopilot.reconciler.analyzer import MIN_TREND_SAMPLES
 
+# 阈值来源的可读名（与 orchestrator 写入的 slo_source 取值一一对应）
+SLO_SOURCE_LABELS = {
+    "explicit": "explicit --slo file",
+    "snapshot": "plan snapshot (deployment_plan.yaml)",
+    "default": "built-in default",
+}
+
 
 def generate_reconcile_report(result: ReconcileResult) -> str:
     """生成 decision_log.md."""
@@ -67,6 +74,18 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 f"- Note: only {windows} window(s) analyzed; a trend needs at least "
                 f"{MIN_TREND_SAMPLES} windows, so trends are reported as `unknown` "
                 "(not `stable`)."
+            )
+        # 生效阈值与来源必须写进报告：下面会出现「TTFT SLO 连续 N 个窗口违反」
+        # 这类判定，不写阈值就无法复核——同一份 telemetry 在快照 800ms 与显式
+        # --slo 2000ms 下的结论完全相反。
+        thresholds = analysis.get("slo_thresholds") or {}
+        ttft_limit = thresholds.get("p95_ttft_ms")
+        itl_limit = thresholds.get("p95_itl_ms")
+        if ttft_limit is not None and itl_limit is not None:
+            source = SLO_SOURCE_LABELS.get(str(analysis.get("slo_source")), "unknown")
+            lines.append(
+                f"- SLO thresholds applied: p95 TTFT ≤ {ttft_limit:g}ms, "
+                f"p95 ITL ≤ {itl_limit:g}ms (source: {source})"
             )
         # 阈值来源：默认阈值是为「无 SLO 信息」兜底的保守值；若部署真实 SLO 更
         # 宽松，据此判定的「违反」可能不成立，必须显式声明供人工复核。

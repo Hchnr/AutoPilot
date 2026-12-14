@@ -295,6 +295,34 @@ class TestReconcileReporter:
         assert "No action needed" in report
         assert "Insufficient data" not in report
 
+    def test_applied_thresholds_and_source_reported(self):
+        """回归: 报告须写明生效阈值与来源，否则「违反 SLO」判定无法复核."""
+        for src, label in (
+            ("explicit", "explicit --slo file"),
+            ("snapshot", "plan snapshot (deployment_plan.yaml)"),
+            ("default", "built-in default"),
+        ):
+            result = ReconcileResult(
+                actions=[],
+                analysis_summary={
+                    "status": "analyzed",
+                    "windows": 3,
+                    "slo_source": src,
+                    "slo_thresholds": {"p95_ttft_ms": 2000.0, "p95_itl_ms": 60.0},
+                },
+            )
+            report = generate_reconcile_report(result)
+            assert "p95 TTFT ≤ 2000ms, p95 ITL ≤ 60ms" in report
+            assert f"source: {label}" in report
+
+    def test_threshold_line_absent_without_recorded_thresholds(self):
+        """对照: 未记录阈值（旧产物/手工构造）时不得凭空编造阈值行."""
+        result = ReconcileResult(
+            actions=[], analysis_summary={"status": "analyzed", "windows": 3}
+        )
+        report = generate_reconcile_report(result)
+        assert "SLO thresholds applied" not in report
+
     def test_default_slo_source_disclosed(self):
         """回归: 阈值来自内置默认时须显式声明（不能悄悄用假设的 800/45ms 判定）."""
         result = ReconcileResult(

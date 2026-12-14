@@ -16,6 +16,13 @@ _CONFIDENCE_NOTES = {
     "default": "无可用校准画像，估算基于保守默认值",
 }
 
+# reconcile 阈值来源的中文说明（与 analysis_summary.slo_source 取值对应）
+_SLO_SOURCE_TEXT = {
+    "explicit": "显式 --slo 文件",
+    "snapshot": "plan 快照（deployment_plan.yaml）",
+    "default": "内置默认阈值",
+}
+
 
 def _confidence_note(confidence: float) -> str:
     """把置信度转成一句可执行的说明.
@@ -142,6 +149,17 @@ def reconcile(plan_path, telemetry, slo_path, output):
         raise click.ClickException(str(e)) from e
     # 阈值来源为内置默认时显式告警：此时「违反」判定基于假设的 800/45ms，
     # 若部署真实 SLO 更宽松，建议可能是错的，需人工复核后再执行。
+    # 阈值来源与生效阈值都必须在终端可见：摘要里的「违反 SLO」判定若不带阈值，
+    # 运维无法判断这次结论是按快照、按 --slo 还是按内置默认得出的。
+    thresholds = result.analysis_summary.get("slo_thresholds") or {}
+    if thresholds:
+        source_text = _SLO_SOURCE_TEXT.get(
+            str(result.analysis_summary.get("slo_source")), "未知"
+        )
+        click.echo(
+            f"阈值: p95 TTFT ≤ {thresholds['p95_ttft_ms']:g}ms / "
+            f"p95 ITL ≤ {thresholds['p95_itl_ms']:g}ms（来源：{source_text}）"
+        )
     if result.analysis_summary.get("slo_source") == "default":
         click.echo(
             "⚠️ 未找到 --slo 文件或 plan 快照：本次使用内置默认阈值"

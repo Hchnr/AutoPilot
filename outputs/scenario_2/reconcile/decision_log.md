@@ -10,6 +10,7 @@
 - Queue depth: avg=3.2, max=4, trend=stable
 - Request rate: avg=5.17, max=5.50
 - OOM events: 0, error rate: 0.0000
+- SLO thresholds applied: p95 TTFT ≤ 2000ms, p95 ITL ≤ 35ms (source: plan snapshot (deployment_plan.yaml))
 
 ## Current Deployment
 

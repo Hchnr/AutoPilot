@@ -26,6 +26,8 @@ from autopilot.planner.diagnostics import CandidateDiagnostics
 from autopilot.planner.scorer import score_and_rank
 from autopilot.reconciler.analyzer import analyze_telemetry
 from autopilot.reconciler.decision_engine import (
+    DEFAULT_ITL_SLO,
+    DEFAULT_TTFT_SLO,
     decide_actions,
     dedupe_same_window,
     is_error_rate_elevated,
@@ -250,6 +252,13 @@ def reconcile_workflow(
     # （800/45ms）。若部署真实 SLO 更宽松（如 2000ms），会把正常窗口误判为违反
     # 并给出错误扩容建议。输出层据此显式声明「阈值来自内置默认」，供人工复核。
     analysis["slo_source"] = slo_source
+    # 实际生效的阈值必须与来源一并写进产物：decision_log.md 会出现「TTFT SLO 连续
+    # 3 个窗口违反」这类判定，但不写阈值就无法复核——同一份 telemetry 在快照
+    # 800ms 与显式 --slo 2000ms 下结论完全相反。
+    analysis["slo_thresholds"] = {
+        "p95_ttft_ms": constraints.p95_ttft_ms if constraints else DEFAULT_TTFT_SLO,
+        "p95_itl_ms": constraints.p95_itl_ms if constraints else DEFAULT_ITL_SLO,
+    }
     # 同一窗口的重复行被合并时如实披露：会被计入「连续窗口」判断的观测变少，
     # 运维需要知道实际证据窗口数而不是原始行数。
     if duplicate_windows:

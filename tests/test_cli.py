@@ -635,6 +635,62 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert "内置默认阈值" not in result.output
 
+    def test_reconcile_echoes_applied_thresholds_and_snapshot_source(self, tmp_path):
+        """回归: 终端摘要必须同时给出「生效阈值」和「阈值来源」.
+
+        decision_log/摘要里的「违反 SLO」判定若不带阈值，运维无法复核；快照
+        800ms 与显式 --slo 2000ms 对同一份 telemetry 会得出相反结论。
+        """
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(EXAMPLES / "telemetry.jsonl"),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "阈值: p95 TTFT ≤ 800ms / p95 ITL ≤ 45ms" in result.output
+        assert "来源：plan 快照" in result.output
+
+    def test_reconcile_echoes_explicit_slo_thresholds(self, tmp_path):
+        """回归: 显式 --slo 时摘要须显示该文件的阈值与非快照来源."""
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        slo = tmp_path / "loose_slo.yaml"
+        slo.write_text(
+            "objective:\n"
+            "  primary: minimize_hourly_cost\n"
+            "  secondary: maximize_goodput\n"
+            "constraints:\n"
+            "  p95_ttft_ms: 2000\n"
+            "  p95_itl_ms: 60\n",
+            encoding="utf-8",
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(EXAMPLES / "telemetry.jsonl"),
+                "--slo",
+                str(slo),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "阈值: p95 TTFT ≤ 2000ms / p95 ITL ≤ 60ms" in result.output
+        assert "来源：显式 --slo 文件" in result.output
+
 
 class TestCliErrors:
     """CLI 输入错误处理."""

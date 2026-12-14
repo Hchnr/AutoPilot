@@ -38,7 +38,7 @@ Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。�
 
 > TTFT/ITL 阈值优先从 `slo.yaml` 读取（`reconcile --slo` 显式指定，或从 `deployment_plan.yaml` 的 `slo_snapshot` 复用 plan 阶段的同源配置）；两者都缺失时才退化为内置默认 800/45。
 >
-> **阈值来源必须透明。** 退化为内置默认时，CLI 与 `decision_log.md` 会显式告警「本次使用内置默认阈值」，因为此时对「SLO 违反」的判定基于假设的 800/45ms——若部署真实 SLO 更宽松（如 2000ms），正常窗口会被误判为违反并给出错误扩容建议，需人工复核后再执行。`analysis_summary.slo_source` 取值 `explicit`/`snapshot`/`default` 供输出层区分。
+> **阈值来源必须透明。** CLI 与 `decision_log.md` 每次都输出实际生效的阈值与来源，例如 `SLO thresholds applied: p95 TTFT ≤ 800ms, p95 ITL ≤ 45ms (source: plan snapshot (deployment_plan.yaml))`。判定语句（「TTFT SLO 连续 3 个窗口违反」）如果不带阈值就无法复核：同一份 telemetry 在快照 800ms 与显式 `--slo` 2000ms 下结论完全相反。退化为内置默认时还会额外告警「本次使用内置默认阈值」，因为此时判定基于假设的 800/45ms——若部署真实 SLO 更宽松（如 2000ms），正常窗口会被误判为违反并给出错误扩容建议，需人工复核后再执行。`analysis_summary.slo_source` 取值 `explicit`/`snapshot`/`default`，`analysis_summary.slo_thresholds` 记录生效数值。
 
 > **「连续窗口」按窗口计数，而非按行计数。** telemetry 每行代表一个 5 分钟窗口：
 >
