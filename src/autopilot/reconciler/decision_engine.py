@@ -307,7 +307,8 @@ def _memory_relief_action(plan: DeploymentPlan, reason: str) -> ReconcileAction:
     - 生效 KV dtype 每元素占用比 fp8 更多 → 切 fp8（中风险，重启短暂）
     - 否则升级为更换 GPU 池建议（高风险，需人工选定目标池）
     """
-    current_kv_bytes = KV_DTYPE_BYTES.get(_effective_kv_dtype(plan), 2.0)
+    effective_kv = _effective_kv_dtype(plan)
+    current_kv_bytes = KV_DTYPE_BYTES.get(effective_kv, 2.0)
     if current_kv_bytes > _FP8_KV_BYTES:
         return ReconcileAction(
             action="change_kv_cache_dtype",
@@ -325,8 +326,12 @@ def _memory_relief_action(plan: DeploymentPlan, reason: str) -> ReconcileAction:
         field="gpu_pool",
         from_value=plan.gpu_pool,
         to_value="",
+        # 文案必须引用**生效** KV dtype：走到这里的原因是「每元素占用不高于 fp8」，
+        # 可能是 fp8、int8(1B) 或 int4(0.5B)。此前硬编码「already fp8」，在 int4/int8
+        # 场景会把当前 dtype 说错，误导人工判断部署真实状态。
         reason=(
-            f"{reason}; max_num_seqs already at floor and KV cache already fp8, "
+            f"{reason}; max_num_seqs already at floor and KV cache dtype "
+            f"({effective_kv}) already at its lowest-overhead option, "
             "suggesting a larger-memory GPU pool instead"
         ),
         confidence=0.60,

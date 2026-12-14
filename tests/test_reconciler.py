@@ -588,6 +588,56 @@ class TestDecisionPriority:
         assert actions[0].action == "change_gpu_pool"
         assert actions[0].risk_level == "high"
 
+    def test_pool_switch_reason_names_effective_kv_dtype(self):
+        """回归: 换池建议的 reason 必须引用生效 KV dtype，而非恒称 fp8.
+
+        进入换池分支的条件是「每元素占用不高于 fp8」，int8(1B)/int4(0.5B) 同样命中。
+        此前 reason 硬编码「KV cache already fp8」，在 int4/int8 部署上会把当前
+        dtype 说错，运维据此判断部署状态会被误导。
+        """
+        for kv, expected in (("int4", "int4"), ("int8", "int8")):
+            plan = DeploymentPlan(
+                gpu_pool="h800",
+                gpu_type="H800-80GB",
+                backend="vllm",
+                replicas=1,
+                tensor_parallel=1,
+                pipeline_parallel=1,
+                precision="int4",
+                kv_cache_dtype=kv,
+                max_num_seqs=8,
+                max_num_batched_tokens=8192,
+                enable_prefix_cache=True,
+                enable_chunked_prefill=True,
+            )
+            telemetry = _make_telemetry(count=3, oom=2)
+            actions = decide_actions(plan, telemetry, analyze_telemetry(telemetry))
+            assert len(actions) == 1
+            assert actions[0].action == "change_gpu_pool"
+            assert f"({expected})" in actions[0].reason
+            assert "already fp8" not in actions[0].reason
+
+    def test_pool_switch_reason_effective_fp8_from_auto(self):
+        """对照: fp8 权重 + auto KV 生效即为 fp8，reason 应显示 fp8."""
+        plan = DeploymentPlan(
+            gpu_pool="h800",
+            gpu_type="H800-80GB",
+            backend="vllm",
+            replicas=1,
+            tensor_parallel=4,
+            pipeline_parallel=1,
+            precision="fp8",
+            kv_cache_dtype="auto",
+            max_num_seqs=8,
+            max_num_batched_tokens=8192,
+            enable_prefix_cache=True,
+            enable_chunked_prefill=True,
+        )
+        telemetry = _make_telemetry(count=3, oom=2)
+        actions = decide_actions(plan, telemetry, analyze_telemetry(telemetry))
+        assert actions[0].action == "change_gpu_pool"
+        assert "(fp8)" in actions[0].reason
+
     def test_kv_critical_at_floor_escalates_kv_switch(self):
         """回归: KV 临界且并发在下限时，同样升级为降 KV 精度而非静默无操作."""
         plan = DeploymentPlan(
