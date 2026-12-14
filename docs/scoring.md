@@ -53,12 +53,20 @@ GPU 池 × 后端 × 精度 × TP × PP × KV Cache 精度
 
 ### 副本数估算
 
+副本数同时满足两个口径，取二者较大值：
+
 ```
-needed_capacity = estimated_concurrency × (1 + headroom) × burst_ratio
-needed_replicas = floor(needed_capacity / max_num_seqs) + 1
+needed_by_concurrency = floor(estimated_concurrency × (1 + headroom) × burst_ratio / max_num_seqs) + 1
+needed_by_throughput  = ceil(max(peak_rps × output_p50 / decode_tps,
+                                 peak_rps × input_p90 / prefill_tps) / (1 - headroom))
+needed_replicas       = max(needed_by_concurrency, needed_by_throughput)
 ```
 
-即基于**并发 / 单副本容量**推导（而非吞吐），限制在 `[1, pool.count / (TP × PP)]` 范围内，并受 `max_gpu_count` 进一步约束。
+两个口径缺一不可。并发口径只看「同时在跑的请求数」，而评分阶段判定容量余量用的是**吞吐**：长输入但并发低、输出短的负载（6 rps、输入 P90 4k、输出 25 token）按并发只要 1 个副本，单副本的 prefill 吞吐却达不到 `minimum_capacity_headroom`，该组合会在评分阶段被整条淘汰——池子里明明还有卡可以靠加副本满足，结果要么报「无法生成任何可行部署方案」，要么退而选择评分更差的组合。实测 8×H800-80GB 上该 trace：只按并发时推荐 TP=8 / 1 副本（评分 0.661、confidence 0.70、预估 TTFT 338ms），补上吞吐口径后推荐 TP=4 / 2 副本（评分 0.732、confidence 1.00、预估 TTFT 269ms），两者总价相同。
+
+吞吐口径只在 profile 来自实测 / 插值 / 缩放（`source != "default"`）时启用：`default` 是保守猜测（prefill 仅 5000 tok/s），按猜测值放大副本数会让没有 profile 的 GPU 成本虚高，那种情形仍由评分阶段用同一份猜测 profile 判定容量余量。
+
+结果限制在 `[1, pool.count / (TP × PP)]` 范围内，并受 `max_gpu_count` 进一步约束。
 
 ## 评分
 

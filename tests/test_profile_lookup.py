@@ -189,17 +189,19 @@ class TestProfileLookup:
         可行性/峰值估算会随调用路径（是否传入 lookup）给出两个不同的默认开销。
         """
         from autopilot.estimator.memory import DEFAULT_RUNTIME_OVERHEAD_GB
-        from autopilot.planner.candidate_generator import _resolve_runtime_overhead
+        from autopilot.planner.candidate_generator import (
+            _resolve_profile,
+            _resolve_runtime_overhead,
+        )
 
         lookup = ProfileLookup(profiles=profiles)
         result = lookup.lookup("UNKNOWN-GPU", "unknown_backend", "int4", 16)
         assert result.source == "default"
         assert result.profile.runtime_memory_overhead_gb == DEFAULT_RUNTIME_OVERHEAD_GB
         # 传入 lookup 与不传 lookup 的两条回退路径必须得到同一默认开销
-        assert (
-            _resolve_runtime_overhead(lookup, "UNKNOWN-GPU", "unknown_backend", "int4", 16)
-            == _resolve_runtime_overhead(None, "UNKNOWN-GPU", "unknown_backend", "int4", 16)
-        )
+        assert _resolve_runtime_overhead(
+            _resolve_profile(lookup, "UNKNOWN-GPU", "unknown_backend", "int4", 16)
+        ) == _resolve_runtime_overhead(_resolve_profile(None, "UNKNOWN-GPU", "unknown_backend", "int4", 16))
 
     def test_single_config_scales_tp_not_cross_gpu(self):
         """验证: 同 GPU/后端/精度仅 1 档 profile 时，应按 TP 缩放（高可信）

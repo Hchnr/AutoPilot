@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 471 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 474 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -64,6 +64,14 @@ python -m mypy  # 类型检查门禁
 | `test_returns_none_when_floor_infeasible` | 连下限 16 都放不下才判定组合不可行 |
 | `test_floor_is_the_minimum` | 收敛结果不低于 16 |
 | `test_generator_clamps_instead_of_dropping` | 回归：高并发 + 长上下文不再报「无可行方案」，候选显存均在 95% 上限内 |
+
+**文件**: `tests/test_candidate_generator.py`（`TestReplicasSizedByCapacityDemand`）
+
+| 用例 | 验证内容 |
+|------|----------|
+| `test_replicas_sized_to_satisfy_capacity_headroom` | 回归：长输入（P90 4k）+ 低并发 + 短输出时，副本数按吞吐口径补到 2（此前只按并发算得 1，单副本容量余量为负会在评分阶段被整条淘汰）|
+| `test_default_profile_fallback_keeps_concurrency_based_replicas` | 无 profile（source=default）时不按保守猜测值放大副本数，避免成本虚高 |
+| `test_headroom_of_one_defers_to_scorer` | `minimum_capacity_headroom=1`（要求零负载才算达标）时不做要求，交由评分阶段淘汰；正常阈值下算出 2 副本 |
 
 **文件**: `tests/test_loader.py`（`TestBackendsConfigStructure`）
 

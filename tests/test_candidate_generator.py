@@ -287,6 +287,146 @@ class TestCandidateGenerator:
         assert max_replicas_high >= max_replicas_low
 
 
+class TestReplicasSizedByCapacityDemand:
+    """副本数必须同时满足「并发」与「容量余量」两个口径.
+
+    回归：``_estimate_replicas`` 只按并发估算，而评分阶段用吞吐判定容量余量。
+    长输入但并发低、输出短的负载按并发只要 1 个副本，1 个副本的 prefill 吞吐
+    却达不到 ``minimum_capacity_headroom``，该组合会在评分阶段被整条淘汰，
+    最终报「无法生成任何可行部署方案」或退而选择评分更差的组合。
+    """
+
+    @pytest.fixture
+    def long_input_low_concurrency(self):
+        return WorkloadSummary(
+            input_tokens_p50=4000,
+            input_tokens_p90=4000,
+            input_tokens_p99=4200,
+            output_tokens_p50=25,
+            output_tokens_p90=30,
+            output_tokens_p99=30,
+            avg_rps=6.0,
+            peak_rps=6.0,
+            burst_ratio=1.0,
+            prefix_reuse_rate=0.0,
+            total_requests=7200,
+            requests_with_prefix=0,
+            estimated_concurrency=8.0,
+            is_prefill_heavy=True,
+            is_latency_sensitive=True,
+            has_time_pattern=False,
+        )
+
+    @pytest.fixture
+    def measured_profiles(self):
+        from autopilot.models import ProfilesConfig, RuntimeProfile
+
+        return ProfilesConfig(
+            profiles=[
+                # prefill 24000 tok/s：单副本恰好撑不住 6 rps × 4000 token
+                RuntimeProfile(
+                    gpu_type="H800-80GB",
+                    backend="vllm",
+                    precision="bf16",
+                    tp=4,
+                    maximum_prefill_tokens_per_second=24000,
+                    maximum_decode_tokens_per_second=3600,
+                    base_ttft_ms=150,
+                    base_itl_ms=18,
+                    runtime_memory_overhead_gb=7,
+                    communication_penalty={"nvlink": 1.0, "pcie": 1.35},
+                )
+            ]
+        )
+
+    def test_replicas_sized_to_satisfy_capacity_headroom(
+        self,
+        model,
+        cluster,
+        backends,
+        slo,
+        long_input_low_concurrency,
+        measured_profiles,
+    ):
+        candidates = generate_candidates(
+            model,
+            cluster,
+            backends,
+            long_input_low_concurrency,
+            MemoryEstimator(model=model),
+            slo,
+            ProfileLookup(profiles=measured_profiles),
+        )
+        targets = [
+            c
+            for c in candidates
+            if c.gpu_pool == "h800"
+            and c.backend == "vllm"
+            and c.precision == "bf16"
+            and c.tensor_parallel == 4
+            and c.pipeline_parallel == 1
+        ]
+        assert targets, "8×H800 上 TP=4 PP=1 应有候选"
+        # 池内最多 2 个 TP=4 副本；需求 6rps×4000tok / (24000×0.8) = 1.25 → 2 副本
+        for c in targets:
+            assert c.replicas == 2, (
+                f"capacity 口径要求 2 副本，实际 {c.replicas}："
+                "单副本容量余量为负，会在评分阶段被整条淘汰"
+            )
+
+    def test_default_profile_fallback_keeps_concurrency_based_replicas(
+        self,
+        model,
+        cluster,
+        backends,
+        slo,
+        long_input_low_concurrency,
+    ):
+        """无 profile 时不能用保守猜测值放大副本数（会让成本虚高）."""
+        from autopilot.models import ProfilesConfig
+
+        candidates = generate_candidates(
+            model,
+            cluster,
+            backends,
+            long_input_low_concurrency,
+            MemoryEstimator(model=model),
+            slo,
+            ProfileLookup(profiles=ProfilesConfig(profiles=[])),
+        )
+        targets = [
+            c
+            for c in candidates
+            if c.gpu_pool == "h800"
+            and c.backend == "vllm"
+            and c.precision == "bf16"
+            and c.tensor_parallel == 4
+            and c.pipeline_parallel == 1
+        ]
+        assert targets
+        for c in targets:
+            # 并发口径：int(8 × 1.2 × 1.0 / 16) + 1 = 1
+            assert c.replicas == 1
+
+    def test_headroom_of_one_defers_to_scorer(
+        self, long_input_low_concurrency, measured_profiles
+    ):
+        """``minimum_capacity_headroom`` 允许取 1（要求零负载）时任何副本数都不达标."""
+        from autopilot.estimator.profile_lookup import ProfileLookupResult
+        from autopilot.planner.candidate_generator import _required_replicas_by_capacity
+
+        result = ProfileLookupResult(
+            profile=measured_profiles.profiles[0], source="exact", confidence=1.0
+        )
+        assert (
+            _required_replicas_by_capacity(result, long_input_low_concurrency, 1.0) == 1
+        )
+        # 正常阈值下按吞吐需求算出 2 副本
+        assert (
+            _required_replicas_by_capacity(result, long_input_low_concurrency, 0.2) == 2
+        )
+
+
 class TestProfileRuntimeOverhead:
     """回归: 运行时开销应取 profile 的 runtime_memory_overhead_gb，而非固定默认 7GB.
 

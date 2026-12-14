@@ -1,9 +1,10 @@
 """候选方案生成器 - 穷举搜索空间并剪枝."""
 
 import logging
+import math
 
 from autopilot.estimator.memory import DEFAULT_RUNTIME_OVERHEAD_GB, MemoryEstimator
-from autopilot.estimator.profile_lookup import ProfileLookup
+from autopilot.estimator.profile_lookup import ProfileLookup, ProfileLookupResult
 from autopilot.models import (
     BackendsConfig,
     ClusterSpec,
@@ -40,20 +41,26 @@ KV_DTYPE_QUALITY_RETENTION: dict[str, float] = {
 }
 
 
-def _resolve_runtime_overhead(
+def _resolve_profile(
     profile_lookup: ProfileLookup | None,
     gpu_type: str,
     backend: str,
     precision: str,
     tp: int,
-) -> float:
-    """从 profile 解析运行时开销；无 profile 时回退默认值."""
+) -> ProfileLookupResult | None:
+    """一次查询同时得到运行时开销与吞吐能力（避免同参数重复 lookup 重复告警）."""
     if profile_lookup is None:
-        return DEFAULT_RUNTIME_OVERHEAD_GB
-    result = profile_lookup.lookup(
+        return None
+    return profile_lookup.lookup(
         gpu_type=gpu_type, backend=backend, precision=precision, tp=tp
     )
-    return result.profile.runtime_memory_overhead_gb
+
+
+def _resolve_runtime_overhead(profile_result: ProfileLookupResult | None) -> float:
+    """从 profile 查询结果解析运行时开销；无 profile 时回退默认值."""
+    if profile_result is None:
+        return DEFAULT_RUNTIME_OVERHEAD_GB
+    return profile_result.profile.runtime_memory_overhead_gb
 
 
 def _decide_max_num_seqs(workload: WorkloadSummary, gpu_memory_gb: float) -> int:
@@ -215,9 +222,10 @@ def generate_candidates(
                         continue
 
                     # 运行时开销仅取决于 pool/backend/precision/tp，循环外解析一次
-                    runtime_overhead = _resolve_runtime_overhead(
+                    profile_result = _resolve_profile(
                         profile_lookup, pool.gpu_type, backend_name, precision, tp
                     )
+                    runtime_overhead = _resolve_runtime_overhead(profile_result)
 
                     for pp in backend.pp_values:
                         # 层数必须能整除 PP
@@ -284,10 +292,17 @@ def generate_candidates(
 
                             # 根据吞吐需求估算需要的 replica
                             # 简化：确保有足够 headroom
-                            needed_replicas = _estimate_replicas(
-                                workload,
-                                max_num_seqs,
-                                constraints.minimum_capacity_headroom,
+                            needed_replicas = max(
+                                _estimate_replicas(
+                                    workload,
+                                    max_num_seqs,
+                                    constraints.minimum_capacity_headroom,
+                                ),
+                                _required_replicas_by_capacity(
+                                    profile_result,
+                                    workload,
+                                    constraints.minimum_capacity_headroom,
+                                ),
                             )
                             replicas = min(max(needed_replicas, 1), max_replicas)
 
@@ -334,6 +349,41 @@ def generate_candidates(
                             candidates.append(candidate)
 
     return candidates
+
+
+def _required_replicas_by_capacity(
+    profile_result: ProfileLookupResult | None,
+    workload: WorkloadSummary,
+    min_headroom: float,
+) -> int:
+    """按吞吐能力反推「满足容量余量」所需的最少副本数（无依据时返回 1，即不提要求）.
+
+    ``_estimate_replicas`` 只按并发估算，与评分阶段判定容量余量用的**吞吐**口径
+    不一致：长输入但并发低、输出短的负载（如 6 rps、输入 P90 4k、输出 25 token）
+    按并发只需要 1 个副本，而 1 个副本的 prefill 吞吐达不到
+    ``minimum_capacity_headroom``，该组合就在评分阶段被整条淘汰；池子里明明还有
+    卡可以靠加副本来满足，结果要么报「无法生成任何可行部署方案」，要么退而选择
+    评分更差的组合。实测 8×H800-80GB + 上述 trace：修复前推荐 TP=8/1 副本
+    （评分 0.661、confidence 0.70），修复后推荐 TP=4/2 副本（评分 0.732、
+    confidence 1.00、预估 TTFT 269ms vs 338ms），两者总价相同。
+
+    只在拿到实测或按实测插值/缩放的数据时启用：``source == "default"`` 是保守
+    猜测（prefill 仅 5000 tok/s），按猜测值放大副本数会让无 profile 的 GPU 成本
+    虚高，那种情形仍留给评分阶段用同一份猜测 profile 判定容量余量。
+    """
+    if profile_result is None or profile_result.source == "default":
+        return 1
+    if min_headroom >= 1.0:
+        # 要求「零负载才算达标」时任何副本数都满足不了，交由评分阶段淘汰
+        return 1
+    profile = profile_result.profile
+    decode_capacity = profile.maximum_decode_tokens_per_second
+    prefill_capacity = profile.maximum_prefill_tokens_per_second
+    # 吞吐字段在 RuntimeProfile 上有 gt=0 校验，二者恒为正
+    decode_ratio = workload.peak_rps * workload.output_tokens_p50 / decode_capacity
+    prefill_ratio = workload.peak_rps * workload.input_tokens_p90 / prefill_capacity
+    needed = math.ceil(max(decode_ratio, prefill_ratio) / (1.0 - min_headroom))
+    return max(needed, 1)
 
 
 def _estimate_replicas(
