@@ -179,6 +179,52 @@ class TestReconciler:
         actions = decide_actions(current_plan, telemetry, analysis)
         assert len(actions) > 0
 
+    def test_kv_critical_uses_latest_window_not_history_average(self, current_plan):
+        """回归: KV 从 55% 爬到 98% 时均值只有 62%，临界判定必须看当下窗口.
+
+        旧实现拿全窗口均值比 0.95：末窗已 98%，CLI 仍输出「无需调整：当前部署在
+        可接受范围内」，而同一份报告同屏印着 `KV cache utilization: max=98%`——
+        下一个窗口就可能 OOM，读者只会认为系统漏判。
+        """
+        telemetry = _make_telemetry(count=5, kv_util=0.55)
+        telemetry.append(
+            TelemetryRecord(
+                timestamp="2026-06-20T10:25:00Z",
+                request_rate=10.0,
+                queue_depth=5,
+                p95_ttft_ms=600,
+                p95_itl_ms=30,
+                gpu_utilization=0.6,
+                kv_cache_utilization=0.98,
+                error_rate=0.001,
+            )
+        )
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert [a.action for a in actions] == ["adjust_max_num_seqs"]
+        assert "98% in the latest window" in actions[0].reason
+        assert actions[0].to_value < current_plan.max_num_seqs
+
+    def test_kv_spike_in_older_window_does_not_raise_alarm_now(self, current_plan):
+        """对照: 不回退成「任一历史窗口爆过就永远告警」——只认最近窗口."""
+        telemetry = _make_telemetry(count=5, kv_util=0.55)
+        telemetry.insert(
+            0,
+            TelemetryRecord(
+                timestamp="2026-06-20T09:55:00Z",
+                request_rate=10.0,
+                queue_depth=5,
+                p95_ttft_ms=600,
+                p95_itl_ms=30,
+                gpu_utilization=0.6,
+                kv_cache_utilization=0.98,
+                error_rate=0.001,
+            ),
+        )
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert actions == []
+
     def test_healthy_system_no_action(self, current_plan):
         """验证: 正常运行不产生操作."""
         telemetry = _make_telemetry(

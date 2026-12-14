@@ -98,6 +98,10 @@ def decide_actions(
     )
     kv_utils = [r.kv_cache_utilization for r in telemetry]
     avg_kv = sum(kv_utils) / len(kv_utils)
+    # 临界判据看「最近一个窗口」而不是全程均值：KV 从 55% 一路爬到 98% 时均值只有
+    # 62%，均值口径恰好把最该处置的当下状态平均掉——不产生任何动作，而报告的
+    # max 同屏印着 98%，读者只会认为系统漏判了一个即将 OOM 的窗口。预防性的
+    # 「持续偏高 → 换 fp8」仍用均值，因为那条要看的是长期占用而非此刻。
     gpu_utils = [r.gpu_utilization for r in telemetry]
     consecutive_low = _trailing_streak(
         windows, gpu_utils, lambda v: v < GPU_UTIL_LOW_THRESHOLD
@@ -165,7 +169,11 @@ def decide_actions(
             )
 
     # 2. KV Cache 临界（预防 OOM）
-    if avg_kv > KV_CACHE_CRITICAL_THRESHOLD:
+    current_kv = kv_utils[-1]
+    critical_reason = (
+        f"KV cache utilization critical ({current_kv:.0%} in the latest window)"
+    )
+    if current_kv > KV_CACHE_CRITICAL_THRESHOLD:
         reduced = max(int(plan.max_num_seqs * 0.75), MIN_MAX_NUM_SEQS)
         # 仅当确实能降低 max_num_seqs 时才产出操作，避免空操作独占冷却窗口；
         # 无法降并发时同上，退化为显存缓解/换池建议。
@@ -176,16 +184,13 @@ def decide_actions(
                     field="max_num_seqs",
                     from_value=plan.max_num_seqs,
                     to_value=reduced,
-                    reason=f"KV cache utilization critical ({avg_kv:.0%}), reducing max_num_seqs to prevent OOM",
+                    reason=f"{critical_reason}, reducing max_num_seqs to prevent OOM",
                     confidence=0.90,
                 )
             )
         else:
             candidates.append(
-                _memory_relief_action(
-                    plan,
-                    reason=f"KV cache utilization critical ({avg_kv:.0%})",
-                )
+                _memory_relief_action(plan, reason=critical_reason)
             )
 
     # 3. SLO 违反（用户可感知影响）

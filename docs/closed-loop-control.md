@@ -30,7 +30,7 @@ Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。�
 |------|------|---------------|
 | TTFT SLO 违反 | p95_ttft > SLO 阈值（默认 800ms） | 3 |
 | ITL SLO 违反 | p95_itl > SLO 阈值（默认 45ms） | 3 |
-| KV Cache 临界 | 平均 > 95% | 1（立即）|
+| KV Cache 临界 | 最近窗口 > 95% | 1（立即）|
 | KV Cache 偏高 | 平均 > 90% | 1 |
 | GPU 低利用率 | 连续 < 25% | 5 |
 | OOM 事件 | count > 0 | 1（立即）|
@@ -45,6 +45,8 @@ Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。�
 > **快照里的阈值也可能是「没人声明过」的默认值。** `plan` 阶段已告警 `slo.yaml 未声明 P95 ITL`，但若只把 45ms 写进 `slo_snapshot`，reconcile 侧就只能写「来源：plan 快照」，读起来像用户自己声明的目标——据此判定的 ITL 违反与扩容建议都不会有人敢照办。因此 `plan` 在 `deployment_plan.yaml` 里额外写 `slo_assumed_constraints`（仅列出未声明的字段名，不影响既有产物），reconcile 据此把逐字段来源标成 `snapshot_assumed`：终端输出 `⚠️ plan 快照里的 p95 ITL = 45ms（快照沿用的内置默认值，slo.yaml 从未声明）…请补全 slo.yaml 后重跑`，`decision_log.md` 输出 `Thresholds assumed, never declared`。旧产物没有这个键，一律按 `snapshot` 处理，不会误报。
 
 > **plan 阶段同样区分「声明值」与「默认值」。** `SloConstraints` 每个字段都有默认值，所以 `slo.yaml` 漏写 TTFT 时规划器仍会按 800ms 过滤候选，报告却写成 `SLO: P95 TTFT ≤ 800ms`，读起来与用户写的一模一样。现在 `plan` 用 `model_fields_set` 判断哪些约束是文件里真正写出的，其余在终端输出 `⚠️ slo.yaml 未声明 …（候选按这些内置默认值过滤）`、在 `decision_report.md` 的 Resource Constraints 里输出 `Assumed from built-in defaults`，并在 `## Unverified Assumptions` 说明两种后果：真实 SLO 更宽松 → 过度预留多买卡；更严格 → 推荐方案本身不达标而报告逐项写着「已满足」。
+
+> **临界看当下窗口，偏高看长期均值。** KV 临界是「预防 OOM」，判的就该是此刻的占用：KV 从 55% 一路爬到 98% 时全程均值只有 64%，拿均值比 95% 会给出「无需调整：当前部署在可接受范围内」，而同一份报告同屏印着 `KV cache utilization: avg=64%, max=98%`——下一个窗口就可能 OOM，读者只会认为系统漏判。因此临界判据取**最近一个窗口**的 KV 利用率，理由里写明 `98% in the latest window`；也不会反过来用 `max`，否则几小时前偶然冲到 96% 会让系统永久告警。「KV 偏高」（平均 > 90%）是预防性优化（切 fp8），处理的是长期占用而非瞬时尖峰，仍按均值判定。
 
 > **「连续窗口」按窗口计数，而非按行计数。** telemetry 每行代表一个 5 分钟窗口：
 >

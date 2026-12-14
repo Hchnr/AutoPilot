@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 604 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 606 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -28,7 +28,7 @@ python -m mypy  # 类型检查门禁
 | 连续窗口判断 | test_reconciler | 精确边界（2 窗口不触发、3 窗口触发）；防震荡文档示例序列与操作映射一致；ITL 达并发下限时扩容；连续窗口按「窗口」计数：同窗口重复行只算 1 窗、缺窗口中断连续、未达阈值标记「确认中」而非报健康 |
 | Cooldown 和防震荡 | test_safeguards + test_e2e + test_reconciler | 冷却期阻断、单次单操作、跨周期状态；降批量建议不低于规划器下限 `MIN_MAX_NUM_SEQS`（低于它的值规划器不会再产出，会导致 OOM→过低→抬回 的震荡） |
 | 跨周期状态文件健壮性 | test_reconciler + test_e2e + test_cli | 损坏/非 dict/非数值状态文件优雅降级，且**区分「没有历史」与「历史读不出来」**：`load_state()` 返回丢弃原因（`unreadable`/`not_a_dict`/`missing_field`/`invalid_window`，含非 UTF-8），CLI 打印「状态文件无法使用…冷却期不生效」、`decision_log.md` 打印 `Cooldown history unreadable` 并把安全检查清单的「冷却期生效」改写成「本轮不生效」；首次运行无状态文件时零告警；状态文件路径为目录时写入转清晰错误；输出目录产物集合与 README 清单一致（有操作 3 个文件、无操作 2 个文件）；状态文件记录的上次操作窗口在未来（时钟回拨/telemetry 回放）时忽略冷却历史，并在产物中披露「冷却期本次不生效、可能与上次操作重复」 |
-| 决策优先级与 SLO 同源 | test_reconciler | OOM 优先、自定义 SLO 阈值、风险分级单一来源、OOM/KV 临界在并发下限时升级为降 KV/换池（不静默无操作）；达 GPU 上限时 TP 为偶数才减半，奇数 TP 改换池（避免给出 KV head 无法均分的非法 TP）；减半后显存约翻倍放不下（占用 >50%）时不给 change_tp 改换池；换池建议的 reason 引用生效 KV dtype（int4/int8/fp8），不误称 fp8 |
+| 决策优先级与 SLO 同源 | test_reconciler | OOM 优先、自定义 SLO 阈值、风险分级单一来源、OOM/KV 临界在并发下限时升级为降 KV/换池（不静默无操作）；达 GPU 上限时 TP 为偶数才减半，奇数 TP 改换池（避免给出 KV head 无法均分的非法 TP）；减半后显存约翻倍放不下（占用 >50%）时不给 change_tp 改换池；换池建议的 reason 引用生效 KV dtype（int4/int8/fp8），不误称 fp8；KV 临界按**最近一个窗口**判定（前 5 窗 55%、末窗 98% 也必须动作，且理由写明 latest window），历史窗口的尖峰不残留告警 |
 | 错误率健康判定 | test_reconciler | 平均错误率 > 5% 判为异常；边界/缺字段保守；高错误率不产出配置操作 |
 | 不可操作信号披露 | test_reconciler + test_reporter + test_cli + test_e2e | KV 偏高但 dtype 已最低占用、GPU 低利用但副本数已为 1 时标记而非静默；两标记可同时成立且 CLI/decision_log 逐条输出，不合并也不退化为「可接受范围」；错误率偏高/冷却期压制等提示彼此独立，可同时输出（错误率 37% + KV 92% 时 KV 容量风险不被吞掉）；提示不被同周期动作掩盖——错误率 37% 同时给出降并发建议时，CLI 与 decision_log 仍输出「错误率偏高」并说明动作只针对延迟/SLO 信号（`## Unresolved Signals`）；无动作时「延迟指标正常」这句话本身也是前提判断：错误率 37% 与「TTFT 违反 2 窗口（未达阈值）」「冷却期压制」「KV 无自动手段」同时成立时不得再写「延迟正常」，只有错误率单独成立时才保留该说法；「无自动缓解手段」只在候选列表里没有任何真正降显存的建议时成立（KV 96% + fp8 权重同时给出 `max_num_seqs 128 → 96` 时不得再声称 `no automated relief available`，被冷却压制的缓解手段也不算「不存在」） |
 | 阈值来源透明 | test_cli + test_e2e + test_reporter | 无 --slo/快照时标记 slo_source=default 并告警；有快照时标记 snapshot 不告警；CLI 与报告每次都输出生效阈值 + 来源（explicit/snapshot/default 三态各有用例），旧产物缺 slo_thresholds 时不编造阈值行；显式 `--slo` 只覆盖文件里写出的字段，其余**逐字段**沿用快照/内置默认（只改 TTFT 的文件不得把 ITL 退回内置默认 45ms 而漏掉真实违反），继承来的阈值在终端与 decision_log 里单独标注来源；`plan` 阶段同样区分「声明值」与「内置默认值」：`slo.yaml` 漏写的六项约束凡取默认值都要在终端（`⚠️ slo.yaml 未声明 …`）与报告（`Assumed from built-in defaults` + `## Unverified Assumptions` 里的过度/不足预留后果）点名，已声明的字段不得混进清单；**这份出处要随 plan 产物传下去**——`deployment_plan.yaml` 记录 `slo_assumed_constraints`，reconcile 侧逐字段来源区分 `snapshot` 与 `snapshot_assumed`，后者在终端按 ⚠️ 输出、报告写 `Thresholds assumed, never declared`，旧产物（无该键）仍按 `snapshot` 处理 |
@@ -375,6 +375,7 @@ python -m mypy  # 类型检查门禁
 | `test_partial_slo_uses_same_defaults_as_reconcile_fallback`（test_loader） / `test_default_slo_source_disclosed`（test_reporter） / `test_reconcile_warns_on_default_slo_thresholds`（test_cli） | 回归：内置默认阈值曾有两套（`SloConstraints` 1000/50 vs reconcile 回退 800/45），而 CLI/报告统一宣称「内置默认阈值（TTFT 800ms / ITL 45ms）」。现在三端都引用 `models/slo.py` 的 `DEFAULT_P95_TTFT_MS` / `DEFAULT_P95_ITL_MS`：部分配置（`constraints: {}`）与无 SLO 回退得到同一组 800/45，文案数值也由常量插值，任一侧改写即失败 |
 | `test_end_to_end_latency_is_estimated_not_just_ttft_itl` / `test_declared_end_to_end_budget_violation_flagged` / `test_declared_end_to_end_budget_met_has_no_warning` / `test_unverified_assumptions_disclose_end_to_end_is_derived`（test_reporter） | 回归：`p99_e2e_ms` 此前只被透传、任何产物都不提及，报告只写 TTFT/ITL 两行，读者会以为三条 SLO 都被检查过。实测三个内置场景的推算端到端都超出自己声明的预算（8.2s>8s、63.2s>30s、47.9s>15s）。现在 `## Estimated Latency` 固定输出「P95 TTFT + P95 ITL × (P99 输出 token - 1)」推算值，显式声明预算且被超出时告警；默认 10000ms 不告警；`## Unverified Assumptions` 说明它是推算值且不参与候选淘汰 |
 | `test_plan_dry_run_without_output_option` / `test_plan_without_output_option_points_at_dry_run`（test_cli）+ `test_dry_run_needs_no_output_dir` / `test_write_output_without_output_dir_raises`（test_e2e） | 回归：`plan` 的 `--output` 曾是 required，`--dry-run` 也一样——与 README「仅打印推荐方案、不写入任何文件」矛盾：用户得先编一个输出目录，还会怀疑它是否被创建/覆盖（实际 dry-run 分支根本不碰该路径）。现在 dry-run 可省略 `--output`，非 dry-run 缺它会在**加载与计算之前**报 `缺少 --output … 请改用 --dry-run`（不是先算一遍再失败）；编排层 `plan_workflow(write_output=True, output_dir=None)` 给出 `ValueError` 而不是在 `mkdir` 处抛 `TypeError` |
+| `test_kv_critical_uses_latest_window_not_history_average` / `test_kv_spike_in_older_window_does_not_raise_alarm_now`（test_reconciler） | 回归：KV 从 55% 爬到 98% 时全程均值只有 62%，旧实现拿均值比 95%，CLI 输出「无需调整：当前部署在可接受范围内」，而报告同屏印着 `KV cache utilization: max=98%`——下一个窗口就可能 OOM。现在临界判据取最近窗口，理由写明 `98% in the latest window`；反向也不回退成 `max`（历史尖峰 98% + 之后回落 55% 时不告警），`KV 偏高`（预防性切 fp8）仍按均值 |
 
 ---
 
