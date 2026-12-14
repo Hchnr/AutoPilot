@@ -12,6 +12,7 @@ from autopilot.loader import (
     load_telemetry,
     load_yaml,
 )
+from autopilot.models import TelemetryRecord
 
 
 class TestLoadYaml:
@@ -253,15 +254,50 @@ class TestTelemetryOrdering:
         assert telemetry[1].timestamp.endswith("Z")
 
     def test_invalid_timestamp_reports_error(self, tmp_path):
-        """验证: 非法时间戳给出带文件名的清晰错误，而非裸 ValueError."""
+        """验证: 非法时间戳给出带文件名与行号的清晰错误，而非裸 ValueError."""
         p = tmp_path / "telem.jsonl"
         p.write_text(
             '{"timestamp": "not-a-date", "request_rate": 1, "p95_ttft_ms": 100, '
             '"p95_itl_ms": 10, "gpu_utilization": 0.5, "kv_cache_utilization": 0.5}\n',
             encoding="utf-8",
         )
-        with pytest.raises(InputLoadError, match="时间戳格式非法"):
+        with pytest.raises(InputLoadError) as excinfo:
             load_telemetry(p)
+        msg = str(excinfo.value)
+        assert f"{p}:1" in msg
+        assert "时间戳不是合法的 ISO 8601 时间" in msg
+
+    def test_timestamp_error_points_to_offending_line(self, tmp_path):
+        """回归: 坏时间戳在第 2 行时报错必须指向第 2 行，而不是只给文件名.
+
+        此前时间戳格式错误要等到加载后的排序阶段才暴露，报错只有文件路径，
+        上千行 telemetry 里无法定位是哪一条。
+        """
+        p = tmp_path / "telem.jsonl"
+        good = (
+            '{"timestamp": "2026-01-01T00:00:00Z", "request_rate": 1, '
+            '"p95_ttft_ms": 100, "p95_itl_ms": 10, "gpu_utilization": 0.5, '
+            '"kv_cache_utilization": 0.5}'
+        )
+        p.write_text(
+            good + "\n" + good.replace("2026-01-01T00:00:00Z", "01/02/2026") + "\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(InputLoadError) as excinfo:
+            load_telemetry(p)
+        assert f"{p}:2" in str(excinfo.value)
+
+    def test_timestamp_validation_applies_to_model_construction(self):
+        """校验器在模型边界生效：手工构造（非文件路径）同样拒绝坏时间戳."""
+        with pytest.raises(ValidationError, match="时间戳不是合法的 ISO 8601 时间"):
+            TelemetryRecord(
+                timestamp="2026/01/01 00:00",
+                request_rate=1,
+                p95_ttft_ms=100,
+                p95_itl_ms=10,
+                gpu_utilization=0.5,
+                kv_cache_utilization=0.5,
+            )
 
 
 class TestSloValidation:

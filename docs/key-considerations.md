@@ -191,6 +191,11 @@ traffic/telemetry）的字段校验失败统一转成 `InputLoadError`，消息�
 input_value=...] For further information visit https://errors.pydantic.dev/...`）时既没有
 文件名也没有行号，上千行遥测里无从下手。
 
+**时间戳在模型边界校验**：`TelemetryRecord.timestamp` 必须是可解析的 ISO 8601——
+窗口序号（`reconciler.state.window_index`）与「连续窗口」判定全靠它换算。此前它是裸 `str`，
+格式错误要等到加载后排序阶段才暴露，报错只有文件路径没有行号；现在统一走字段校验器，
+消息带行号（`... telemetry.jsonl:2: timestamp: 时间戳不是合法的 ISO 8601 时间: '01/02/2026'`）。
+
 ---
 
 ## 9. 闭环控制是否安全，是否会产生配置震荡
@@ -257,7 +262,7 @@ input_value=...] For further information visit https://errors.pydantic.dev/...`�
 **被拒绝的建议**：Prefix Cache 单阈值判断 — AI 最初只检查 `prefix_reuse_rate > 0.3`，在场景二中 9% 覆盖率 + 50% 复用率会错误启用。修正为覆盖率 × 复用率双重检查。
 
 **验证策略**：
-- 498 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+- 500 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 - 对抗性测试（空数据、极端输入）
 - 人工审查决策报告的推理自洽性
 

@@ -239,7 +239,8 @@ def load_telemetry(path: str | Path) -> list[TelemetryRecord]:
     """加载 Telemetry 数据，按真实时刻升序排序.
 
     逐条校验并带上文件行号：一份按窗口采样的 telemetry 动辄上千行，
-    只报「Field required」而不说是第几行时无从定位。
+    只报「Field required」而不说是第几行时无从定位。时间戳的 ISO 格式由
+    ``TelemetryRecord`` 在校验器里保证，故此处排序不会再遇到解析失败。
 
     决策引擎的「连续窗口」与窗口序号推算都依赖时间顺序，
     这里统一按解析后的真实时刻排序（而非 ISO 字符串字典序），
@@ -249,10 +250,7 @@ def load_telemetry(path: str | Path) -> list[TelemetryRecord]:
         _validate_model(TelemetryRecord, record, path, "Telemetry 数据", lineno)
         for lineno, record in _iter_jsonl(path)
     ]
-    try:
-        telemetry.sort(key=lambda t: _parse_iso_epoch(t.timestamp))
-    except ValueError as e:
-        raise InputLoadError(f"Telemetry 时间戳格式非法: {path}: {e}") from e
+    telemetry.sort(key=lambda t: _parse_iso_epoch(t.timestamp))
     return telemetry
 
 

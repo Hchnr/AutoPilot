@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 498 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 500 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -38,6 +38,7 @@ python -m mypy  # 类型检查门禁
 | 非有限数值拒绝 | test_loader | telemetry/SLO/cluster/profile 的 ±Inf/NaN 在加载期拒绝，避免污染分析摘要与硬约束 |
 | 未知字段拒绝 | test_loader | 外部输入模型（含 reconcile 的 deployment_plan）字段名拼写偏差在加载期拒绝，避免静默回退默认值 |
 | 字段校验错误可定位 | test_loader | 字段校验失败时错误消息指明文件、JSONL 还给出行号（`path:3:`），常见原因译成中文，不再出现 pydantic 原始输出与文档链接；单次最多列 3 条并汇总总条数 |
+| 时间戳格式可定位 | test_loader | telemetry 的 `timestamp` 必须在模型边界可解析为 ISO 8601：坏时间戳的报错带文件与行号（此前要等到排序阶段才暴露，只有路径没有行号） |
 | Workload 峰谷识别 | test_workload_analyzer | 明显峰谷判为有时间模式；均匀流量（含跨窗口边界、完整窗口不足 3 个、低量整窗口计数差 ≤1 条）不误报 |
 | 短 trace 突发识别 | test_workload_analyzer | 观测时长 < 60s 时窗口退化为「时长/4」：30s 内前 10% 时间的尖峰识别为 burst_ratio > 2（此前恒为 1.0，与均匀流量无法区分）；均匀短 trace 不因窗口变小凭空出现突发；≥ 60s 仍按整 60s 归一化 |
 | 报告生成 | test_reporter | plan 报告各分支、reconcile 报告（含无数据时区分「数据不足」与「无需调整」、冷却压制时区分「被压制」与「健康」、错误率偏高时区分「异常」与「健康」、产出动作时错误率偏高改由 `## Unresolved Signals` 段落输出且不再写「延迟与 SLO 正常」、无动作但另有延迟/容量信号时同样不写「延迟与 SLO 正常」，仅错误率单独成立时才保留该判断） |
@@ -285,6 +286,8 @@ python -m mypy  # 类型检查门禁
 | `test_traffic_error_carries_path_and_lineno` | traffic.jsonl 同样带行号定位到坏记录 |
 | `test_many_field_errors_are_truncated` | 一次 7 处字段错误时只列 3 条并追加「（共 7 处字段错误）」，避免淹没关键信息 |
 | `test_yaml_error_has_no_lineno_suffix` | YAML 配置是单文档，路径后不拼接 `:None` 之类的伪行号 |
+| `test_invalid_timestamp_reports_error` / `test_timestamp_error_points_to_offending_line` | 坏时间戳的报错带文件与**行号**（第 2 行坏就报 `:2:`）；此前时间戳只在加载后排序时解析，报错没有行号 |
+| `test_timestamp_validation_applies_to_model_construction` | 校验器在模型边界生效：不经文件、直接构造 `TelemetryRecord` 也拒绝坏时间戳，避免库调用方绕过校验后在窗口换算处崩掉 |
 
 ---
 

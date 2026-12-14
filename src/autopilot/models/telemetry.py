@@ -1,6 +1,8 @@
 """线上 Telemetry 数据."""
 
-from pydantic import BaseModel, ConfigDict, Field
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class TelemetryRecord(BaseModel):
@@ -17,6 +19,11 @@ class TelemetryRecord(BaseModel):
     边界拦不住 ``+Inf``（``inf >= 0`` 成立）。一条 ``p95_itl_ms=Infinity`` 会让
     分析摘要输出 ``avg=inf``、并把本应上升的趋势误判为 ``decreasing``
     （首段有限、末段为 inf 时 ``second/first`` 比值失真），污染下游决策。
+
+    ``timestamp`` 必须是可解析的 ISO 8601：窗口序号（``reconciler.state.window_index``）
+    与「连续窗口」判定都靠它换算。此前该字段只是裸 ``str``，格式错误要等到加载后
+    排序时才暴露，错误消息里没有行号（上千行 telemetry 无从定位）；在模型边界校验
+    后，错误统一走 ``_validate_model``，自带文件与行号。
     """
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
@@ -33,6 +40,16 @@ class TelemetryRecord(BaseModel):
 
     oom_count: int = Field(default=0, ge=0)
     error_rate: float = Field(default=0.0, ge=0, le=1)
+
+    @field_validator("timestamp")
+    @classmethod
+    def validate_timestamp(cls, v: str) -> str:
+        """时间戳必须能被解析（容忍末尾 ``Z`` 与无时区）."""
+        try:
+            datetime.fromisoformat(v.replace("Z", "+00:00"))
+        except ValueError as e:
+            raise ValueError(f"时间戳不是合法的 ISO 8601 时间: {v!r}") from e
+        return v
 
 
 class ReconcileAction(BaseModel):
