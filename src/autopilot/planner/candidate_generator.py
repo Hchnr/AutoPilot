@@ -63,17 +63,21 @@ def _resolve_runtime_overhead(profile_result: ProfileLookupResult | None) -> flo
     return profile_result.profile.runtime_memory_overhead_gb
 
 
+def _max_num_seqs_tier_cap(gpu_memory_gb: float) -> int:
+    """单卡显存档位允许的并发上限（≥80GB / ≥48GB / 更小卡各一档）."""
+    if gpu_memory_gb >= 80:
+        return 256
+    if gpu_memory_gb >= 48:
+        return 128
+    return 64
+
+
 def _decide_max_num_seqs(workload: WorkloadSummary, gpu_memory_gb: float) -> int:
     """根据 workload 并发估算和 GPU 显存决定 max_num_seqs."""
-    # 基础值：并发估算 * 1.5 headroom
+    # 基础值：并发估算 * 1.5 headroom；不足下限时抬到 MIN_MAX_NUM_SEQS
     base = max(int(workload.estimated_concurrency * 1.5), MIN_MAX_NUM_SEQS)
     # 显存越大允许越多并发
-    if gpu_memory_gb >= 80:
-        return min(base, 256)
-    elif gpu_memory_gb >= 48:
-        return min(base, 128)
-    else:
-        return min(base, 64)
+    return min(base, _max_num_seqs_tier_cap(gpu_memory_gb))
 
 
 def _fit_max_num_seqs(

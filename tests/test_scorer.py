@@ -964,5 +964,45 @@ class TestMaxNumSeqsRationale:
         plan = _make_plan(gpu_pool="l40s", max_num_seqs=16)
         reason = _generate_rationale(plan, low_load, cluster)["max_num_seqs"]
         assert "受显存约束" not in reason
-        assert "批量余量" in reason
         assert str(plan.max_num_seqs) in reason
+
+    def test_low_concurrency_batch_cites_floor_not_tier_cap(self, narrow_gpu_setup):
+        """回归: 低并发时批量来自下限，旧文案却写成「并发×1.5」且「受档位上限约束」.
+
+        预估并发 1.1 → 1.1×1.5=1.65 → int=1 → 抬到下限 16；48GB 档位上限是 128，
+        根本没有约束到 16。旧文案两句话都不成立，运维会误以为批量是按流量推导的。
+        """
+        from autopilot.planner.scorer import _generate_rationale
+
+        _model, cluster, _backends, _profiles, workload, _slo = narrow_gpu_setup
+        low_load = workload.model_copy(update={"estimated_concurrency": 1.1})
+        plan = _make_plan(gpu_pool="l40s", max_num_seqs=16)
+        reason = _generate_rationale(plan, low_load, cluster)["max_num_seqs"]
+        assert "推导的批量不足下限 16" in reason
+        assert "故取下限 16" in reason
+        # 未生效的约束不得被写成生效
+        assert "批量余量" not in reason
+        assert "档位上限" not in reason
+
+    def test_tier_cap_batch_cites_tier_cap(self, narrow_gpu_setup):
+        """高并发撞上档位上限时，理由必须点名档位上限而不是「按并发取」."""
+        from autopilot.planner.scorer import _generate_rationale
+
+        _model, cluster, _backends, _profiles, workload, _slo = narrow_gpu_setup
+        # 200 × 1.5 = 300 > 48GB 档位上限 128
+        high_load = workload.model_copy(update={"estimated_concurrency": 200.0})
+        plan = _make_plan(gpu_pool="l40s", max_num_seqs=128)
+        reason = _generate_rationale(plan, high_load, cluster)["max_num_seqs"]
+        assert "超过 48GB 单卡显存档位上限 128" in reason
+        assert "取档位上限 128" in reason
+    def test_mid_concurrency_batch_notes_tier_cap_not_binding(self, narrow_gpu_setup):
+        """并发推导值未触顶时，说明它按流量取且未触及档位上限."""
+        from autopilot.planner.scorer import _generate_rationale
+
+        _model, cluster, _backends, _profiles, workload, _slo = narrow_gpu_setup
+        # 50 × 1.5 = 75，介于下限 16 与 48GB 档位上限 128 之间
+        mid_load = workload.model_copy(update={"estimated_concurrency": 50.0})
+        plan = _make_plan(gpu_pool="l40s", max_num_seqs=75)
+        reason = _generate_rationale(plan, mid_load, cluster)["max_num_seqs"]
+        assert "批量余量取 75" in reason
+        assert "未触及 48GB 单卡显存档位上限 128" in reason

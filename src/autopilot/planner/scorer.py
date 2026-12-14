@@ -10,9 +10,11 @@ from autopilot.models import (
     WorkloadSummary,
 )
 from autopilot.planner.candidate_generator import (
+    MIN_MAX_NUM_SEQS,
     PREFIX_CACHE_MIN_COVERAGE,
     PREFIX_CACHE_MIN_REUSE,
     _decide_max_num_seqs,
+    _max_num_seqs_tier_cap,
 )
 
 logger = logging.getLogger(__name__)
@@ -354,6 +356,39 @@ def _dedup_equivalent(plans: list[DeploymentPlan]) -> list[DeploymentPlan]:
     return unique
 
 
+def _max_num_seqs_reason(plan: DeploymentPlan, workload: WorkloadSummary, gpu_pool):
+    """未触发显存收敛时，说明「并发 × 1.5 / 下限 / 档位上限」里哪一条真正生效.
+
+    旧文案固定写「按预估并发 X × 1.5 的批量余量取 N（并受 Y GB 单卡显存档位上限
+    约束）」，但低并发下 X × 1.5 只有个位数，N 实际来自 ``MIN_MAX_NUM_SEQS`` 下限；
+    80GB 档位上限 256 也远未触及。两个约束都没生效却都被写进理由，运维据此无法
+    判断批量是被流量、下限还是显存决定的（同一 workload 换池后批量为何突变）。
+
+    文案只点名**生效的那条约束**，不复述乘法等式：``int(并发 × 1.5)`` 是向下取整，
+    并发本身又是浮点估算值，写死「X × 1.5 = N」在 4.7 × 1.5 = 6 这类边界上会与
+    读者心算的 7.05 对不上。
+    """
+    concurrency = workload.estimated_concurrency
+    if gpu_pool is None:
+        return f"按「并发 × 1.5」的批量余量取 {plan.max_num_seqs}"
+    tier_cap = _max_num_seqs_tier_cap(gpu_pool.memory_gb)
+    if int(concurrency * 1.5) < MIN_MAX_NUM_SEQS:
+        return (
+            f"预估并发过低（{concurrency:.1f}），「并发 × 1.5」推导的批量不足下限 "
+            f"{MIN_MAX_NUM_SEQS}（更小的并发上限会拖低单副本吞吐，不如换 TP/PP 或加卡），"
+            f"故取下限 {plan.max_num_seqs}"
+        )
+    if int(concurrency * 1.5) > tier_cap:
+        return (
+            f"「并发 × 1.5」推导的批量超过 {gpu_pool.memory_gb:.0f}GB 单卡显存档位上限 "
+            f"{tier_cap}，取档位上限 {plan.max_num_seqs}"
+        )
+    return (
+        f"预估并发 {concurrency:.1f}，按「并发 × 1.5」的批量余量取 {plan.max_num_seqs}，"
+        f"未触及 {gpu_pool.memory_gb:.0f}GB 单卡显存档位上限 {tier_cap}"
+    )
+
+
 def _generate_rationale(
     plan: DeploymentPlan, workload: WorkloadSummary, cluster: ClusterSpec
 ) -> dict[str, str]:
@@ -383,13 +418,7 @@ def _generate_rationale(
             f"KV dtype={_effective_kv_dtype(plan)}），避免单卡显存超限"
         )
     else:
-        rationale["max_num_seqs"] = (
-            f"按预估并发 {workload.estimated_concurrency:.1f} × 1.5 的批量余量取 "
-            f"{plan.max_num_seqs}（并受 {gpu_pool.memory_gb:.0f}GB 单卡显存档位上限约束）"
-            if gpu_pool
-            else f"按预估并发 {workload.estimated_concurrency:.1f} × 1.5 的批量余量取 "
-            f"{plan.max_num_seqs}"
-        )
+        rationale["max_num_seqs"] = _max_num_seqs_reason(plan, workload, gpu_pool)
 
     # PP 选择
     if plan.pipeline_parallel > 1:

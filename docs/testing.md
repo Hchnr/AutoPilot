@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 477 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 480 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -64,6 +64,15 @@ python -m mypy  # 类型检查门禁
 | `test_returns_none_when_floor_infeasible` | 连下限 16 都放不下才判定组合不可行 |
 | `test_floor_is_the_minimum` | 收敛结果不低于 16 |
 | `test_generator_clamps_instead_of_dropping` | 回归：高并发 + 长上下文不再报「无可行方案」，候选显存均在 95% 上限内 |
+
+**文件**: `tests/test_scorer.py`（`TestMaxNumSeqsRationale`）
+
+| 用例 | 验证内容 |
+|------|----------|
+| `test_unclamped_batch_cites_concurrency` | 未触发显存收敛时不出现「受显存约束」这类误述 |
+| `test_low_concurrency_batch_cites_floor_not_tier_cap` | 回归：低并发下批量来自下限 16，理由须写「不足下限」，不得再写「批量余量」或「受档位上限约束」（旧文案两条约束都没生效却都写进理由）|
+| `test_tier_cap_batch_cites_tier_cap` | 并发推导值超过档位上限时点名档位上限（48GB→128）|
+| `test_mid_concurrency_batch_notes_tier_cap_not_binding` | 介于下限与档位上限之间时说明批量按并发推导且未触及档位上限 |
 
 **文件**: `tests/test_candidate_generator.py`（`TestReplicasSizedByCapacityDemand`）
 
