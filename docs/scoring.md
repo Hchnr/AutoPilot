@@ -107,6 +107,11 @@ ITL  = base_itl × 通信惩罚 × 负载因子
   旧产物或手工构造的 `WorkloadSummary` 没有 `peak_concurrency`（默认 0）时回退到
   `estimated_concurrency`，行为与此前一致。
 
+- 画像查找的键是 `(gpu_type, backend, precision, tp)`，**没有 `pp` 维度**：`PP>1` 的候选
+  拿到的是单卡单段画像，TTFT/ITL 与吞吐都不含流水线 bubble。计划仍会评估这类候选（单卡装
+  不下、TP 又不可切时它是唯一出路），但报告必须在 `## Estimated Latency` 与
+  `Confidence Assessment` 声明这一点，容量余量按「上界」对待，不能当成实测外推。
+
 ### 容量余量
 
 容量余量同时考虑 prefill 与 decode 两个瓶颈，取两者中更紧的一侧：

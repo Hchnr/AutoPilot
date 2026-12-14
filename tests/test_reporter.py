@@ -137,6 +137,31 @@ class TestPlanReporter:
         )
         assert "Peak concurrency" not in report
 
+    def test_pp_plan_discloses_unmeasured_pipeline(self):
+        """回归: PP>1 的延迟/吞吐来自 TP 画像，必须声明流水线 bubble 未建模.
+
+        profile 的键是 (gpu, backend, precision, tp)，没有 pp 维度。实测一个只能走
+        PP=2 的 70B 模型，报告给出 P95 TTFT 433ms、容量余量 55.54% 和
+        "High confidence (1.00): Profile data available for this configuration"，
+        读者会以为 PP=2 拓扑也被校准过，而这两项其实只是单段画像的直接搬用。
+        """
+        report = self._render(_plan(pipeline_parallel=2))
+        assert "⚠️ **PP=2 was never measured**" in report
+        assert "carry no pipeline dimension" in report
+        assert "efficiency loss" in report
+        assert "the capacity headroom is an upper bound" in report
+        assert "PP=2 pipeline behaviour is not separately calibrated" in report
+
+    def test_pp1_plan_has_no_pipeline_note(self):
+        """对照: PP=1 时画像本就描述该拓扑，不应多出告警行."""
+        report = self._render(_plan())
+        assert "was never measured" not in report
+        assert "not separately calibrated" not in report
+        assert any(
+            line.endswith("Profile data available for this configuration")
+            for line in report.splitlines()
+        )
+
     def test_required_sections_present(self):
         report = self._render(_plan())
         for section in [

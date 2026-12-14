@@ -487,8 +487,12 @@ def _generate_rationale(
 
     # PP 选择
     if plan.pipeline_parallel > 1:
+        # profile 没有 pp 维度，PP>1 的延迟/吞吐仍来自 TP 画像，bubble 未建模：
+        # 理由里若只写「进一步降低单卡显存」，读者会以为估算也覆盖了流水线行为。
         rationale["pp"] = (
-            f"PP={plan.pipeline_parallel}，模型层数多({plan.pipeline_parallel}路流水)，进一步降低单卡显存"
+            f"PP={plan.pipeline_parallel}，模型层数多({plan.pipeline_parallel}路流水)，"
+            f"进一步降低单卡显存；profile 无 PP 维度，延迟/吞吐按 TP="
+            f"{plan.tensor_parallel} 画像估算，流水线 bubble 未建模"
         )
     else:
         rationale["pp"] = "PP=1，模型规模在 TP 切分后单卡可容纳，无需流水线"

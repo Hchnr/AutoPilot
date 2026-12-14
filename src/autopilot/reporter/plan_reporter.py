@@ -308,6 +308,23 @@ def generate_plan_report(
             "budget. Either add replicas / a faster pool to cut per-token latency, or "
             "raise p99_e2e_ms if the budget was never meant to bind"
         )
+    # Profile 的键是 (gpu_type, backend, precision, tp)，没有 pp 维度：PP>1 的方案拿到的是
+    # 「单卡单段」画像，TTFT/ITL/吞吐都不含流水线 bubble（docs/key-considerations.md
+    # 记录的损失约 (PP-1)/PP）。不声明时，读者会把 55.5% 的容量余量、433ms 的 TTFT 当成
+    # PP=2 拓扑的实测外推，而这两项其实只是单段画像的直接搬用。
+    if plan.pipeline_parallel > 1:
+        lines.append(
+            "- ⚠️ **PP="
+            f"{plan.pipeline_parallel} was never measured**: profiles are keyed by "
+            f"(GPU, backend, precision, TP={plan.tensor_parallel}) and carry no pipeline "
+            "dimension, so the TTFT/ITL above and the capacity headroom come from a "
+            "single-stage profile of the same GPU. Pipeline bubbles (≈"
+            f"{(plan.pipeline_parallel - 1) / plan.pipeline_parallel:.0%} efficiency loss "
+            "in the worst case, far less with many micro-batches in flight) are not "
+            "modeled, so the capacity headroom is an upper bound; measure per-token "
+            "latency and throughput on the target deployment before sizing replicas "
+            "from it"
+        )
     lines.append("")
 
     # Alternatives
@@ -347,8 +364,19 @@ def generate_plan_report(
     lines.append("## Confidence Assessment\n")
     level = confidence_level(plan.confidence)
     if level == "exact":
+        # 「exact」只意味着 (gpu, backend, precision, TP) 这一格有实测画像；PP>1 时
+        # 该画像描述的是单段部署，把它写成 "for this configuration" 会让读者以为
+        # PP=2 拓扑也被校准过（实测：PP=2 方案标 High confidence 1.00）。
+        suffix = (
+            f", but it describes the TP={plan.tensor_parallel} single-stage topology: "
+            f"PP={plan.pipeline_parallel} pipeline behaviour is not separately calibrated "
+            "(see Estimated Latency)"
+            if plan.pipeline_parallel > 1
+            else ""
+        )
         lines.append(
-            f"- **High confidence** ({plan.confidence:.2f}): Profile data available for this configuration"
+            f"- **High confidence** ({plan.confidence:.2f}): Profile data available for "
+            f"this configuration{suffix}"
         )
     elif level == "interpolated":
         lines.append(

@@ -325,6 +325,8 @@ class SafeguardEngine:
 - P95 ITL: ...ms (SLO: ...ms)
 
 > 两个延迟估算都按**峰值并发**（`workload.peak_concurrency`）计算：SLO 是对每一个请求的承诺，峰值时刻的请求同样要满足，而容量余量本来就用 `peak_rps` 估算。突发 trace 下报告会在 Workload Summary 里同时写出平均并发与 `Peak concurrency: N at peak RPS`——只写平均并发会让读者以为 SLO 判定的分母是它，看不出峰值时并发高出一个量级（每副本并发超过批次上限就要排多轮）。
+>
+> `PP>1` 时这一节多一条 ⚠️：runtime profile 的键是 `(gpu_type, backend, precision, tp)`，没有 `pp` 维度，所以 PP=2 方案的 TTFT/ITL 与容量余量都来自**单段画像**，流水线 bubble（最坏 `(PP-1)/PP` 效率损失）未建模，容量余量因此是上界，按它定副本数之前要先在目标部署上实测 per-token 延迟与吞吐。`Confidence Assessment` 里的 `High confidence ... for this configuration` 也会补上「它描述的是 TP 单段拓扑」。
 
 ## Alternatives
 | # | GPU Pool | Backend | TP | PP | Precision | KV Dtype | Replicas | Cost/hr | Score | Trade-off |
