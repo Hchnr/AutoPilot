@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 466 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 468 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -64,6 +64,13 @@ python -m mypy  # 类型检查门禁
 | `test_returns_none_when_floor_infeasible` | 连下限 16 都放不下才判定组合不可行 |
 | `test_floor_is_the_minimum` | 收敛结果不低于 16 |
 | `test_generator_clamps_instead_of_dropping` | 回归：高并发 + 长上下文不再报「无可行方案」，候选显存均在 95% 上限内 |
+
+**文件**: `tests/test_loader.py`（`TestBackendsConfigStructure`）
+
+| 用例 | 验证内容 |
+|------|----------|
+| `test_explicit_backend_name_conflicting_with_key_rejected` | 回归：spec 显式 `name` 与映射键不一致时加载期报错，不再静默覆盖成映射键 |
+| `test_explicit_backend_name_matching_key_accepted` | 显式 `name` 与映射键一致属冗余写法，不报错且方案名称仍取自映射键 |
 
 **验证思路**: 对生成器输出的所有候选方案逐一断言硬约束，确保非法配置不会泄漏到评分阶段。
 

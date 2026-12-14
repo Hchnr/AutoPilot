@@ -99,6 +99,8 @@ class BackendsConfig(BaseModel):
         - 顶层含未知键（如 ``backend`` 拼写偏差）或缺少 ``backends``
         - ``backends`` 非映射，或某个后端配置非映射（如 ``vllm:`` 留空）
         - ``backends`` 为空（无后端可选，下游必然无法生成方案）
+        - 某个后端配置里显式写的 ``name`` 与映射键不一致（名称取自映射键，
+          显式 ``name`` 会被静默忽略）
 
         此前这些情况会以裸 ``AttributeError``/``TypeError`` 崩溃或静默产生空
         后端集合，导致真实使用打印 traceback 或与原因无关的错误。
@@ -125,6 +127,16 @@ class BackendsConfig(BaseModel):
                 raise ValueError(
                     f"backend {name!r} 的配置应为映射(dict)，"
                     f"实际 {type(spec).__name__}"
+                )
+            # 方案里的 backend 名称取自映射键；若 spec 又显式写了不同的 name，
+            # 旧实现用 ``{**spec, "name": name}`` 把它静默覆盖掉，用户以为生效的
+            # 后端名会被无声忽略（与本文件「禁止静默忽略」的取向矛盾），故在加载边界拒绝。
+            declared = spec.get("name")
+            if declared is not None and declared != name:
+                raise ValueError(
+                    f"backend {name!r} 的配置里声明了 name={declared!r}，"
+                    "与映射键不一致；部署方案里的 backend 名称取自映射键，"
+                    "显式 name 会被忽略。请删除 name，或改为与映射键一致"
                 )
             backends[name] = BackendSpec(**{**spec, "name": name})
         return cls(backends=backends)

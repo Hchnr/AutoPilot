@@ -881,6 +881,32 @@ class TestBackendsConfigStructure:
         assert result.exit_code != 0
         assert "Traceback" not in result.output
 
+    def test_explicit_backend_name_conflicting_with_key_rejected(self, tmp_path):
+        """回归: spec 里显式写的 name 与映射键不一致时会被静默覆盖成映射键，
+        用户以为生效的后端名无声失效；应在加载期给出清晰错误."""
+        from autopilot.loader import load_backends
+
+        p = tmp_path / "backends.yaml"
+        p.write_text(
+            "backends:\n  vllm:\n    name: sglang\n    supported_precisions: [bf16]\n"
+            "    tp_values: [1]\n    pp_values: [1]\n"
+        )
+        with pytest.raises(ValueError, match="与映射键不一致"):
+            load_backends(p)
+
+    def test_explicit_backend_name_matching_key_accepted(self, tmp_path):
+        """显式 name 与映射键一致属冗余写法，不应报错."""
+        from autopilot.loader import load_backends
+
+        p = tmp_path / "backends.yaml"
+        p.write_text(
+            "backends:\n  vllm:\n    name: vllm\n    supported_precisions: [bf16]\n"
+            "    tp_values: [1]\n    pp_values: [1]\n"
+        )
+        backends = load_backends(p)
+        assert list(backends.backends) == ["vllm"]
+        assert backends.backends["vllm"].name == "vllm"
+
 
 class TestProfilesUniqueKeys:
     """运行画像匹配键唯一性校验."""

@@ -31,14 +31,25 @@ GPU 池 × 后端 × 精度 × TP × PP × KV Cache 精度
 
 通过剪枝的候选方案，根据 workload 计算 batch 参数：
 
-- **max_num_seqs**：`min(max(estimated_concurrency × 1.5, 16), 显存限制上限)`
-  - 下限 16：并发估算偏低时给出保守的最小批处理容量
-  - 上限取决于 GPU 显存：256（≥80GB）、128（≥48GB）、64（其他）
+- **max_num_seqs**：分两步决定，先按 workload 估一个上限，再按显存实际放得下收敛
+  1. `_decide_max_num_seqs`：`min(max(estimated_concurrency × 1.5, 16), 显存档位上限)`
+     - 下限 16：并发估算偏低时给出保守的最小批处理容量
+     - 显存档位上限：256（≥80GB）、128（≥48GB）、64（其他）
+  2. `_fit_max_num_seqs`：显存占用随 `max_num_seqs` 单调不减，故先按上一步的决策值试算；
+     放不下则在 `[16, 决策值)` 上二分出「实际放得下的最大并发」，并在日志与产物中记录
+     「受显存约束从原定的 X 收敛到 Y」（报告里的这句说明就来自这里）；连下限 16 都放不下时
+     才剪掉该 `(pool, backend, precision, TP, PP, KV dtype)` 组合
+  - 之所以要第二步：高并发 + 长上下文时档位上限估得偏大，旧实现会直接丢弃整个组合，
+    从而误报「无可行方案」，而实际上把并发压低就能跑
 - **max_num_batched_tokens**：`max(min(input_p90 × max_num_seqs × 0.5, 16384), 2048)`
   - 限制在 2048 到 16384 之间
-- **enable_prefix_cache**：仅当 prefix 覆盖率 > 30% 且复用率 > 30%
-- **enable_chunked_prefill**：当输入 P90 > 2048 tokens
-- **prefill_chunk_size**：根据输入 P50 选择 4096 / 2048 / 1024；prefill-heavy 场景下调一档以降低 TTFT 阻塞
+- **enable_prefix_cache**：仅当 prefix 覆盖率 > 30%、复用率 > 30%，**且**后端声明支持
+  `features.prefix_cache`
+- **enable_chunked_prefill**：当输入 P90 > 2048 tokens，**且**后端声明支持
+  `features.chunked_prefill`
+- **prefill_chunk_size**：按输入 P50 选择分块大小
+  - 常规负载：P50 > 4096 → 4096，> 2048 → 2048，否则 1024
+  - prefill-heavy 负载（单请求输入长、TTFT 易被长输入阻塞）下调一档：P50 > 4096 → 2048，否则 1024
 
 ### 副本数估算
 

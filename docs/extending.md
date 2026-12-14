@@ -99,6 +99,9 @@ backends:
 - `tp_values` / `pp_values` — 定义并行度搜索空间
 - `features` — 用于判断 prefix_cache 和 chunked_prefill 的可用性
 
+> 后端名称取自映射键（上面的 `tensorrt-llm`）；不要在配置里再写 `name`，显式
+> `name` 与映射键不一致时加载期会直接报错（曾经是静默忽略，容易让人误以为生效）。
+
 2. **添加对应 runtime profile**：
 
 ```yaml
