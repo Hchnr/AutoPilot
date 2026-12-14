@@ -85,8 +85,12 @@ supported_precisions:
   - fp8
 
 max_model_len: 32768
-minimum_quality_retention: 0.99
 ```
+
+> 质量保持率（`minimum_quality_retention`）不是模型属性，而是业务约束，只在
+> `slo.yaml` 的 `constraints` 下配置。`model.yaml` 曾保留一个同名但无人读取的字段，
+> 已删除：现在写进 `model.yaml` 会在加载期报「不支持的字段」，不会再出现「改了
+> model.yaml 却由 slo.yaml 生效」的静默失效。
 
 ### 2. GPU 资源池
 

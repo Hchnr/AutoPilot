@@ -54,7 +54,6 @@ supported_precisions:
   - bf16
   - fp8
 max_model_len: 131072
-minimum_quality_retention: 0.99
 ```
 
 系统使用的关键字段：

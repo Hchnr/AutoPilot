@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 560 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 561 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -36,7 +36,7 @@ python -m mypy  # 类型检查门禁
 | CLI 入口 | test_cli | version/plan(dry-run)/reconcile/错误输入/输出路径为文件或不可写目录/空 telemetry 区分「无数据」与「无需调整」/冷却期压制不报「可接受范围」/错误率偏高不报「可接受范围」/错误率偏高与降并发建议同现时两者都要输出/同一窗口重复行时披露合并条数且不误报调整/未达确认阈值报「确认中」不报「可接受范围」/利用率偏低未达 5 窗也报「确认中」/状态文件为未来窗口时披露「冷却历史被丢弃」/错误率偏高与「TTFT 违反 2 窗口」同现时不得打印「延迟指标正常」（旧实现同屏自相矛盾）/推荐方案置信度与画像来源说明（精确匹配时说明来源，缩放/默认时必须追加压测验证提示）/`-v`/`-vv` 日志级别 |
 | 输入读取失败路径 | test_loader + test_reconciler | 目录/非法 JSONL 行/非 UTF-8 编码（GBK、二进制垃圾）传入时抛 InputLoadError，CLI 无 traceback；UTF-16/UTF-32 BOM 报错时点名具体编码并提示另存为 UTF-8；UTF-8 BOM 与 `\r` 单换行被容忍且 YAML/JSONL 行为一致；状态文件被写坏成非 UTF-8 时按无历史状态降级 |
 | 非有限数值拒绝 | test_loader | telemetry/SLO/cluster/profile 的 ±Inf/NaN 在加载期拒绝，避免污染分析摘要与硬约束 |
-| 未知字段拒绝 | test_loader | 外部输入模型（含 reconcile 的 deployment_plan）字段名拼写偏差在加载期拒绝，避免静默回退默认值 |
+| 未知字段拒绝 | test_loader | 外部输入模型（含 reconcile 的 deployment_plan）字段名拼写偏差在加载期拒绝，避免静默回退默认值；同一个量不允许在两份输入里各配一份（`minimum_quality_retention` 只在 slo.yaml，写进 model.yaml 会在加载期报错） |
 | 字段校验错误可定位 | test_loader | 字段校验失败时错误消息指明文件、JSONL 还给出行号（`path:3:`），按 pydantic 错误类型译成中文并带边界值（`应大于等于 0`），不再出现 pydantic 原始英文输出、`Value error, ` 前缀与文档链接；单次最多列 3 条并汇总总条数 |
 | 时间戳格式可定位 | test_loader | telemetry 的 `timestamp` 必须在模型边界可解析为 ISO 8601：坏时间戳的报错带文件与行号（此前要等到排序阶段才暴露，只有路径没有行号） |
 | 无解瓶颈分布 | test_diagnostics + test_candidate_generator + test_scorer + test_cli | 无可行方案时报出淘汰分布（超过池可用卡数/显存放不下/质量不足/超预算/TTFT/ITL/容量余量各若干），为 0 项不出现；各类原因分别计数不互相顶替；若结论建立在保守默认画像上，另行指出「N 个组合没有任何可用校准画像」；一个组合都没枚举到时（模型与后端精度无交集、TP/PP 全不兼容）另行指出「候选空间为空」并指向 supported_precisions/tp_values |
@@ -347,6 +347,7 @@ python -m mypy  # 类型检查门禁
 | `test_concurrency_line_states_serving_time_assumption` / `test_unverified_assumptions_disclose_per_token_serving_time`（test_reporter） | 并发数字旁必须写明「按 20ms decode + 0.5ms prefill 假设推得」，`## Unverified Assumptions` 必须说明该假设同时决定 `max_num_seqs`（并发 × 1.5）以及真实延迟更高时批量与并发都会更大 |
 | `test_kv_critical_batch_reduction_is_not_labelled_unactionable`（test_reconciler） | KV 96% + fp8 权重（auto ≡ fp8，已是最低占用）时产出 `max_num_seqs 128 → 96`，该建议本身降 KV 占用，因此不得置 `kv_high_unactionable`、`decision_log.md` 也不得出现 `no automated relief available`（此前两者同屏自相矛盾） |
 | `test_oom_reduction_never_goes_below_planner_floor`（test_reconciler）+ `test_invariants` 中的 `adjust_max_num_seqs` 断言 | 降批量建议不得低于 `MIN_MAX_NUM_SEQS`（=16，与规划器同源）：OOM 分支曾硬编码下限 8，把 `max_num_seqs=16` 降到 9，而规划器不会产出 <16 的配置，下一轮 plan 又抬回去 → OOM→9→16→OOM 震荡；已在下限时应升级为降 KV 精度/换池（与 KV 临界分支一致） |
+| `test_model_yaml_quality_retention_is_rejected_loudly`（test_loader） | `minimum_quality_retention` 只能配在 `slo.yaml` 的 `constraints` 下：`ModelSpec` 曾保留一个同名但无人读取的字段（三个示例 model.yaml 也写着它），用户在 model.yaml 改值完全不生效，真正生效的是 slo.yaml（scenario_3 是 0.98）。字段已删除，写进 model.yaml 会在加载期报「不支持的字段」 |
 
 ---
 

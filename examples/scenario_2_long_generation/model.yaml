@@ -12,4 +12,3 @@ supported_precisions:
   - fp8
 
 max_model_len: 32768
-minimum_quality_retention: 0.99

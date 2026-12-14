@@ -1289,6 +1289,33 @@ class TestFieldValidationErrorMessage:
             load_traffic(p)
         assert f"{p}:2:" in str(excinfo.value)
 
+    def test_model_yaml_quality_retention_is_rejected_loudly(self, tmp_path):
+        """回归: model.yaml 里的 minimum_quality_retention 曾被静默忽略.
+
+        ModelSpec 曾保留一个同名但无人读取的字段（注释自称「保留字段」），三个示例
+        model.yaml 也都写着它：用户在 model.yaml 里改 0.99 完全不生效，真正生效的是
+        slo.yaml 的 constraints.minimum_quality_retention（scenario_3 是 0.98）。
+        质量保持率属于业务约束，只能有一处配置；现在该字段已删除，写法会在加载期
+        以「不支持的字段」报错，并指回 slo.yaml。
+        """
+        from autopilot.loader import load_model_spec
+
+        p = tmp_path / "model.yaml"
+        p.write_text(
+            "name: x\n"
+            "parameter_count: 7B\n"
+            "num_layers: 32\n"
+            "hidden_size: 4096\n"
+            "num_attention_heads: 32\n"
+            "num_kv_heads: 8\n"
+            "supported_precisions: [bf16]\n"
+            "max_model_len: 8192\n"
+            "minimum_quality_retention: 0.99\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(InputLoadError, match="minimum_quality_retention: 不支持的字段"):
+            load_model_spec(p)
+
     def test_many_field_errors_are_truncated(self, tmp_path):
         """回归: 一次报出十几条 pydantic 错误会淹没有效信息，最多列 3 条."""
         from autopilot.loader import load_model_spec
