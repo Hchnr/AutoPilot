@@ -203,11 +203,15 @@ for gpu_pool in cluster.gpu_pools:
 | TTFT > SLO（队列平稳且可降并发则降 batch，否则扩容） | ≥3 | adjust_max_num_seqs / scale_replicas（low）；达 GPU 上限时 change_tp / change_gpu_pool（high） | low / high |
 | ITL > SLO（GPU util ≤ 0.9 且可降并发则降 batch，否则扩容） | ≥3 | adjust_max_num_seqs / scale_replicas（low）；达 GPU 上限时 change_tp / change_gpu_pool（high） | low / high |
 | KV Cache util > 0.95（临界，预防 OOM） | 1（立即） | adjust_max_num_seqs（可降并发时）；并发已在下限则升级 change_kv_cache_dtype / change_gpu_pool | low / medium / high |
-| KV Cache util > 0.90（偏高，切换 FP8 KV） | 1（立即） | change_kv_cache_dtype（仅当现有 dtype 每元素占用比 fp8 更多） | medium |
+| KV Cache util > 0.90（偏高，切换 FP8 KV） | 1（立即） | change_kv_cache_dtype（仅当现有 dtype 每元素占用比 fp8 更多）；dtype 已是最低占用时标记 `kv_high_unactionable` 提示人工 | medium |
 | OOM count > 0 | 1（立即） | adjust_max_num_seqs（可降并发时）；并发已在下限则升级 change_kv_cache_dtype / change_gpu_pool | low / medium / high |
-| GPU util < 0.25（连续） | ≥5 | scale_replicas -1 | low |
+| GPU util < 0.25（连续） | ≥5 | scale_replicas -1；副本数已为 1 时标记 `low_util_unactionable` 提示人工评估更小 GPU 池 | low |
 | 持续 SLO 违规, scale 已到 GPU 上限 | ≥3 | change_tp（TP>1）或 change_gpu_pool（TP=1） | high (需重启) |
 | 平均错误率 > 5%（延迟正常） | 1（立即） | 无自动配置操作；仅标记供人工排查应用层/上游故障 | — |
+
+> `kv_high_unactionable` 与 `low_util_unactionable` 可以**同时**成立（如 KV 已 92%、
+> GPU 连续 5 窗 < 25% 且副本数已为 1）：此时 CLI 与 `decision_log.md` 会把两条提示
+> **逐条**如实输出，既不会合并成一条，也不会退化为「部署在可接受范围内」。
 
 > 风险等级由 `SafeguardEngine.classify_risk` 统一判定：OOM / KV 临界在**可降并发时**
 > 映射到 `adjust_max_num_seqs`（低风险）；**并发已到下限**时升级为

@@ -111,25 +111,32 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 "indicate application or upstream faults); investigate manually. "
                 "This is not a statement that the deployment is healthy.\n"
             )
-        elif analysis.get("kv_high_unactionable"):
-            # KV 偏高但生效 dtype 已是最低占用：无自动手段，不能声称部署健康。
-            kv_avg = analysis.get("kv_cache_utilization", {}).get("avg", 0)
-            lines.append(
-                f"**KV cache utilization high ({kv_avg:.0%}) but no automated "
-                "relief available.** The effective KV dtype is already the "
-                "lowest-overhead option, so no automatic change can reduce "
-                "memory pressure. Watch capacity headroom; consider scaling out "
-                "or moving to a larger-memory pool manually. This is not a "
-                "statement that the deployment is healthy.\n"
-            )
-        elif analysis.get("low_util_unactionable"):
-            # 低利用但副本数已为 1：无法缩容，不能声称部署健康（成本信号仍在）。
-            lines.append(
-                "**GPU utilization persistently low, but the deployment is "
-                "already at a single replica.** Scale-down is not possible; "
-                "evaluate a smaller/cheaper GPU pool manually if cost savings "
-                "matter. This is not a statement that the deployment is healthy.\n"
-            )
+        elif analysis.get("kv_high_unactionable") or analysis.get(
+            "low_util_unactionable"
+        ):
+            # 两个「有信号但无自动手段」标记可以**同时**成立（例如 KV 已 92%、
+            # GPU 连续 5 窗 < 25% 且副本数已为 1）。此前用 elif 串联，两个标记
+            # 同时置位时只会输出 KV 那条，低利用率/成本信号被静默丢弃——而 CLI
+            # 会两条都打印，导致留档的 decision_log.md 与终端提示不一致。
+            if analysis.get("kv_high_unactionable"):
+                # KV 偏高但生效 dtype 已是最低占用：无自动手段，不能声称部署健康。
+                kv_avg = analysis.get("kv_cache_utilization", {}).get("avg", 0)
+                lines.append(
+                    f"**KV cache utilization high ({kv_avg:.0%}) but no automated "
+                    "relief available.** The effective KV dtype is already the "
+                    "lowest-overhead option, so no automatic change can reduce "
+                    "memory pressure. Watch capacity headroom; consider scaling out "
+                    "or moving to a larger-memory pool manually. This is not a "
+                    "statement that the deployment is healthy.\n"
+                )
+            if analysis.get("low_util_unactionable"):
+                # 低利用但副本数已为 1：无法缩容，不能声称部署健康（成本信号仍在）。
+                lines.append(
+                    "**GPU utilization persistently low, but the deployment is "
+                    "already at a single replica.** Scale-down is not possible; "
+                    "evaluate a smaller/cheaper GPU pool manually if cost savings "
+                    "matter. This is not a statement that the deployment is healthy.\n"
+                )
         else:
             lines.append(
                 "**No action needed.** Current deployment is within acceptable parameters.\n"

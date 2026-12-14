@@ -332,6 +332,29 @@ class TestReconcileReporter:
         assert "No action needed" not in report
         assert "single replica" in report
 
+    def test_both_unactionable_flags_both_reported(self):
+        """回归: 两个 unactionable 标记同时置位时，两条提示都必须输出.
+
+        此前 reporter 用 elif 串联：「KV 已满且副本数已为 1」这类同时成立的场景
+        只会输出 KV 那条，低利用率/成本信号被静默丢弃（CLI 却两条都打印），
+        留档的 decision_log.md 与终端提示不一致。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 5,
+                "kv_high_unactionable": True,
+                "low_util_unactionable": True,
+                "kv_cache_utilization": {"avg": 0.92},
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "within acceptable parameters" not in report
+        assert "No action needed" not in report
+        assert "no automated relief available" in report
+        assert "single replica" in report
+
     def test_action_with_restart(self):
         action = ReconcileAction(
             action="change_kv_cache_dtype",

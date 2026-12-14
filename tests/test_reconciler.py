@@ -816,6 +816,20 @@ class TestErrorRateHealth:
         assert actions[0].action == "scale_replicas"
         assert "low_util_unactionable" not in analysis
 
+    def test_kv_high_and_low_util_unactionable_can_coexist(self):
+        """两个 unactionable 标记可以同时置位（输出层须两条都报）.
+
+        场景：KV dtype 已是 int4（最低占用）、副本数已为 1、KV 均值 92%、
+        GPU 连续 5 窗 10%、延迟指标正常——两个「有信号但无自动手段」同时成立。
+        """
+        plan = _build_plan("int4", "int4").model_copy(update={"replicas": 1})
+        telemetry = _make_telemetry(count=5, kv_util=0.92, gpu_util=0.10)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert actions == []
+        assert analysis.get("kv_high_unactionable") is True
+        assert analysis.get("low_util_unactionable") is True
+
 
 class TestReconcileStateLoading:
     """跨周期状态文件读取的健壮性（损坏文件不应让 reconcile 崩溃）."""
