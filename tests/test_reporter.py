@@ -127,6 +127,22 @@ class TestPlanReporter:
         """验证: 旧 plan（无该字段）不凭空写出池容量."""
         assert "GPU Pool Capacity" not in self._render(_plan())
 
+    def test_no_alternatives_explained(self):
+        """回归: 只有推荐方案时旧报告只渲染一张表头，读者无法区分
+        「其余候选都被硬约束淘汰」与「报告生成出错/数据缺失」。
+        """
+        report = self._render(_plan())
+        assert "| # | GPU Pool" not in report
+        assert "除推荐方案外没有其他可行方案" in report
+
+    def test_alternatives_table_rendered_when_present(self):
+        """对照: 有备选时仍输出表格，且不出现「没有其他可行方案」的说明."""
+        report = self._render(
+            _plan(), alts=[_plan(gpu_pool="l40s", estimated_hourly_cost=12.0)]
+        )
+        assert "| 1 | l40s" in report
+        assert "除推荐方案外没有其他可行方案" not in report
+
     def test_prefix_coverage_shown(self):
         """回归: 报告须同时给出 prefix 覆盖率，否则「复用率 50% 却关闭
         Prefix Cache」会让读者困惑（真正瓶颈是覆盖率）。

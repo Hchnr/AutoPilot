@@ -289,6 +289,8 @@ class SafeguardEngine:
 ## Alternatives
 | # | GPU Pool | Backend | TP | PP | Precision | KV Dtype | Replicas | Cost/hr | Score | Trade-off |
 |---|----------|---------|----|----|-----------|----------|----------|---------|-------|-----------|
+（除推荐方案外没有其他可行方案时不出空表，改写一行说明：其余候选均因 SLO/显存/质量保持率/
+GPU 预算被淘汰，或与推荐方案行为等价被去重）
 
 ## Confidence Assessment
 - ...

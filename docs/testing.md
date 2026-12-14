@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 502 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 504 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -276,6 +276,7 @@ python -m mypy  # 类型检查门禁
 | `test_scale_up_uses_budget_when_pool_capacity_is_larger`（test_reconciler） | 池容量大于预算时以预算为准，理由点明 `GPU budget (8/8 GPUs used)` |
 | `test_gpu_pool_capacity_recorded`（test_candidate_generator） | 每个候选方案记录的 `gpu_pool_capacity` 等于其所属池的 `count` |
 | `test_gpu_pool_capacity_shown` / `test_gpu_pool_capacity_absent_for_legacy_plan`（test_reporter） | 报告给出池可用卡数；旧 plan（字段缺失）不凭空写出该行 |
+| `test_no_alternatives_explained` / `test_alternatives_table_rendered_when_present`（test_reporter） | 回归：只有一个可行方案时不再渲染「只有表头」的空备选表，改为说明其余候选被 SLO/显存/质量/预算淘汰或去重；有备选时照常出表 |
 | `test_plan_without_pool_capacity_loads`（test_loader） | 旧 plan 文件缺该字段时正常加载为 `None`，扩容退化为只看预算 |
 
 ### 字段校验失败的错误信息

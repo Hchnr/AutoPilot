@@ -152,27 +152,36 @@ def generate_plan_report(
 
     # Alternatives
     lines.append("## Alternatives\n")
-    lines.append(
-        "| # | GPU Pool | Backend | TP | PP | Precision | KV Dtype | Replicas | Cost/hr | Score | Trade-off |"
-    )
-    lines.append(
-        "|---|----------|---------|----|----|-----------|----------|----------|---------|-------|-----------|"
-    )
-    for i, alt in enumerate(result.alternatives, 1):
-        tradeoff = _describe_tradeoff(plan, alt)
-        # `auto` 在行为上等价于权重精度对应的 KV dtype（见 estimator.memory 的
-        # PRECISION_BYTES 解析链），报告直接展示裸 `auto` 会让运维无法从备选表
-        # 看出实际显存占用，故以 `auto(→实际dtype)` 形式标注。
-        kv_display = alt.kv_cache_dtype
-        if kv_display == "auto":
-            kv_display = f"auto(→{alt.precision})"
+    if not result.alternatives:
+        # 只有一个可行方案时旧报告仍渲染表头，读者看到的是「只有表头的空表」，
+        # 无法区分「其余候选都被硬约束淘汰」与「报告生成出错/数据缺失」。
         lines.append(
-            f"| {i} | {alt.gpu_pool} | {alt.backend} | {alt.tensor_parallel} | "
-            f"{alt.pipeline_parallel} | {alt.precision} | {kv_display} | "
-            f"{alt.replicas} | "
-            f"${alt.estimated_hourly_cost:.1f} | {alt.score:.3f} | {tradeoff} |"
+            "除推荐方案外没有其他可行方案：其余候选均因 SLO、显存、质量保持率或 GPU 预算"
+            "约束被淘汰，或因行为等价于推荐方案而被去重。"
         )
-    lines.append("")
+        lines.append("")
+    else:
+        lines.append(
+            "| # | GPU Pool | Backend | TP | PP | Precision | KV Dtype | Replicas | Cost/hr | Score | Trade-off |"
+        )
+        lines.append(
+            "|---|----------|---------|----|----|-----------|----------|----------|---------|-------|-----------|"
+        )
+        for i, alt in enumerate(result.alternatives, 1):
+            tradeoff = _describe_tradeoff(plan, alt)
+            # `auto` 在行为上等价于权重精度对应的 KV dtype（见 estimator.memory 的
+            # PRECISION_BYTES 解析链），报告直接展示裸 `auto` 会让运维无法从备选表
+            # 看出实际显存占用，故以 `auto(→实际dtype)` 形式标注。
+            kv_display = alt.kv_cache_dtype
+            if kv_display == "auto":
+                kv_display = f"auto(→{alt.precision})"
+            lines.append(
+                f"| {i} | {alt.gpu_pool} | {alt.backend} | {alt.tensor_parallel} | "
+                f"{alt.pipeline_parallel} | {alt.precision} | {kv_display} | "
+                f"{alt.replicas} | "
+                f"${alt.estimated_hourly_cost:.1f} | {alt.score:.3f} | {tradeoff} |"
+            )
+        lines.append("")
 
     # Confidence Assessment
     lines.append("## Confidence Assessment\n")
