@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 480 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 484 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -73,6 +73,15 @@ python -m mypy  # 类型检查门禁
 | `test_low_concurrency_batch_cites_floor_not_tier_cap` | 回归：低并发下批量来自下限 16，理由须写「不足下限」，不得再写「批量余量」或「受档位上限约束」（旧文案两条约束都没生效却都写进理由）|
 | `test_tier_cap_batch_cites_tier_cap` | 并发推导值超过档位上限时点名档位上限（48GB→128）|
 | `test_mid_concurrency_batch_notes_tier_cap_not_binding` | 介于下限与档位上限之间时说明批量按并发推导且未触及档位上限 |
+
+**文件**: `tests/test_scorer.py`（`TestBatchLimitAwareLatency`）
+
+| 用例 | 验证内容 |
+|------|----------|
+| `test_cap_not_binding_matches_unbounded` | 批次上限高于每副本并发时，TTFT/ITL 与「无上限」完全一致（上限不紧时不得凭空加罚）|
+| `test_cap_binding_adds_queue_waves_to_ttft` | 回归：每副本并发 30 超批次上限 24 时按 2 轮排队放大 TTFT（旧实现只看「并发/副本数」，把超上限方案估成与上限 64 一样快）|
+| `test_itl_saturates_at_batch_cap` | 批内并发饱和在 `max_num_seqs`，ITL 不再随每副本并发无限外推 |
+| `test_over_cap_plan_not_reported_within_tight_ttft` | 回归：超批次上限的方案不再被判为满足「上限不生效时」的 TTFT 门槛 |
 
 **文件**: `tests/test_candidate_generator.py`（`TestReplicasSizedByCapacityDemand`）
 

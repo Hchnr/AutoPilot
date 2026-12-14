@@ -1,6 +1,7 @@
 """方案评分与排序."""
 
 import logging
+import math
 
 from autopilot.estimator.profile_lookup import ProfileLookup
 from autopilot.models import (
@@ -58,6 +59,14 @@ def _estimate_latency(
     与 profile 中的吞吐字段自洽：
     - prefill 时间 = input_p90 / 最大 prefill 吞吐
     - TTFT = base_ttft_ms（固定开销：排队 + 首 token）+ prefill 时间
+
+    `max_num_seqs` 是每副本的批次上限（候选生成阶段用它当每副本容量估算副本数），
+    因此并发必须区分「批内并发」与「排队轮次」：
+    - 批内并发 = min(每副本并发, max_num_seqs)，负载因子据此计算——
+      批次不会被撑到超过 max_num_seqs，批内退化到上限即饱和；
+    - 超出上限的请求不是被同时处理，而是等下一轮调度，即排队轮次
+      = ceil(每副本并发 / max_num_seqs)，只放大 TTFT（ITL 反映的是批内单步耗时）。
+    否则估算会宣称「每副本并发 45 > 批次上限 20」的方案 TTFT 仍在 SLO 内。
     """
     if gpu_pool is None or profile_result is None:
         return 999999.0, 999999.0, 0.0
@@ -69,9 +78,12 @@ def _estimate_latency(
     topology = gpu_pool.topology
     comm_penalty = profile.communication_penalty[topology]
 
-    # 负载因子：基于每副本并发
+    # 每副本并发拆成「批内并发」与「排队轮次」，见 docstring
     concurrency_per_replica = workload.estimated_concurrency / max(plan.replicas, 1)
-    load_factor = 1.0 + 0.1 * max(0, concurrency_per_replica - 10)
+    batch_limit = max(plan.max_num_seqs, 1)
+    in_batch_concurrency = min(concurrency_per_replica, batch_limit)
+    load_factor = 1.0 + 0.1 * max(0, in_batch_concurrency - 10)
+    queue_waves = max(1, math.ceil(concurrency_per_replica / batch_limit))
 
     # prefill 时间由 profile 吞吐反推（throughput 已含 TP 效率）
     prefill_tps = profile.maximum_prefill_tokens_per_second
@@ -79,7 +91,9 @@ def _estimate_latency(
         workload.input_tokens_p90 / prefill_tps * 1000.0 if prefill_tps > 0 else 0.0
     )
 
-    estimated_ttft = (profile.base_ttft_ms + prefill_time_ms) * comm_penalty * load_factor
+    estimated_ttft = (
+        (profile.base_ttft_ms + prefill_time_ms) * comm_penalty * load_factor * queue_waves
+    )
 
     # ITL 估算: base_itl * comm_penalty * load_factor
     estimated_itl = profile.base_itl_ms * comm_penalty * load_factor

@@ -82,15 +82,22 @@ needed_replicas       = max(needed_by_concurrency, needed_by_throughput)
 
 延迟估算包含：
 ```
-TTFT = (base_ttft + input_p90 / 最大 prefill 吞吐 × 1000) × 通信惩罚 × 负载因子
+批内并发 = min(每副本并发, max_num_seqs)
+排队轮次 = ceil(每副本并发 / max_num_seqs)
+TTFT = (base_ttft + input_p90 / 最大 prefill 吞吐 × 1000) × 通信惩罚 × 负载因子 × 排队轮次
 ITL  = base_itl × 通信惩罚 × 负载因子
 ```
 
 其中：
 - `通信惩罚` = 1.0（NVLink）或 1.3-1.4（PCIe）
-- `负载因子` = 1 + 0.1 × max(0, 每副本并发 - 10)
+- `负载因子` = 1 + 0.1 × max(0, 批内并发 - 10)
 - `最大 prefill 吞吐` 取自 profile 的 `maximum_prefill_tokens_per_second`（已含 TP 效率），
   使 TTFT 估算与 profile 的吞吐字段自洽，不再使用无物理依据的线性外推。
+- `max_num_seqs` 是**每副本的批次上限**（候选生成阶段正是拿它当每副本容量估算副本数），
+  所以并发必须分成「批内并发」与「排队轮次」两部分：批次不会被撑到超过上限，
+  批内退化到上限即饱和；超出的请求不是被同时处理，而是等下一轮调度，因此只放大 TTFT
+  （ITL 反映批内单步耗时，饱和在上限）。否则估算会宣称「每副本并发 45 > 批次上限 20」
+  的方案 TTFT 仍在 SLO 内。
 
 ### 容量余量
 

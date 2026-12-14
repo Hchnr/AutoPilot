@@ -1006,3 +1006,63 @@ class TestMaxNumSeqsRationale:
         reason = _generate_rationale(plan, mid_load, cluster)["max_num_seqs"]
         assert "批量余量取 75" in reason
         assert "未触及 48GB 单卡显存档位上限 128" in reason
+
+
+class TestBatchLimitAwareLatency:
+    """延迟估算必须把 max_num_seqs 当成每副本批次上限.
+
+    候选生成阶段已把 max_num_seqs 当每副本容量估算副本数，延迟估算却只按
+    「并发 / 副本数」摊平并发，于是一份「每副本并发 30 > 批次上限 24」的方案
+    会被估成和「批次上限 64」一样快，甚至宣称 TTFT 仍在 SLO 内。
+    """
+
+    def _estimate(self, profiles, cluster, workload, **overrides):
+        from autopilot.planner.scorer import _estimate_latency, _resolve_profile
+
+        plan = _make_plan(**overrides)
+        gp, pr = _resolve_profile(plan, ProfileLookup(profiles=profiles), cluster)
+        return _estimate_latency(plan, workload, gp, pr)
+
+    def test_cap_not_binding_matches_unbounded(self, profiles, cluster, workload):
+        """验证: 批次上限高于每副本并发时，估算与「无上限」完全一致."""
+        busy = workload.model_copy(update={"estimated_concurrency": 60.0})
+        capped = self._estimate(profiles, cluster, busy, replicas=2, max_num_seqs=30)
+        loose = self._estimate(profiles, cluster, busy, replicas=2, max_num_seqs=64)
+        assert capped[0] == pytest.approx(loose[0])
+        assert capped[1] == pytest.approx(loose[1])
+
+    def test_cap_binding_adds_queue_waves_to_ttft(self, profiles, cluster, workload):
+        """验证: 每副本并发 30 超批次上限 24 → 排队 2 轮，TTFT 明显变大."""
+        busy = workload.model_copy(update={"estimated_concurrency": 60.0})
+        loose = self._estimate(profiles, cluster, busy, replicas=2, max_num_seqs=64)
+        tight = self._estimate(profiles, cluster, busy, replicas=2, max_num_seqs=24)
+        # 批内并发被压到 24（负载因子 3.0 → 2.4），再乘 2 轮排队
+        assert tight[0] == pytest.approx(loose[0] * (2.4 / 3.0) * 2)
+        # 上限压到 8：批内饱和在下限（1.0），排队 4 轮
+        floor = self._estimate(profiles, cluster, busy, replicas=2, max_num_seqs=8)
+        assert floor[0] == pytest.approx(loose[0] * (1.0 / 3.0) * 4)
+
+    def test_itl_saturates_at_batch_cap(self, profiles, cluster, workload):
+        """验证: 批内并发饱和在上限，ITL 不再随每副本并发无限外推."""
+        busy = workload.model_copy(update={"estimated_concurrency": 60.0})
+        loose = self._estimate(profiles, cluster, busy, replicas=2, max_num_seqs=64)
+        tight = self._estimate(profiles, cluster, busy, replicas=2, max_num_seqs=24)
+        assert tight[1] == pytest.approx(loose[1] * (2.4 / 3.0))
+        assert tight[1] < loose[1]
+
+    def test_over_cap_plan_not_reported_within_tight_ttft(
+        self, profiles, cluster, workload
+    ):
+        """验证: 每副本并发超上限的计划不会被当成满足严格 TTFT SLO（回归旧缺陷）."""
+        from autopilot.planner.scorer import _estimate_latency, _resolve_profile
+
+        busy = workload.model_copy(update={"estimated_concurrency": 60.0})
+        loose = self._estimate(profiles, cluster, busy, replicas=2, max_num_seqs=64)
+        # 门槛取「批次上限不生效时」的 TTFT：上限不紧的方案应落在门槛内
+        threshold = loose[0] * 1.05
+        expected_within = {64: True, 30: True, 24: False}
+        for seqs, within in expected_within.items():
+            plan = _make_plan(replicas=2, max_num_seqs=seqs)
+            gp, pr = _resolve_profile(plan, ProfileLookup(profiles=profiles), cluster)
+            ttft, _, _ = _estimate_latency(plan, busy, gp, pr)
+            assert (ttft <= threshold) is within

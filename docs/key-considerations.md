@@ -79,9 +79,16 @@ kv_cache_memory = kv_per_token × max_num_seqs × context_length
 
 延迟估算公式：
 ```
-TTFT = (base_ttft + input_p90 / 最大 prefill 吞吐 × 1000) × communication_penalty × load_factor
+批内并发 = min(每副本并发, max_num_seqs)
+排队轮次 = ceil(每副本并发 / max_num_seqs)
+TTFT = (base_ttft + input_p90 / 最大 prefill 吞吐 × 1000) × communication_penalty × load_factor × 排队轮次
 ITL  = base_itl × communication_penalty × load_factor
 ```
+
+`load_factor` 用**批内并发**而非每副本并发：批次不可能被撑到超过 `max_num_seqs`，
+批内退化到上限即饱和；超出上限的请求等下一轮调度，只放大 TTFT。旧实现只按
+「并发 / 副本数」摊平，会把「每副本并发 45 > 批次上限 20」的方案估成 TTFT 仍在
+SLO 内（实测该情形由 8003ms 修正为 10670ms，两者差 3 轮排队）。
 
 **实际效果**：
 - 场景一 TTFT SLO=800ms，H800 NVLink 估算 285ms（满足）
@@ -242,7 +249,7 @@ final_score = Σ(weight_i × score_i)
 **被拒绝的建议**：Prefix Cache 单阈值判断 — AI 最初只检查 `prefix_reuse_rate > 0.3`，在场景二中 9% 覆盖率 + 50% 复用率会错误启用。修正为覆盖率 × 复用率双重检查。
 
 **验证策略**：
-- 480 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+- 484 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 - 对抗性测试（空数据、极端输入）
 - 人工审查决策报告的推理自洽性
 
