@@ -1,12 +1,14 @@
 """决策引擎 - 基于 Telemetry 分析生成调整操作."""
 
 import logging
+from collections.abc import Callable
 
 from autopilot.estimator.memory import KV_DTYPE_BYTES
 from autopilot.models import DeploymentPlan, ReconcileAction
 from autopilot.models.slo import SloConstraints
 from autopilot.models.telemetry import TelemetryRecord
 from autopilot.reconciler.safeguards import SafeguardEngine
+from autopilot.reconciler.state import window_index
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +70,9 @@ def decide_actions(
     if not telemetry or analysis.get("status") == "no_data":
         return []
 
+    # 同一窗口的重复行先去重：连续窗口确认按窗口计数，重复行不能凑数。
+    telemetry, _ = dedupe_same_window(telemetry)
+
     if safeguard is None:
         safeguard = SafeguardEngine()
 
@@ -75,16 +80,22 @@ def decide_actions(
     itl_slo = constraints.p95_itl_ms if constraints else DEFAULT_ITL_SLO
 
     # --- 计算各信号 ---
-    ttft_violations = _count_consecutive_violations(
-        [r.p95_ttft_ms for r in telemetry], ttft_slo
+    # 「连续窗口」必须是时间上相邻的窗口：telemetry 中间若缺了若干窗口（采集
+    # 中断/导出漏行），把首尾相邻的记录当成连续窗口会高估证据时长（例如隔了
+    # 3 小时的 2 条记录 + 1 条记录被算成「持续违反 15 分钟」）。
+    windows = [window_index(r.timestamp) for r in telemetry]
+    ttft_violations = _trailing_streak(
+        windows, [r.p95_ttft_ms for r in telemetry], lambda v: v > ttft_slo
     )
-    itl_violations = _count_consecutive_violations(
-        [r.p95_itl_ms for r in telemetry], itl_slo
+    itl_violations = _trailing_streak(
+        windows, [r.p95_itl_ms for r in telemetry], lambda v: v > itl_slo
     )
     kv_utils = [r.kv_cache_utilization for r in telemetry]
     avg_kv = sum(kv_utils) / len(kv_utils)
     gpu_utils = [r.gpu_utilization for r in telemetry]
-    consecutive_low = _count_consecutive_below(gpu_utils, GPU_UTIL_LOW_THRESHOLD)
+    consecutive_low = _trailing_streak(
+        windows, gpu_utils, lambda v: v < GPU_UTIL_LOW_THRESHOLD
+    )
     total_oom = sum(r.oom_count for r in telemetry)
     # 队列深度趋势：持续增长佐证拥塞，用于提升扩容置信度
     queue_trend = analysis.get("queue_depth", {}).get("trend", "stable")
@@ -268,28 +279,59 @@ def decide_actions(
             )
             return [action]
 
+    # 走到这里说明本次没有任何操作（含被守卫压制的情况）。若信号已出现但连续
+    # 窗口数未达确认阈值，必须如实标记「确认中」：把 2 个连续违反窗口报成「部署
+    # 在可接受范围内」，等于用未确认的风险冒充健康。
+    if 0 < ttft_violations < CONSECUTIVE_WINDOWS_SCALE_UP:
+        analysis["pending_ttft_violations"] = ttft_violations
+    if 0 < itl_violations < CONSECUTIVE_WINDOWS_SCALE_UP:
+        analysis["pending_itl_violations"] = itl_violations
+    if 0 < consecutive_low < CONSECUTIVE_WINDOWS_SCALE_DOWN:
+        analysis["pending_low_util_windows"] = consecutive_low
+
     return []
 
 
-def _count_consecutive_violations(values: list[float], threshold: float) -> int:
-    """从末尾计算连续超过阈值的窗口数."""
-    count = 0
-    for v in reversed(values):
-        if v > threshold:
-            count += 1
-        else:
-            break
-    return count
+def dedupe_same_window(
+    telemetry: list[TelemetryRecord],
+) -> tuple[list[TelemetryRecord], int]:
+    """把同一 5 分钟窗口内的多条记录合并为最新一条（输入已按真实时刻升序）.
+
+    telemetry 每条记录代表一个 5 分钟窗口，扩容需 3 个连续窗口、缩容需 5 个连续
+    窗口。导出重试/重复采集会把同一窗口写成多行：若按行计数，一次观测就能凑满
+    「多个连续窗口」，绕过防震荡机制并给出错误的扩缩容建议。
+
+    返回去重后的列表（保持窗口升序）与被合并的条数，供调用方如实披露。
+    """
+    if not telemetry:
+        return telemetry, 0
+    by_window: dict[int, TelemetryRecord] = {}
+    for record in telemetry:
+        by_window[window_index(record.timestamp)] = record
+    merged = len(telemetry) - len(by_window)
+    if not merged:
+        return telemetry, 0
+    return list(by_window.values()), merged
 
 
-def _count_consecutive_below(values: list[float], threshold: float) -> int:
-    """从末尾计算连续低于阈值的窗口数."""
+def _trailing_streak(
+    windows: list[int], values: list[float], is_match: Callable[[float], bool]
+) -> int:
+    """从末尾统计「连续的窗口」中满足条件的长度.
+
+    连续窗口必须是窗口序号相邻（步长 1）：telemetry 中间缺窗口（采集中断、导出
+    漏行）时，两侧记录在列表里相邻但时间上并不连续，按行计数会把间断的证据拼成
+    「持续 N 个窗口」，从而在证据不足时触发扩缩容。
+    """
     count = 0
-    for v in reversed(values):
-        if v < threshold:
-            count += 1
-        else:
+    previous_window: int | None = None
+    for window, value in zip(reversed(windows), reversed(values), strict=True):
+        if not is_match(value):
             break
+        if previous_window is not None and previous_window - window > 1:
+            break
+        count += 1
+        previous_window = window
     return count
 
 

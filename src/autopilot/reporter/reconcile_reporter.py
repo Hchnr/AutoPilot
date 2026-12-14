@@ -67,6 +67,17 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 "were used. Any violation/action below is judged against these "
                 "assumed thresholds, not your actual SLO — verify before acting."
             )
+        # 同一窗口的重复行被合并：连续窗口确认按「窗口」计数，重复行会让一次观测
+        # 看起来像多个连续窗口，需说明实际参与判定的窗口数小于原始行数。
+        merged_windows = analysis.get("duplicate_windows_merged", 0)
+        if merged_windows:
+            lines.append(
+                f"- ⚠️ **Duplicate telemetry merged**: {merged_windows} record(s) fell in "
+                "the same 5-minute window as a newer record and were dropped before "
+                "decision-making. Consecutive-window confirmation counts windows, not "
+                "rows — keeping them would let one observation count as several "
+                "consecutive windows."
+            )
     lines.append("")
 
     # Current Plan
@@ -138,6 +149,29 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                     "already at a single replica.** Scale-down is not possible; "
                     "evaluate a smaller/cheaper GPU pool manually if cost savings "
                     "matter. This is not a statement that the deployment is healthy.\n"
+                )
+                noticed = True
+            # 信号已出现但连续窗口数未达确认阈值：未确认 ≠ 健康。
+            for key, metric, need in (
+                ("pending_ttft_violations", "TTFT", 3),
+                ("pending_itl_violations", "ITL", 3),
+            ):
+                windows_seen = analysis.get(key, 0)
+                if windows_seen:
+                    lines.append(
+                        f"**{metric} SLO violated for {windows_seen} consecutive "
+                        f"window(s), below the {need}-window confirmation threshold.** "
+                        "No action this cycle — observation continues. This is not a "
+                        "statement that the deployment is healthy.\n"
+                    )
+                    noticed = True
+            pending_low = analysis.get("pending_low_util_windows", 0)
+            if pending_low:
+                lines.append(
+                    f"**GPU utilization low for {pending_low} consecutive window(s), "
+                    "below the 5-window confirmation threshold.** No scale-down this "
+                    "cycle — observation continues. This is not a statement that the "
+                    "deployment is healthy.\n"
                 )
                 noticed = True
             if not noticed:

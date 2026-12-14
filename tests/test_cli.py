@@ -126,6 +126,80 @@ class TestCli:
         assert "无需调整" in result.output
         assert "无可用 telemetry 数据" not in result.output
 
+    def test_reconcile_duplicate_window_rows_disclosed(self, tmp_path):
+        """回归: 同一 5 分钟窗口的重复行只按 1 个窗口计数，并披露合并条数.
+
+        此前按行计数：3 行同一窗口的违反记录会凑满「3 个连续窗口」，直接产出
+        错误的调整建议（日志还声称「连续违反 3 个窗口」）。
+        """
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:0{i}:00Z", '
+                '"request_rate": 15.0, "queue_depth": 3, '
+                '"p95_ttft_ms": 900, "p95_itl_ms": 20, '
+                '"gpu_utilization": 0.5, "kv_cache_utilization": 0.5, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i in range(3)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "合并了 2 条" in result.output
+        assert "建议操作" not in result.output
+        assert "可接受范围" not in result.output
+
+    def test_reconcile_pending_violation_reports_not_healthy(self, tmp_path):
+        """回归: 连续违反未达 3 窗确认阈值时，不得报「部署在可接受范围内」."""
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 15.0, "queue_depth": 3, '
+                '"p95_ttft_ms": 900, "p95_itl_ms": 20, '
+                '"gpu_utilization": 0.5, "kv_cache_utilization": 0.5, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i in range(2)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "已连续 2 个窗口违反 TTFT" in result.output
+        assert "未达 3 窗口确认阈值" in result.output
+        assert "可接受范围" not in result.output
+
     def test_reconcile_cooldown_suppressed_reports_not_healthy(self, tmp_path):
         """回归: 同一批违反 SLO 的 telemetry 第二次因冷却被压制时，不得报「可接受范围」."""
         plan_out = tmp_path / "plan"

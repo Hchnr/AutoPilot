@@ -40,6 +40,12 @@ Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。�
 >
 > **阈值来源必须透明。** 退化为内置默认时，CLI 与 `decision_log.md` 会显式告警「本次使用内置默认阈值」，因为此时对「SLO 违反」的判定基于假设的 800/45ms——若部署真实 SLO 更宽松（如 2000ms），正常窗口会被误判为违反并给出错误扩容建议，需人工复核后再执行。`analysis_summary.slo_source` 取值 `explicit`/`snapshot`/`default` 供输出层区分。
 
+> **「连续窗口」按窗口计数，而非按行计数。** telemetry 每行代表一个 5 分钟窗口：
+>
+> - 同一窗口内的多行记录（导出重试/重复采集）只保留**最新**一行，合并条数写入 `analysis_summary.duplicate_windows_merged`，并在 CLI 与 `decision_log.md` 显式提示。否则一次观测就能凑满「3 个连续窗口」，绕过防震荡确认。
+> - 只有窗口序号**相邻**（步长 1）才计入连续窗口。中间缺窗口（采集中断、漏行）会中断连续计数，避免把相隔数小时的记录拼接成「持续违反 15 分钟」。
+> - 信号已出现但连续窗口数未达确认阈值时，输出层标记为「确认中」（`pending_ttft_violations` / `pending_itl_violations` / `pending_low_util_windows`），既不操作，也不声称部署健康。
+
 ### 操作映射
 
 ```

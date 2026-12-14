@@ -433,6 +433,63 @@ class TestGoldenOutputs:
             )
 
 
+class TestDuplicateTelemetryWindows:
+    """同一窗口的重复 telemetry 行：只保留最新一条并如实披露."""
+
+    SCENARIO = EXAMPLES_DIR / "scenario_1_customer_service"
+
+    def test_duplicate_rows_merged_and_disclosed(self, tmp_path):
+        """回归: 3 行落在同一窗口时只算 1 个窗口，输出需披露合并条数.
+
+        此前按行计数，一次观测即可凑满「3 个连续窗口」并给出错误的调整建议，
+        日志还会声称「连续违反 3 个窗口」。
+        """
+        plan_out = tmp_path / "plan"
+        plan_workflow(
+            model_path=str(self.SCENARIO / "model.yaml"),
+            cluster_path=str(self.SCENARIO / "cluster.yaml"),
+            backends_path=str(self.SCENARIO / "backends.yaml"),
+            traffic_path=str(self.SCENARIO / "traffic.jsonl"),
+            profiles_path=str(self.SCENARIO / "runtime_profiles.yaml"),
+            slo_path=str(self.SCENARIO / "slo.yaml"),
+            output_dir=str(plan_out),
+        )
+
+        record = {
+            "request_rate": 10.0,
+            "queue_depth": 0,
+            "p95_ttft_ms": 900,
+            "p95_itl_ms": 20,
+            "gpu_utilization": 0.5,
+            "kv_cache_utilization": 0.5,
+            "oom_count": 0,
+            "error_rate": 0.0,
+        }
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "".join(
+                json.dumps({"timestamp": stamp, **record}) + "\n"
+                for stamp in [
+                    "2026-06-20T10:00:00Z",
+                    "2026-06-20T10:01:00Z",
+                    "2026-06-20T10:02:00Z",
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        recon_out = tmp_path / "recon"
+        result = reconcile_workflow(
+            plan_path=str(plan_out / "deployment_plan.yaml"),
+            telemetry_path=str(telemetry),
+            output_dir=str(recon_out),
+        )
+        assert result.actions == []
+        assert result.analysis_summary["duplicate_windows_merged"] == 2
+        log = (recon_out / "decision_log.md").read_text(encoding="utf-8")
+        assert "Duplicate telemetry merged" in log
+
+
 class TestMemoryDetailsReportsPP:
     """验证: 报告中的单卡权重显存计入 PP（pp>1 时不应按 pp=1 高估）."""
 

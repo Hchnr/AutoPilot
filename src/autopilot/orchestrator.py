@@ -24,7 +24,11 @@ from autopilot.models import PlanResult, ReconcileResult
 from autopilot.planner.candidate_generator import generate_candidates
 from autopilot.planner.scorer import score_and_rank
 from autopilot.reconciler.analyzer import analyze_telemetry
-from autopilot.reconciler.decision_engine import decide_actions, is_error_rate_elevated
+from autopilot.reconciler.decision_engine import (
+    decide_actions,
+    dedupe_same_window,
+    is_error_rate_elevated,
+)
 from autopilot.reconciler.safeguards import SafeguardEngine
 from autopilot.reconciler.state import (
     load_last_action_window,
@@ -193,6 +197,7 @@ def reconcile_workflow(
     # 1. 加载输入
     current_plan = load_deployment_plan(plan_path)
     telemetry = load_telemetry(telemetry_path)
+    telemetry, duplicate_windows = dedupe_same_window(telemetry)
 
     # SLO 阈值：显式文件 > plan 快照 > 默认
     constraints = None
@@ -212,6 +217,10 @@ def reconcile_workflow(
     # （800/45ms）。若部署真实 SLO 更宽松（如 2000ms），会把正常窗口误判为违反
     # 并给出错误扩容建议。输出层据此显式声明「阈值来自内置默认」，供人工复核。
     analysis["slo_source"] = slo_source
+    # 同一窗口的重复行被合并时如实披露：会被计入「连续窗口」判断的观测变少，
+    # 运维需要知道实际证据窗口数而不是原始行数。
+    if duplicate_windows:
+        analysis["duplicate_windows_merged"] = duplicate_windows
 
     # 3. 跨周期状态：回填上次操作窗口，实现 cooldown
     output = _prepare_output_dir(output_dir)

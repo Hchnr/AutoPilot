@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 454 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 461 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -25,7 +25,7 @@ python -m mypy  # 类型检查门禁
 | SLO 判断 | test_scorer | 硬约束过滤、延迟 margin 计算 |
 | 方案排序 | test_scorer | 成本排序、不同目标权重差异、精度理由按实际精度表述 |
 | Profile 缺失降级 | test_profile_lookup + test_reporter | 精确/插值/缩放/默认四级；source→confidence 映射与文档一致；「无匹配 profile」默认运行时开销与全局默认同源、通信惩罚与 `DEFAULT_COMMUNICATION_PENALTY` 同源；TP 插值的通信惩罚取两档较大值（不比任一实测档乐观）；跨 GPU 缩放基准在 TP 距离并列时取吞吐最低者（保守）；决策报告的置信度说明区分「本卡插值」与「跨卡缩放」两种来源 |
-| 连续窗口判断 | test_reconciler | 精确边界（2 窗口不触发、3 窗口触发）；防震荡文档示例序列与操作映射一致；ITL 达并发下限时扩容 |
+| 连续窗口判断 | test_reconciler | 精确边界（2 窗口不触发、3 窗口触发）；防震荡文档示例序列与操作映射一致；ITL 达并发下限时扩容；连续窗口按「窗口」计数：同窗口重复行只算 1 窗、缺窗口中断连续、未达阈值标记「确认中」而非报健康 |
 | Cooldown 和防震荡 | test_safeguards + test_e2e | 冷却期阻断、单次单操作、跨周期状态 |
 | 跨周期状态文件健壮性 | test_reconciler + test_e2e | 损坏/非 dict/非数值状态文件优雅降级；状态文件路径为目录时写入转清晰错误；输出目录产物集合与 README 清单一致（有操作 3 个文件、无操作 2 个文件） |
 | 决策优先级与 SLO 同源 | test_reconciler | OOM 优先、自定义 SLO 阈值、风险分级单一来源、OOM/KV 临界在并发下限时升级为降 KV/换池（不静默无操作）；达 GPU 上限时 TP 为偶数才减半，奇数 TP 改换池（避免给出 KV head 无法均分的非法 TP）；换池建议的 reason 引用生效 KV dtype（int4/int8/fp8），不误称 fp8 |
@@ -33,7 +33,7 @@ python -m mypy  # 类型检查门禁
 | 不可操作信号披露 | test_reconciler + test_reporter + test_cli | KV 偏高但 dtype 已最低占用、GPU 低利用但副本数已为 1 时标记而非静默；两标记可同时成立且 CLI/decision_log 逐条输出，不合并也不退化为「可接受范围」；错误率偏高/冷却期压制等提示彼此独立，可同时输出（错误率 37% + KV 92% 时 KV 容量风险不被吞掉） |
 | 阈值来源透明 | test_cli + test_e2e + test_reporter | 无 --slo/快照时标记 slo_source=default 并告警；有快照时标记 snapshot 不告警 |
 | 高风险操作识别 | test_safeguards + test_cli | 各类操作风险分级；需重启的操作在 CLI 摘要与 decision_log.md 两处都点明（热更新的 scale 操作不出现该标记） |
-| CLI 入口 | test_cli | version/plan(dry-run)/reconcile/错误输入/输出路径为文件或不可写目录/空 telemetry 区分「无数据」与「无需调整」/冷却期压制不报「可接受范围」/错误率偏高不报「可接受范围」 |
+| CLI 入口 | test_cli | version/plan(dry-run)/reconcile/错误输入/输出路径为文件或不可写目录/空 telemetry 区分「无数据」与「无需调整」/冷却期压制不报「可接受范围」/错误率偏高不报「可接受范围」/同一窗口重复行时披露合并条数且不误报调整/未达确认阈值报「确认中」不报「可接受范围」 |
 | 输入读取失败路径 | test_loader + test_reconciler | 目录/非法 JSONL 行/非 UTF-8 编码（GBK、二进制垃圾）传入时抛 InputLoadError，CLI 无 traceback；UTF-16/UTF-32 BOM 报错时点名具体编码并提示另存为 UTF-8；UTF-8 BOM 与 `\r` 单换行被容忍且 YAML/JSONL 行为一致；状态文件被写坏成非 UTF-8 时按无历史状态降级 |
 | 非有限数值拒绝 | test_loader | telemetry/SLO/cluster/profile 的 ±Inf/NaN 在加载期拒绝，避免污染分析摘要与硬约束 |
 | 未知字段拒绝 | test_loader | 外部输入模型（含 reconcile 的 deployment_plan）字段名拼写偏差在加载期拒绝，避免静默回退默认值 |
@@ -184,6 +184,10 @@ python -m mypy  # 类型检查门禁
 | `test_four_windows_low_util_no_scale_down` | 4 个窗口低利用率 → 不触发缩容（阈值为 5）|
 | `test_five_windows_low_util_triggers_scale_down` | 5 个窗口低利用率 → 触发缩容 |
 | `test_interrupted_violation_resets_counter` | 中间正常窗口重置连续计数 |
+| `test_duplicate_rows_in_one_window_do_not_confirm` | 同一 5 分钟窗口内的 3 行记录只算 1 个窗口，不触发调整（重复行不能凑满「3 个连续窗口」）|
+| `test_window_gap_breaks_consecutive_streak` | 中间缺窗口（10:00 与 13:00/13:05）不拼成连续违反，仅计 2 窗口 |
+| `test_contiguous_windows_still_confirm` | 真正相邻的 3 个窗口仍按原逻辑触发（对照用例）|
+| `test_pending_violation_flagged_instead_of_healthy` | 未达确认阈值时标记 `pending_ttft_violations`，报告写「确认中」而非「无需调整」|
 
 **验证思路**: 在精确边界上测试（N-1 不触发、N 触发），确认连续性检查正确。
 

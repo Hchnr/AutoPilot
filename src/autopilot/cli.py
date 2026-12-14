@@ -122,6 +122,14 @@ def reconcile(plan_path, telemetry, slo_path, output):
             "⚠️ 未找到 --slo 文件或 plan 快照：本次使用内置默认阈值"
             "（TTFT 800ms / ITL 45ms）。以下判定基于假设阈值，请核对实际 SLO。"
         )
+    # 同一 5 分钟窗口的重复记录会被合并（连续窗口确认按窗口计数）：必须显式告知，
+    # 否则原始行数与实际参与判定的窗口数不一致，运维会误以为证据窗口更多。
+    merged_windows = result.analysis_summary.get("duplicate_windows_merged", 0)
+    if merged_windows:
+        click.echo(
+            f"⚠️ 合并了 {merged_windows} 条与同窗口更新记录重复的 telemetry："
+            "每个 5 分钟窗口仅按最新一条计入「连续窗口」，避免一次观测被误当成多个窗口。"
+        )
     if not result.actions:
         # 区分「无数据」「被冷却期压制」「错误率异常」「有信号但无自动手段」
         # 「数据正常」多种情况：零 telemetry 时声称部署在可接受范围内是从零证据
@@ -158,6 +166,25 @@ def reconcile(plan_path, telemetry, slo_path, output):
                 click.echo(
                     "⚠️ GPU 利用率持续偏低，但副本数已为 1，无法进一步缩容："
                     "如需节省成本请人工评估更换更小的 GPU 池。"
+                )
+                noticed = True
+            # 信号已出现但连续窗口数未达确认阈值：既不能操作，也不能声称健康。
+            for key, metric, need in (
+                ("pending_ttft_violations", "TTFT", 3),
+                ("pending_itl_violations", "ITL", 3),
+            ):
+                windows_seen = summary.get(key, 0)
+                if windows_seen:
+                    click.echo(
+                        f"⚠️ 已连续 {windows_seen} 个窗口违反 {metric} SLO，"
+                        f"未达 {need} 窗口确认阈值：本次不操作，继续观察。"
+                    )
+                    noticed = True
+            pending_low = summary.get("pending_low_util_windows", 0)
+            if pending_low:
+                click.echo(
+                    f"已连续 {pending_low} 个窗口 GPU 利用率偏低，"
+                    "未达 5 窗口确认阈值：本次不缩容，继续观察。"
                 )
                 noticed = True
             if not noticed:

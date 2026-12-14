@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from autopilot.models import DeploymentPlan
+from autopilot.models import DeploymentPlan, ReconcileResult
 from autopilot.models.slo import SloConstraints
 from autopilot.models.telemetry import TelemetryRecord
 from autopilot.orchestrator import _atomic_write_text
@@ -17,6 +17,7 @@ from autopilot.reconciler.state import (
     save_last_action_window,
     window_index,
 )
+from autopilot.reporter.reconcile_reporter import generate_reconcile_report
 
 
 @pytest.fixture
@@ -984,3 +985,82 @@ class TestAtomicWriteGuard:
         """目标目录不存在时写入失败，须抛 ValueError 而非裸 OSError."""
         with pytest.raises(ValueError, match="写入文件失败"):
             _atomic_write_text(Path("/nonexistent_dir_xyz_no_perm/f.md"), "x")
+
+
+class TestWindowGranularity:
+    """「连续窗口」按窗口计数：重复行不能凑数，缺窗口也不能拼成连续."""
+
+    def _records(self, stamps: list[str], ttft: float = 920) -> list[TelemetryRecord]:
+        return [
+            TelemetryRecord(
+                timestamp=stamp,
+                request_rate=10.0,
+                queue_depth=5,
+                p95_ttft_ms=ttft,
+                p95_itl_ms=30,
+                gpu_utilization=0.6,
+                kv_cache_utilization=0.7,
+            )
+            for stamp in stamps
+        ]
+
+    def test_duplicate_rows_in_one_window_do_not_confirm(self, current_plan):
+        """回归: 同一 5 分钟窗口内 3 行记录只算 1 个窗口，不触发调整.
+
+        导出重试会把同一窗口写成多行；按行计数会让一次观测凑满「3 个连续窗口」，
+        绕过防震荡确认并产出错误的扩缩容建议。
+        """
+        telemetry = self._records(
+            [
+                "2026-06-20T10:00:00Z",
+                "2026-06-20T10:01:00Z",
+                "2026-06-20T10:02:00Z",
+            ]
+        )
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert actions == []
+        assert analysis["pending_ttft_violations"] == 1
+
+    def test_window_gap_breaks_consecutive_streak(self, current_plan):
+        """回归: 中间缺窗口时不能把两侧记录拼成「连续违反」."""
+        telemetry = self._records(
+            [
+                "2026-06-20T10:00:00Z",
+                "2026-06-20T13:00:00Z",
+                "2026-06-20T13:05:00Z",
+            ]
+        )
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert actions == []
+        assert analysis["pending_ttft_violations"] == 2
+
+    def test_contiguous_windows_still_confirm(self, current_plan):
+        """对照: 真正相邻的 3 个窗口仍按原逻辑触发调整."""
+        telemetry = self._records(
+            [
+                "2026-06-20T13:00:00Z",
+                "2026-06-20T13:05:00Z",
+                "2026-06-20T13:10:00Z",
+            ]
+        )
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert "pending_ttft_violations" not in analysis
+
+    def test_pending_violation_flagged_instead_of_healthy(self, current_plan):
+        """回归: 未达确认阈值时标记「确认中」，输出层据此不声称部署健康."""
+        telemetry = self._records(
+            ["2026-06-20T13:00:00Z", "2026-06-20T13:05:00Z"]
+        )
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert actions == []
+        assert analysis["pending_ttft_violations"] == 2
+        report = generate_reconcile_report(
+            ReconcileResult(actions=[], analysis_summary=analysis, current_plan=current_plan.model_dump())
+        )
+        assert "below the 3-window confirmation threshold" in report
+        assert "No action needed" not in report
