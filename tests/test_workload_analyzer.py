@@ -125,6 +125,49 @@ class TestWorkloadAnalyzer:
         assert result.peak_rps < 20.0
         assert result.burst_ratio < 20.0
 
+    def test_short_trace_burst_is_detected(self):
+        """验证: 观测时长不足一个窗口（如 30s 压测）时仍能识别尖峰.
+
+        回归: 此前固定用 60s 做分母，30s 数据的窗口内请求数永远 ≤ 总数，peak 必然
+        低于 avg 并被 max(peak, avg) 兜底 —— 任何短 trace 的 burst_ratio 恒为 1.0，
+        「前 10% 时间打 10 倍流量」与完全均匀的 trace 得到完全相同的分析结果，
+        下游 burst 预留余量被静默取消。改为短 trace 用「时长/4」作窗口。
+        """
+        # 300 条请求，30s 内均匀分布 vs 全部挤在前 10% 时间
+        uniform = [
+            TrafficRecord(
+                timestamp_ms=int(i / 300 * 30_000), input_tokens=500, output_tokens=100
+            )
+            for i in range(300)
+        ]
+        spiky = [
+            TrafficRecord(
+                timestamp_ms=int((i / 300) ** 10 * 30_000),
+                input_tokens=500,
+                output_tokens=100,
+            )
+            for i in range(300)
+        ]
+        uniform_result = analyze_workload(uniform)
+        spiky_result = analyze_workload(spiky)
+
+        # 均匀流量不应因窗口变小而凭空出现突发
+        assert uniform_result.burst_ratio < 1.2
+        assert spiky_result.burst_ratio > 2.0
+        assert spiky_result.peak_rps > uniform_result.peak_rps * 2
+
+    def test_long_trace_keeps_one_minute_window(self):
+        """验证: 观测时长 ≥ 60s 时窗口口径不变（仍按整 60s 归一化）."""
+        # 600s 内均匀 600 条 = 1 RPS；滑动窗口内约 60 条 / 60s ≈ 1 RPS
+        records = [
+            TrafficRecord(timestamp_ms=i * 1_000, input_tokens=100, output_tokens=50)
+            for i in range(600)
+        ]
+        result = analyze_workload(records)
+        assert result.avg_rps == pytest.approx(1.0, rel=1e-2)
+        assert result.peak_rps == pytest.approx(1.0, rel=0.05)
+        assert result.burst_ratio < 1.1
+
     def test_time_pattern_detects_peak(self):
         """验证: 明显峰谷流量能识别出时间模式，且峰谷值口径一致."""
         records = []

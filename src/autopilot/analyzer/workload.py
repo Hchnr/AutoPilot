@@ -63,8 +63,19 @@ def _compute_rps(records: list[TrafficRecord], window_ms: int = 60_000) -> dict:
 
     avg_rps = len(records) / duration_s
 
+    # 观测时长比一个窗口还短时（如 30s 的压测数据），若仍按整 60s 做分母，窗口内
+    # 请求数永远 ≤ 总请求数，peak 必然低于 avg 并被 max(peak, avg) 兜底 —— 于是
+    # 任何短 trace 的 burst_ratio 恒为 1.0，尖峰信号整体消失（与「尖峰 10 倍流量」
+    # 的实际输入矛盾）。此时把窗口退化为「观测时长的 1/4」（至少 1s），保证短 trace
+    # 上仍有 4 个窗口可比较；均匀流量下每窗请求数也是 1/4，peak 仍等于 avg，不会
+    # 凭空造出突发。
+    duration_ms = max_ts - min_ts
+    effective_window_ms = window_ms
+    if duration_ms < window_ms:
+        effective_window_ms = max(1000, duration_ms // 4)
+
     # 固定时长滑动窗口峰值，口径与文档一致（窗口内请求数 / 窗口时长）
-    peak_rps = max(_max_window_rps(timestamps, window_ms), avg_rps)
+    peak_rps = max(_max_window_rps(timestamps, effective_window_ms), avg_rps)
     burst_ratio = peak_rps / avg_rps if avg_rps > 0 else 1.0
 
     return {"avg_rps": avg_rps, "peak_rps": peak_rps, "burst_ratio": burst_ratio}
