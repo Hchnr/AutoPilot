@@ -61,6 +61,39 @@ class TestCli:
         assert not out.exists()
         assert "dry-run" in result.output
 
+    def test_plan_reports_exact_confidence(self, tmp_path):
+        """回归: 终端摘要必须给出推荐方案置信度，精确匹配时说明画像来源."""
+        out = tmp_path / "plan"
+        result = CliRunner().invoke(main, _plan_args(str(out)))
+        assert result.exit_code == 0, result.output
+        # 示例场景的推荐组合（H800-80GB/vllm/fp8 tp=4）有精确画像
+        assert "推荐方案置信度: 1.00（精确匹配校准画像）" in result.output
+
+    def test_plan_flags_degraded_confidence(self, tmp_path):
+        """回归: 推荐方案建立在缩放/默认画像上时，终端要提示先压测验证.
+
+        此前置信度只写进 decision_report.md，终端只显示 score：精确匹配（1.0）与
+        保守默认（0.3）看起来同样权威，而后者意味着延迟/容量估算可能差数倍。
+        """
+        import yaml
+
+        profiles = yaml.safe_load((EXAMPLES / "runtime_profiles.yaml").read_text())
+        # 把 H800 的实测画像挪到另一张卡：H800 的查询只能走跨 GPU 缩放/保守默认
+        # （只改 H800，避免与已有的 L40S 条目撞成重复匹配键）
+        for profile in profiles["profiles"]:
+            if profile["gpu_type"] == "H800-80GB":
+                profile["gpu_type"] = "A100-80GB"
+        degraded = tmp_path / "runtime_profiles.yaml"
+        degraded.write_text(yaml.safe_dump(profiles, allow_unicode=True))
+
+        args = _plan_args(str(tmp_path / "plan"))
+        args[args.index("--profiles") + 1] = str(degraded)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        assert "推荐方案置信度: " in result.output
+        assert "精确匹配校准画像" not in result.output
+        assert "上线前请在目标卡压测验证" in result.output
+
     def test_reconcile_runs(self, tmp_path):
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))

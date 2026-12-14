@@ -6,6 +6,28 @@ import click
 
 from autopilot import __version__
 from autopilot.orchestrator import plan_workflow, reconcile_workflow
+from autopilot.reporter.plan_reporter import confidence_level
+
+#: 置信度档位 → 终端摘要里的画像来源说明（与报告 Confidence 一节同口径）
+_CONFIDENCE_NOTES = {
+    "exact": "精确匹配校准画像",
+    "interpolated": "画像由同卡实测档位插值/外推得到",
+    "scaled": "画像来自其他 GPU 类型的实测值按保守系数缩放",
+    "default": "无可用校准画像，估算基于保守默认值",
+}
+
+
+def _confidence_note(confidence: float) -> str:
+    """把置信度转成一句可执行的说明.
+
+    非精确匹配时追加验证建议：终端只显示 score 时，1.0 与 0.3 看起来同样权威，
+    而后者意味着延迟/容量估算可能差数倍，直接按它下单容易买错卡数。
+    """
+    level = confidence_level(confidence)
+    note = _CONFIDENCE_NOTES[level]
+    if level != "exact":
+        note += "；估算依据见决策报告 Confidence 一节，上线前请在目标卡压测验证"
+    return note
 
 
 @click.group()
@@ -77,6 +99,9 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
         f"PP={rec.pipeline_parallel} precision={rec.precision} "
         f"replicas={rec.replicas} (score={rec.score:.3f})"
     )
+    # 置信度此前只写进 decision_report.md：终端摘要只给 score，精确匹配（1.0）与
+    # 保守默认（0.3）看起来同样权威，而后者意味着延迟/容量估算可能差数倍。
+    click.echo(f"推荐方案置信度: {rec.confidence:.2f}（{_confidence_note(rec.confidence)}）")
     if dry_run:
         click.echo("dry-run: 未写入任何文件")
     else:

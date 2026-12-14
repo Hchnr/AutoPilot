@@ -12,6 +12,7 @@ from autopilot.models import (
 from autopilot.models.telemetry import ReconcileAction, ReconcileResult
 from autopilot.reporter.plan_reporter import (
     _describe_tradeoff,
+    confidence_level,
     generate_plan_report,
 )
 from autopilot.reporter.reconcile_reporter import generate_reconcile_report
@@ -605,3 +606,19 @@ class TestReconcileReporter:
         assert "to ``" not in report
         assert "manual selection" in report
         assert "h800-sxm" in report
+
+
+def test_confidence_level_matches_profile_lookup_sources():
+    """回归: 置信度档位与 ProfileLookup 的 source/confidence 一一对应.
+
+    报告文案与 CLI 摘要共用该映射：两处各写一份 0.8/0.6/0.4 时，调阈值必然漏改
+    一处，终端与报告会对同一份方案给出不同档位。
+    """
+    assert confidence_level(1.0) == "exact"  # 精确匹配
+    assert confidence_level(0.7) == "interpolated"  # 同卡插值
+    assert confidence_level(0.5) == "scaled"  # 跨 GPU 缩放
+    assert confidence_level(0.3) == "default"  # 保守默认
+    # 边界值归入更高一档，避免 0.8/0.6/0.4 恰好落在低档
+    assert confidence_level(0.8) == "exact"
+    assert confidence_level(0.6) == "interpolated"
+    assert confidence_level(0.4) == "scaled"

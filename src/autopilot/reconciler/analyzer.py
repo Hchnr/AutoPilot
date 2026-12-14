@@ -77,12 +77,6 @@ def analyze_telemetry(records: list[TelemetryRecord]) -> dict:
     }
 
 
-# 趋势用前后两段均值比较，样本太少时比较没有意义（1 个窗口连前后段都切不出来，
-# 2 个窗口各段只有 1 个点，任何抖动都会被读成趋势）。此时报告必须写「不判定」，
-# 而不是给出一个看起来确定的 stable。
-MIN_TREND_SAMPLES = 3
-
-
 def _trend(values: list[float]) -> str:
     """简单趋势判断；样本不足时返回 ``unknown``."""
     if len(values) < MIN_TREND_SAMPLES:

@@ -9,6 +9,24 @@ from autopilot.models import (
 )
 
 
+def confidence_level(confidence: float) -> str:
+    """把方案置信度映射到与 ProfileLookup 来源一致的四档.
+
+    ``exact``（精确匹配 / 1.0）、``interpolated``（同卡插值或外推 / 0.7）、
+    ``scaled``（跨 GPU 缩放 / 0.5）、``default``（保守默认 / 0.3）。
+
+    报告文案与 CLI 摘要共用这一处阈值：两边各写一份 0.8/0.6/0.4 时，调阈值必然
+    漏改一处，终端和报告会对同一份方案给出不同档位。
+    """
+    if confidence >= 0.8:
+        return "exact"
+    if confidence >= 0.6:
+        return "interpolated"
+    if confidence >= 0.4:
+        return "scaled"
+    return "default"
+
+
 def generate_plan_report(
     result: PlanResult,
     workload: WorkloadSummary,
@@ -185,16 +203,17 @@ def generate_plan_report(
 
     # Confidence Assessment
     lines.append("## Confidence Assessment\n")
-    if plan.confidence >= 0.8:
+    level = confidence_level(plan.confidence)
+    if level == "exact":
         lines.append(
             f"- **High confidence** ({plan.confidence:.2f}): Profile data available for this configuration"
         )
-    elif plan.confidence >= 0.6:
+    elif level == "interpolated":
         lines.append(
             f"- **Medium confidence** ({plan.confidence:.2f}): Profile interpolated "
             "or extrapolated from this GPU's measured profiles"
         )
-    elif plan.confidence >= 0.4:
+    elif level == "scaled":
         # 0.5 来自跨 GPU 类型缩放（ProfileLookup 的 scaled 级）：数字是别的 GPU 的
         # 实测值乘以保守惩罚，此前统称「interpolated from similar configurations」，
         # 会让读者以为数据来自同款 GPU 的插值。
