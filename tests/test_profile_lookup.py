@@ -134,6 +134,45 @@ class TestProfileLookup:
         assert result.profile.communication_penalty == DEFAULT_COMMUNICATION_PENALTY
         assert result.profile.communication_penalty["pcie"] == 1.35
 
+    def test_interpolated_penalty_is_not_optimistic(self):
+        """回归: TP 插值后通信惩罚取两档较大值，不得比任一实测档更乐观.
+
+        此前整体套装取下档，当两档 profile 声明的 pcie 惩罚不同（1.33 vs 1.4）时，
+        插值结果会比上档更乐观，延迟被系统性低估。
+        """
+        lookup = ProfileLookup(
+            profiles=ProfilesConfig(
+                profiles=[
+                    RuntimeProfile(
+                        gpu_type="H800-80GB",
+                        backend="vllm",
+                        precision="bf16",
+                        tp=4,
+                        maximum_prefill_tokens_per_second=10000.0,
+                        maximum_decode_tokens_per_second=2000.0,
+                        base_ttft_ms=200.0,
+                        base_itl_ms=20.0,
+                        communication_penalty={"nvlink": 1.0, "pcie": 1.33},
+                    ),
+                    RuntimeProfile(
+                        gpu_type="H800-80GB",
+                        backend="vllm",
+                        precision="bf16",
+                        tp=8,
+                        maximum_prefill_tokens_per_second=18000.0,
+                        maximum_decode_tokens_per_second=3600.0,
+                        base_ttft_ms=180.0,
+                        base_itl_ms=18.0,
+                        communication_penalty={"nvlink": 1.0, "pcie": 1.4},
+                    ),
+                ]
+            )
+        )
+        result = lookup.lookup("H800-80GB", "vllm", "bf16", 6)
+        assert result.source == "interpolated"
+        assert result.profile.communication_penalty["pcie"] == 1.4
+        assert result.profile.communication_penalty["nvlink"] == 1.0
+
     def test_empty_profiles(self):
         """验证: 空 profile 列表不崩溃."""
         lookup = ProfileLookup(profiles=ProfilesConfig(profiles=[]))

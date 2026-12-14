@@ -171,7 +171,17 @@ class ProfileLookup:
                 + ratio
                 * (upper.runtime_memory_overhead_gb - lower.runtime_memory_overhead_gb)
             ),
-            communication_penalty=lower.communication_penalty,
+            # 通信惩罚按「拓扑取两档较大值」合并：此前整体取下档，若两档 profile
+            # 声明的惩罚不同（如 pcie 1.33 与 1.4），插值结果会比上档更乐观，
+            # 延迟被系统性低估。插值不应优于任一实测档位。
+            communication_penalty={
+                key: max(
+                    lower.communication_penalty.get(key, 0.0),
+                    upper.communication_penalty.get(key, 0.0),
+                )
+                for key in lower.communication_penalty.keys()
+                | upper.communication_penalty.keys()
+            },
         )
 
     def _scale_tp(self, base: RuntimeProfile, target_tp: int) -> RuntimeProfile:

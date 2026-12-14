@@ -180,7 +180,7 @@ for gpu_pool in cluster.gpu_pools:
 
 **置信度标注**（`ProfileLookupResult.source` 的实际取值与置信度）:
 - `exact`: 精确匹配 profile（confidence = 1.0）
-- `interpolated`: 同 GPU/后端/精度下按 TP 插值或缩放（confidence = 0.7）
+- `interpolated`: 同 GPU/后端/精度下按 TP 插值或缩放（confidence = 0.7；通信惩罚按拓扑取两档较大值，插值结果不会比任一实测档更乐观）
 - `scaled`: 跨 GPU 类型保守缩放（confidence = 0.5）
 - `default`: 完全无数据，使用保守默认值（confidence = 0.3）
 
