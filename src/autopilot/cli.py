@@ -139,66 +139,8 @@ def reconcile(plan_path, telemetry, slo_path, output):
             f"（{result.analysis_summary.get('current_window')}）：已忽略该历史状态，"
             "本次冷却期不生效，可能与上次操作重复——请核对时钟与 telemetry 顺序。"
         )
-    if not result.actions:
-        # 区分「无数据」「被冷却期压制」「错误率异常」「有信号但无自动手段」
-        # 「数据正常」多种情况：零 telemetry 时声称部署在可接受范围内是从零证据
-        # 得出的结论；有触发信号但被 cooldown 压制、或信号因配置已达边界而无法
-        # 自动执行时同理，都不是「健康」的证据。
-        #
-        # 这些提示彼此独立：错误率异常、KV 偏高不可缓解、低利用不可缩容可以
-        # 同时成立，必须全部输出。此前用 elif 串联，错误率偏高会把「KV 已 92%
-        # 但无自动缓解手段」的容量风险整条吞掉，运维只看到错误率。
-        summary = result.analysis_summary
-        if summary.get("status") == "no_data":
-            click.echo("无可用 telemetry 数据：无法判断是否需要调整。")
-        else:
-            noticed = False
-            if summary.get("cooldown_blocked"):
-                click.echo(
-                    "检测到需调整的信号，但处于上次操作的冷却期内：本次不操作，后续周期重试。"
-                )
-                noticed = True
-            if summary.get("error_rate_elevated"):
-                click.echo(
-                    "延迟指标正常，但错误率偏高：无自动配置操作建议，请排查应用层/上游故障。"
-                )
-                noticed = True
-            if summary.get("kv_high_unactionable"):
-                kv_avg = summary.get("kv_cache_utilization", {}).get("avg", 0)
-                click.echo(
-                    f"⚠️ KV cache 利用率持续偏高（均值 {kv_avg:.0%}），但生效的 KV dtype "
-                    "已是最低占用，无自动可执行的缓解手段：请关注容量风险，"
-                    "必要时人工评估扩容或更换更大显存的 GPU 池。"
-                )
-                noticed = True
-            if summary.get("low_util_unactionable"):
-                click.echo(
-                    "⚠️ GPU 利用率持续偏低，但副本数已为 1，无法进一步缩容："
-                    "如需节省成本请人工评估更换更小的 GPU 池。"
-                )
-                noticed = True
-            # 信号已出现但连续窗口数未达确认阈值：既不能操作，也不能声称健康。
-            for key, metric, need in (
-                ("pending_ttft_violations", "TTFT", 3),
-                ("pending_itl_violations", "ITL", 3),
-            ):
-                windows_seen = summary.get(key, 0)
-                if windows_seen:
-                    click.echo(
-                        f"⚠️ 已连续 {windows_seen} 个窗口违反 {metric} SLO，"
-                        f"未达 {need} 窗口确认阈值：本次不操作，继续观察。"
-                    )
-                    noticed = True
-            pending_low = summary.get("pending_low_util_windows", 0)
-            if pending_low:
-                click.echo(
-                    f"已连续 {pending_low} 个窗口 GPU 利用率偏低，"
-                    "未达 5 窗口确认阈值：本次不缩容，继续观察。"
-                )
-                noticed = True
-            if not noticed:
-                click.echo("无需调整：当前部署在可接受范围内。")
-    else:
+    summary = result.analysis_summary
+    if result.actions:
         for action in result.actions:
             # change_gpu_pool 的目标池需人工选定，to_value 为空，避免打印成 "-> "
             if action.to_value == "" and action.from_value != "":
@@ -214,7 +156,80 @@ def reconcile(plan_path, telemetry, slo_path, output):
                 f"{change} "
                 f"(risk={action.risk_level}, confidence={action.confidence:.2f}{restart})"
             )
+        # 产出动作不代表其他异常消失（错误率 37% 时给出降并发建议，动作并不解决
+        # 请求失败），这些提示必须与动作同时输出。
+        _echo_unresolved_signals(summary, has_actions=True)
+    else:
+        # 区分「无数据」「被冷却期压制」「错误率异常」「有信号但无自动手段」
+        # 「数据正常」多种情况：零 telemetry 时声称部署在可接受范围内是从零证据
+        # 得出的结论；有触发信号但被 cooldown 压制、或信号因配置已达边界而无法
+        # 自动执行时同理，都不是「健康」的证据。
+        if summary.get("status") == "no_data":
+            click.echo("无可用 telemetry 数据：无法判断是否需要调整。")
+        elif not _echo_unresolved_signals(summary, has_actions=False):
+            click.echo("无需调整：当前部署在可接受范围内。")
     click.echo(f"输出目录: {output}")
+
+
+def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
+    """输出与「是否产出动作」无关的异常信号，返回是否输出了任何提示.
+
+    这些提示彼此独立、可以同时成立，必须全部输出：此前用 ``elif`` 串联，
+    错误率偏高会把「KV 已 92% 但无自动缓解手段」的容量风险整条吞掉。
+    它们也不能被同周期的动作掩盖——动作只针对延迟/SLO 信号。
+    """
+    noticed = False
+    if summary.get("cooldown_blocked"):
+        click.echo(
+            "检测到需调整的信号，但处于上次操作的冷却期内：本次不操作，后续周期重试。"
+        )
+        noticed = True
+    if summary.get("error_rate_elevated"):
+        err = summary.get("errors", {}).get("avg_error_rate", 0)
+        if has_actions:
+            click.echo(
+                f"⚠️ 错误率偏高（均值 {err:.0%}）：本次动作只针对延迟/SLO 信号，"
+                "并不解决请求失败，请排查应用层/上游故障。"
+            )
+        else:
+            click.echo(
+                "延迟指标正常，但错误率偏高：无自动配置操作建议，请排查应用层/上游故障。"
+            )
+        noticed = True
+    if summary.get("kv_high_unactionable"):
+        kv_avg = summary.get("kv_cache_utilization", {}).get("avg", 0)
+        click.echo(
+            f"⚠️ KV cache 利用率持续偏高（均值 {kv_avg:.0%}），但生效的 KV dtype "
+            "已是最低占用，无自动可执行的缓解手段：请关注容量风险，"
+            "必要时人工评估扩容或更换更大显存的 GPU 池。"
+        )
+        noticed = True
+    if summary.get("low_util_unactionable"):
+        click.echo(
+            "⚠️ GPU 利用率持续偏低，但副本数已为 1，无法进一步缩容："
+            "如需节省成本请人工评估更换更小的 GPU 池。"
+        )
+        noticed = True
+    # 信号已出现但连续窗口数未达确认阈值：既不能操作，也不能声称健康。
+    for key, metric, need in (
+        ("pending_ttft_violations", "TTFT", 3),
+        ("pending_itl_violations", "ITL", 3),
+    ):
+        windows_seen = summary.get(key, 0)
+        if windows_seen:
+            click.echo(
+                f"⚠️ 已连续 {windows_seen} 个窗口违反 {metric} SLO，"
+                f"未达 {need} 窗口确认阈值：本次不操作，继续观察。"
+            )
+            noticed = True
+    pending_low = summary.get("pending_low_util_windows", 0)
+    if pending_low:
+        click.echo(
+            f"已连续 {pending_low} 个窗口 GPU 利用率偏低，"
+            "未达 5 窗口确认阈值：本次不缩容，继续观察。"
+        )
+        noticed = True
+    return noticed
 
 
 if __name__ == "__main__":

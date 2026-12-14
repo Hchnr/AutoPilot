@@ -495,6 +495,63 @@ class TestDuplicateTelemetryWindows:
         assert "Duplicate telemetry merged" in log
 
 
+class TestErrorRateAlongsideAction:
+    """错误率异常与动作并存：动作不能掩盖未解决的失败信号."""
+
+    SCENARIO = EXAMPLES_DIR / "scenario_1_customer_service"
+
+    def test_flagged_even_when_action_produced(self, tmp_path):
+        """回归: 旧实现只在「无动作」时标记 error_rate_elevated.
+
+        连续 3 窗 TTFT 违反会产出降并发建议，同一批 telemetry 里 37% 请求失败
+        因此完全不出现于 decision_log.md 与终端摘要（只有一行原始数字）。
+        """
+        plan_out = tmp_path / "plan"
+        plan_workflow(
+            model_path=str(self.SCENARIO / "model.yaml"),
+            cluster_path=str(self.SCENARIO / "cluster.yaml"),
+            backends_path=str(self.SCENARIO / "backends.yaml"),
+            traffic_path=str(self.SCENARIO / "traffic.jsonl"),
+            profiles_path=str(self.SCENARIO / "runtime_profiles.yaml"),
+            slo_path=str(self.SCENARIO / "slo.yaml"),
+            output_dir=str(plan_out),
+        )
+        record = {
+            "request_rate": 12.0,
+            "queue_depth": 3,
+            "p95_ttft_ms": 1500,
+            "p95_itl_ms": 20,
+            "gpu_utilization": 0.8,
+            "kv_cache_utilization": 0.5,
+            "oom_count": 0,
+            "error_rate": 0.37,
+        }
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "".join(
+                json.dumps({"timestamp": stamp, **record}) + "\n"
+                for stamp in [
+                    "2026-06-20T13:00:00Z",
+                    "2026-06-20T13:05:00Z",
+                    "2026-06-20T13:10:00Z",
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        recon_out = tmp_path / "recon"
+        result = reconcile_workflow(
+            plan_path=str(plan_out / "deployment_plan.yaml"),
+            telemetry_path=str(telemetry),
+            output_dir=str(recon_out),
+        )
+        assert result.actions, "3 个连续窗口违反 TTFT 应产出动作"
+        assert result.analysis_summary["error_rate_elevated"] is True
+        log = (recon_out / "decision_log.md").read_text(encoding="utf-8")
+        assert "## Unresolved Signals" in log
+        assert "Elevated error rate (37.0%)" in log
+
+
 class TestMemoryDetailsReportsPP:
     """验证: 报告中的单卡权重显存计入 PP（pp>1 时不应按 pp=1 高估）."""
 

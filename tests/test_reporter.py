@@ -315,6 +315,40 @@ class TestReconcileReporter:
         assert "within acceptable parameters" not in report
         assert "No action needed" not in report
         assert "Elevated error rate" in report
+        assert "will not fix requests that fail" not in report
+
+    def test_elevated_error_rate_reported_alongside_action(self):
+        """回归: 同周期产出动作时，错误率偏高曾被 `not actions` 前置条件整条吞掉.
+
+        动作只针对延迟/SLO 信号，37% 请求失败不会被这次调整修掉，
+        报告必须单独列出该未解决信号，并说明本次动作不覆盖它。
+        """
+        action = ReconcileAction(
+            action="adjust_max_num_seqs",
+            field="max_num_seqs",
+            from_value="64",
+            to_value="32",
+            reason="TTFT SLO violated",
+            confidence=0.85,
+            risk_level="low",
+            requires_restart=False,
+        )
+        result = ReconcileResult(
+            actions=[action],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 3,
+                "errors": {"total_oom": 0, "avg_error_rate": 0.37},
+                "error_rate_elevated": True,
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "Action 1: adjust_max_num_seqs" in report
+        assert "## Unresolved Signals" in report
+        assert "Elevated error rate (37.0%)" in report
+        assert "will not fix requests that fail" in report
+        # 有动作时不能再写「延迟与 SLO 正常」——那个前提不成立
+        assert "Latency and SLO metrics are within bounds" not in report
 
     def test_kv_high_unactionable_not_reported_as_healthy(self):
         """回归: KV 偏高但生效 dtype 已是最低占用时，不得声称「可接受范围」."""

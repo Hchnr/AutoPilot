@@ -265,7 +265,9 @@ def reconcile_workflow(
     # 错误率异常（即使延迟/SLO 正常）：延迟指标健康不代表服务健康，37% 请求
     # 失败却被报「在可接受范围内」会误导运维。不自动产出配置操作，仅标记供
     # 输出层如实提示需人工排查（高错误率多源于应用层/上游故障）。
-    if not actions and is_error_rate_elevated(analysis):
+    # 注意：标记与是否产出动作无关——同周期给出「降并发」建议并不解决请求失败，
+    # 曾经的 ``not actions`` 前置条件会让错误率信号在产出动作时整条消失。
+    if is_error_rate_elevated(analysis):
         analysis["error_rate_elevated"] = True
     logger.info(
         "Reconcile 完成: 窗口=%d, 上次操作窗口=%s, 当前窗口=%d, 操作数=%d",

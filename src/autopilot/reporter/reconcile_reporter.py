@@ -104,91 +104,27 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
 
     # Actions
     lines.append("## Recommended Actions\n")
-    if not result.actions:
+    has_actions = bool(result.actions)
+    no_data = analysis.get("status") == "no_data"
+    notes = _unresolved_notes(analysis, has_actions=has_actions)
+    if not has_actions:
         # 与 CLI 一致：无 telemetry 数据时不能声称部署「在可接受范围内」
         # （那是从零证据得出的结论），需明确说明数据缺失、无法判断。
-        if analysis.get("status") == "no_data":
+        if no_data:
             lines.append(
                 "**Insufficient data.** No telemetry available to assess "
                 "the current deployment; no action can be recommended.\n"
             )
-        else:
+        elif notes:
             # 「被冷却期压制」「错误率偏高」「有信号但无自动手段」是**互相独立**
-            # 的提示，可以同时成立（例如错误率 37% 且 KV 已 92% 却无自动缓解手段）。
-            # 此前用 elif 串联，靠前的提示会把靠后的整条吞掉——KV 容量风险在
-            # 「错误率偏高」场景下完全不出现在 decision_log.md 里。
-            noticed = False
-            if analysis.get("cooldown_blocked"):
-                # 有信号触发但被冷却期压制：不能声称「在可接受范围内」，
-                # 否则同一条违反 SLO 的 telemetry 第二次会被误报为部署健康。
-                lines.append(
-                    "**Action suppressed by cooldown.** A signal triggered a change, "
-                    "but it falls within the post-action cooldown window; the "
-                    "suggested action will be reconsidered in a later cycle. This is "
-                    "not a statement that the deployment is healthy.\n"
-                )
-                noticed = True
-            if analysis.get("error_rate_elevated"):
-                # 延迟/SLO 正常但错误率偏高：没有安全的自动配置操作（高错误率多为
-                # 应用层/上游问题），但不能因此声称部署健康，需如实提示人工排查。
-                err = analysis.get("errors", {}).get("avg_error_rate", 0)
-                lines.append(
-                    f"**Elevated error rate ({err:.1%}).** Latency and SLO metrics are "
-                    "within bounds, but the error rate is abnormal. No automated "
-                    "configuration change is recommended (high error rates usually "
-                    "indicate application or upstream faults); investigate manually. "
-                    "This is not a statement that the deployment is healthy.\n"
-                )
-                noticed = True
-            if analysis.get("kv_high_unactionable"):
-                # KV 偏高但生效 dtype 已是最低占用：无自动手段，不能声称部署健康。
-                kv_avg = analysis.get("kv_cache_utilization", {}).get("avg", 0)
-                lines.append(
-                    f"**KV cache utilization high ({kv_avg:.0%}) but no automated "
-                    "relief available.** The effective KV dtype is already the "
-                    "lowest-overhead option, so no automatic change can reduce "
-                    "memory pressure. Watch capacity headroom; consider scaling out "
-                    "or moving to a larger-memory pool manually. This is not a "
-                    "statement that the deployment is healthy.\n"
-                )
-                noticed = True
-            if analysis.get("low_util_unactionable"):
-                # 低利用但副本数已为 1：无法缩容，不能声称部署健康（成本信号仍在）。
-                lines.append(
-                    "**GPU utilization persistently low, but the deployment is "
-                    "already at a single replica.** Scale-down is not possible; "
-                    "evaluate a smaller/cheaper GPU pool manually if cost savings "
-                    "matter. This is not a statement that the deployment is healthy.\n"
-                )
-                noticed = True
-            # 信号已出现但连续窗口数未达确认阈值：未确认 ≠ 健康。
-            for key, metric, need in (
-                ("pending_ttft_violations", "TTFT", 3),
-                ("pending_itl_violations", "ITL", 3),
-            ):
-                windows_seen = analysis.get(key, 0)
-                if windows_seen:
-                    lines.append(
-                        f"**{metric} SLO violated for {windows_seen} consecutive "
-                        f"window(s), below the {need}-window confirmation threshold.** "
-                        "No action this cycle — observation continues. This is not a "
-                        "statement that the deployment is healthy.\n"
-                    )
-                    noticed = True
-            pending_low = analysis.get("pending_low_util_windows", 0)
-            if pending_low:
-                lines.append(
-                    f"**GPU utilization low for {pending_low} consecutive window(s), "
-                    "below the 5-window confirmation threshold.** No scale-down this "
-                    "cycle — observation continues. This is not a statement that the "
-                    "deployment is healthy.\n"
-                )
-                noticed = True
-            if not noticed:
-                lines.append(
-                    "**No action needed.** Current deployment is within "
-                    "acceptable parameters.\n"
-                )
+            # 的提示，可以同时成立（例如错误率 37% 且 KV 已 92% 却无自动缓解手段），
+            # 必须逐条输出（曾用 elif 串联导致靠后的容量风险被吞掉）。
+            lines.extend(notes)
+        else:
+            lines.append(
+                "**No action needed.** Current deployment is within "
+                "acceptable parameters.\n"
+            )
     else:
         for i, action in enumerate(result.actions, 1):
             lines.append(f"### Action {i}: {action.action}\n")
@@ -201,6 +137,11 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                     "- ⚠️ **Requires restart**: This change requires service restart and may cause brief downtime"
                 )
             lines.append("")
+        # 产出动作不等于其他异常消失：错误率 37% 时给出降并发建议，若报告只列动作，
+        # 运维会以为失败请求已被这次调整覆盖（本报告只针对延迟/SLO 信号）。
+        if notes:
+            lines.append("## Unresolved Signals\n")
+            lines.extend(notes)
 
     # Safety Notes
     lines.append("## Safety Notes\n")
@@ -217,6 +158,87 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
     lines.append("")
 
     return "\n".join(lines)
+
+
+def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
+    """把「未被本次动作解决」的异常信号渲染为提示段落.
+
+    这些信号彼此独立、可以同时成立，因此必须逐条输出，不能用 elif 串联。
+    ``has_actions`` 会改变错误率提示的口径：无动作时可以写「延迟与 SLO 正常」，
+    有动作时那个前提不成立，且要说明本次动作并不会修掉请求失败。
+    """
+    if analysis.get("status") == "no_data":
+        return []
+    notes: list[str] = []
+    if analysis.get("cooldown_blocked"):
+        # 有信号触发但被冷却期压制：不能声称「在可接受范围内」，
+        # 否则同一条违反 SLO 的 telemetry 第二次会被误报为部署健康。
+        notes.append(
+            "**Action suppressed by cooldown.** A signal triggered a change, "
+            "but it falls within the post-action cooldown window; the "
+            "suggested action will be reconsidered in a later cycle. This is "
+            "not a statement that the deployment is healthy.\n"
+        )
+    if analysis.get("error_rate_elevated"):
+        # 高错误率多为应用层/上游问题，没有安全的自动配置操作，但绝不能静默：
+        # 若同时产出了延迟相关动作，动作并不能覆盖请求失败。
+        err = analysis.get("errors", {}).get("avg_error_rate", 0)
+        if has_actions:
+            notes.append(
+                f"**Elevated error rate ({err:.1%}).** The action above only addresses "
+                "the latency/SLO signal; it will not fix requests that fail. Error "
+                "rates this high usually indicate application or upstream faults — "
+                "investigate manually before treating this deployment as healthy.\n"
+            )
+        else:
+            notes.append(
+                f"**Elevated error rate ({err:.1%}).** Latency and SLO metrics are "
+                "within bounds, but the error rate is abnormal. No automated "
+                "configuration change is recommended (high error rates usually "
+                "indicate application or upstream faults); investigate manually. "
+                "This is not a statement that the deployment is healthy.\n"
+            )
+    if analysis.get("kv_high_unactionable"):
+        # KV 偏高但生效 dtype 已是最低占用：无自动手段，不能声称部署健康。
+        kv_avg = analysis.get("kv_cache_utilization", {}).get("avg", 0)
+        notes.append(
+            f"**KV cache utilization high ({kv_avg:.0%}) but no automated "
+            "relief available.** The effective KV dtype is already the "
+            "lowest-overhead option, so no automatic change can reduce "
+            "memory pressure. Watch capacity headroom; consider scaling out "
+            "or moving to a larger-memory pool manually. This is not a "
+            "statement that the deployment is healthy.\n"
+        )
+    if analysis.get("low_util_unactionable"):
+        # 低利用但副本数已为 1：无法缩容，不能声称部署健康（成本信号仍在）。
+        notes.append(
+            "**GPU utilization persistently low, but the deployment is "
+            "already at a single replica.** Scale-down is not possible; "
+            "evaluate a smaller/cheaper GPU pool manually if cost savings "
+            "matter. This is not a statement that the deployment is healthy.\n"
+        )
+    # 信号已出现但连续窗口数未达确认阈值：未确认 ≠ 健康。
+    for key, metric, need in (
+        ("pending_ttft_violations", "TTFT", 3),
+        ("pending_itl_violations", "ITL", 3),
+    ):
+        windows_seen = analysis.get(key, 0)
+        if windows_seen:
+            notes.append(
+                f"**{metric} SLO violated for {windows_seen} consecutive "
+                f"window(s), below the {need}-window confirmation threshold.** "
+                "No action this cycle — observation continues. This is not a "
+                "statement that the deployment is healthy.\n"
+            )
+    pending_low = analysis.get("pending_low_util_windows", 0)
+    if pending_low:
+        notes.append(
+            f"**GPU utilization low for {pending_low} consecutive window(s), "
+            "below the 5-window confirmation threshold.** No scale-down this "
+            "cycle — observation continues. This is not a statement that the "
+            "deployment is healthy.\n"
+        )
+    return notes
 
 
 def _format_change(action: ReconcileAction) -> str:

@@ -201,6 +201,42 @@ class TestCli:
         assert "未达 3 窗口确认阈值" in result.output
         assert "可接受范围" not in result.output
 
+    def test_reconcile_error_rate_disclosed_alongside_action(self, tmp_path):
+        """回归: 产出动作时错误率偏高曾被整条吞掉（旧实现带 `not actions` 前置条件）."""
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T13:{i * 5:02d}:00Z", '
+                '"request_rate": 12.0, "queue_depth": 3, '
+                '"p95_ttft_ms": 1500, "p95_itl_ms": 20, '
+                '"gpu_utilization": 0.8, "kv_cache_utilization": 0.5, '
+                '"oom_count": 0, "error_rate": 0.37'
+                "}"
+                for i in range(3)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "建议操作" in result.output
+        # 动作只针对延迟/SLO 信号，37% 的请求失败必须同时披露
+        assert "错误率偏高" in result.output
+        assert "并不解决请求失败" in result.output
+
     def test_reconcile_cooldown_suppressed_reports_not_healthy(self, tmp_path):
         """回归: 同一批违反 SLO 的 telemetry 第二次因冷却被压制时，不得报「可接受范围」."""
         plan_out = tmp_path / "plan"
