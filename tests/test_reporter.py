@@ -157,6 +157,21 @@ class TestPlanReporter:
     def test_confidence_medium(self):
         assert "Medium confidence" in self._render(_plan(confidence=0.6))
 
+    def test_confidence_scaled_names_cross_gpu_provenance(self):
+        """回归: 0.5（跨 GPU 缩放）不能说成「本卡插值」.
+
+        0.7 = 同 GPU 不同 TP 插值/缩放；0.5 = 拿别的 GPU 的实测值 ×0.8 惩罚。
+        此前两者共用「interpolated from similar configurations」，读者会误以为
+        数字来自同款 GPU 的实测插值，从而低估跨卡外推的风险。
+        """
+        scaled = self._render(_plan(confidence=0.5))
+        assert "scaled from a different GPU type" in scaled
+        assert "this GPU's measured profiles" not in scaled
+
+        interpolated = self._render(_plan(confidence=0.7))
+        assert "this GPU's measured profiles" in interpolated
+        assert "different GPU type" not in interpolated
+
     def test_confidence_low(self):
         assert "Low confidence" in self._render(_plan(confidence=0.3))
 

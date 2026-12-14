@@ -177,9 +177,19 @@ def generate_plan_report(
         lines.append(
             f"- **High confidence** ({plan.confidence:.2f}): Profile data available for this configuration"
         )
-    elif plan.confidence >= 0.5:
+    elif plan.confidence >= 0.6:
         lines.append(
-            f"- **Medium confidence** ({plan.confidence:.2f}): Profile interpolated from similar configurations"
+            f"- **Medium confidence** ({plan.confidence:.2f}): Profile interpolated "
+            "or extrapolated from this GPU's measured profiles"
+        )
+    elif plan.confidence >= 0.4:
+        # 0.5 来自跨 GPU 类型缩放（ProfileLookup 的 scaled 级）：数字是别的 GPU 的
+        # 实测值乘以保守惩罚，此前统称「interpolated from similar configurations」，
+        # 会让读者以为数据来自同款 GPU 的插值。
+        lines.append(
+            f"- **Medium confidence** ({plan.confidence:.2f}): Profile scaled from a "
+            "different GPU type's measurements (0.8x penalty applied), "
+            "validate on the target GPU before rollout"
         )
     else:
         lines.append(
@@ -198,7 +208,8 @@ def generate_plan_report(
     )
     if plan.confidence < 0.7:
         lines.append(
-            "- Latency estimates are based on interpolated/default profiles and may differ from actual performance"
+            "- Latency estimates are based on interpolated, cross-GPU scaled, or "
+            "default profiles and may differ from actual performance"
         )
     lines.append("")
 
