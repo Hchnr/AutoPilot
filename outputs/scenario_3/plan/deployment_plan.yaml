@@ -15,6 +15,8 @@ kv_cache_dtype: auto
 max_num_batched_tokens: 16384
 max_num_seqs: 16
 pipeline_parallel: 1
+planned_avg_rps: 0.11163751299530425
+planned_peak_rps: 0.25
 precision: fp8
 prefill_chunk_size: 1024
 rationale:

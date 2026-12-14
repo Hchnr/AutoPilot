@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 569 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 572 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -47,6 +47,7 @@ python -m mypy  # 类型检查门禁
 | 短 trace 突发识别 | test_workload_analyzer | 观测时长 < 60s 时窗口退化为「时长/4」：30s 内前 10% 时间的尖峰识别为 burst_ratio > 2（此前恒为 1.0，与均匀流量无法区分）；均匀短 trace 不因窗口变小凭空出现突发；≥ 60s 仍按整 60s 归一化 |
 | 零跨度 trace 披露 | test_workload_analyzer + test_reporter + test_e2e | 全部记录同时间戳（或只有一条记录）时无法测量 RPS，报告必须声明「按 1 秒跨度假设」并提示用真实时间戳重新导出，而不是把记录数当实测吞吐；有正跨度的 trace 不得出现该声明 |
 | 超上下文窗口披露 | test_reporter | P99 input + P99 output > `max_model_len` 时，装不下的请求在后端会被截断/拒绝、KV 估算按窗口封顶，报告必须显式告警并限定「下面的容量与延迟只对装得下的流量成立」；装得下时不得出现该告警 |
+| 观测速率与规划速率对账 | test_reconciler | plan 记录规划速率（`planned_avg_rps` / `planned_peak_rps`）；telemetry 峰值超过规划峰值 2 倍时，reconcile 必须声明「观测负载远超规划假设、方案的容量来自那个速率、请用真实 trace 重跑 plan」，不能只给出扩副本动作；倍数以内或旧 plan（字段缺失）不告警 |
 | 并发/批量假设披露 | test_workload_analyzer + test_reporter | `estimated_concurrency` 由「单 token 服务时间」假设（20ms decode + 0.5ms prefill）推出，又被「× 1.5」用来定 `max_num_seqs`；报告须在数字旁与 `## Unverified Assumptions` 两处声明这是假设而非实测，并说明真实延迟更高时并发与批量都偏小 |
 | 报告生成 | test_reporter | plan 报告各分支、reconcile 报告（含无数据时区分「数据不足」与「无需调整」、冷却压制时区分「被压制」与「健康」、错误率偏高时区分「异常」与「健康」、产出动作时错误率偏高改由 `## Unresolved Signals` 段落输出且不再写「延迟与 SLO 正常」、无动作但另有延迟/容量信号时同样不写「延迟与 SLO 正常」，仅错误率单独成立时才保留该判断） |
 | 扩展性（新后端/新 GPU） | test_backend_extensibility | 仅改配置即可进入搜索空间，无硬编码后端名单 |
@@ -354,6 +355,7 @@ python -m mypy  # 类型检查门禁
 | `test_backends_yaml_default_args_is_rejected_loudly`（test_loader） | `BackendSpec.default_args` 曾自称「后端默认启动参数」，三个示例 backends.yaml 与 docs 示例都写着 `disable-log-requests: true` 之类的真实 flag，但 `src` 中无任何读取点：AutoPilot 不生成启动命令，用户设的值既不生效、也不在产物留痕、更无告警。字段已删除，写进 backends.yaml 会在加载期报「不支持的字段」 |
 | `test_backends_yaml_unknown_feature_key_is_rejected` / `test_backends_yaml_unread_feature_key_is_rejected`（test_loader） | `features` 只允许候选生成器真正读取的键（`prefix_cache` / `chunked_prefill`）：键拼成 `prefix_cach` 会被 `.get(key, False)` 静默当成「不支持」，方案里直接关掉前缀缓存（实测 `enable_prefix_cache` 由 true 变 false）；三个示例里的 `cuda_graph: true` 则从未被读取过（估算无条件包含 CUDA graph 开销），属空承诺。两者现在都在加载期报「不支持的 feature」 |
 | `test_model_yaml_unsupported_architecture_is_rejected`（test_loader） | `ModelSpec.architecture` 曾是自由字符串且无读取点：改成 `moe` 或 `encoder_decoder` 后 plan 产物与 `decoder_only` **逐字节相同**（零告警），因为 KV cache 与权重估算都按 decoder-only 公式硬编码。现在只接受 `decoder_only`，其他取值在加载期报「不支持的架构」 |
+| `test_observed_load_far_above_plan_is_flagged` / `test_load_within_plan_factor_is_not_flagged` / `test_plan_without_planned_rps_skips_load_comparison`（test_reconciler） | plan 记录 `planned_avg_rps` / `planned_peak_rps`（规划速率），reconcile 的 telemetry 峰值超过规划峰值 2 倍时必须在 `Telemetry Analysis Summary` 告警「观测速率是规划的多少倍、方案的容量/延迟都来自那个速率、说明输入已过期，请用真实 trace 重跑 plan」；2 倍以内不告警，旧 plan（字段为 `None`）不做比较。修复前示例场景 1 规划 0.5 RPS、实测 21 RPS（42 倍）却只输出「扩到 2 副本」 |
 | `test_oversized_context_is_disclosed` / `test_normal_context_has_no_oversize_warning`（test_reporter） | P99 input + P99 output 超过 `max_model_len` 时，候选生成器把 KV 上下文取 `min(…, max_model_len)`（超出窗口的请求会被后端截断/拒绝），但报告曾一字不提，容量与延迟被读成全量流量的结论。现在 Workload Summary 里显式告警并说明 KV 估算按 `max_model_len` 封顶；装得下时不出现该告警 |
 | `test_unverified_assumptions_disclose_backend_version_floor` / `test_backend_version_floor_omitted_when_not_declared`（test_reporter） | `backends.yaml` 的 `version` 只是声明：AutoPilot 不读实际部署版本，此前它在任何产物里都不出现，运维会以为版本已被校验（而 prefix cache / chunked prefill 的能力正是按版本假设的）。现在按方案实际用到的后端在 `## Unverified Assumptions` 里披露「declared, not verified」；字段默认值由凭空编造的 `>=0.1.0` 改为 `None`，未声明时不产生该条 |
 

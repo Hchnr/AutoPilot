@@ -49,6 +49,13 @@ class DeploymentPlan(BaseModel):
     estimated_p95_ttft_ms: float = 0.0
     estimated_p95_itl_ms: float = 0.0
 
+    # 规划时的负载假设（来自 traffic.jsonl 的分析结果）。容量、延迟与副本数都是
+    # 按这个速率算出来的，reconcile 必须能拿观测流量与它比较，否则「按 0.14 RPS
+    # 规划的方案在 17 RPS 下违反 SLO」会被读成「只差几个副本」。旧 plan 文件没有
+    # 这两个字段，反序列化为 None 表示「规划速率未知」，此时不做任何比较。
+    planned_avg_rps: float | None = Field(default=None, ge=0)
+    planned_peak_rps: float | None = Field(default=None, ge=0)
+
     # 评分
     score: float = 0.0
     confidence: float = 1.0

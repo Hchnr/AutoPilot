@@ -11,6 +11,7 @@
 - Request rate: avg=17.67, max=21.00
 - OOM events: 0, error rate: 0.0020
 - SLO thresholds applied: p95 TTFT ≤ 800ms, p95 ITL ≤ 45ms (source: plan snapshot (deployment_plan.yaml))
+- ⚠️ **Observed load is far above the planning assumption**: telemetry peaks at 21.00 req/s while this plan was sized for 0.50 req/s peak, avg 0.14 req/s — 42× more. Capacity, latency and replica count in the plan all follow from that planning rate, so any violation below means the plan's input is out of date rather than that the deployment is a few replicas short: re-run `plan` with traffic that matches the observed rate before acting on the sizing
 
 ## Current Deployment
 

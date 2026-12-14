@@ -36,6 +36,11 @@ GPU_UTIL_HIGH_THRESHOLD = 0.90
 # 上游故障，盲目改部署配置（扩容/降并发）可能加重故障，故交由人工排查。
 ERROR_RATE_HEALTH_THRESHOLD = 0.05
 
+# 观测速率超过规划峰值多少倍时判定「负载已超出本方案的适用范围」。方案里的容量、
+# 延迟、副本数都是按规划 trace 的速率算的，2 倍以内仍属同一量级（可继续按延迟
+# 信号做扩缩容），超过即说明 plan 的输入已经过期。
+LOAD_BEYOND_PLAN_FACTOR = 2.0
+
 
 def is_error_rate_elevated(analysis: dict) -> bool:
     """分析摘要中的平均错误率是否已高到不应声称「部署健康」."""
@@ -100,6 +105,23 @@ def decide_actions(
     total_oom = sum(r.oom_count for r in telemetry)
     # 队列深度趋势：持续增长佐证拥塞，用于提升扩容置信度
     queue_trend = analysis.get("queue_depth", {}).get("trend", "stable")
+
+    # 观测流量 vs 规划假设：plan 的容量/延迟/副本数是按 traffic.jsonl 的速率算的。
+    # 若 telemetry 的请求速率已远超规划峰值，本次 SLO 违反说明的是「plan 的输入
+    # 过期」，而不是「这套配置只差几个副本」——按后者处理会得出一个基于错误前提
+    # 的扩容结论，所以必须显式暴露。
+    planned_peak_rps = plan.planned_peak_rps
+    observed_peak_rps = max((r.request_rate for r in telemetry), default=0.0)
+    if (
+        planned_peak_rps
+        and observed_peak_rps > LOAD_BEYOND_PLAN_FACTOR * planned_peak_rps
+    ):
+        analysis["load_beyond_plan"] = {
+            "observed_peak_rps": observed_peak_rps,
+            "planned_peak_rps": planned_peak_rps,
+            "planned_avg_rps": plan.planned_avg_rps,
+            "ratio": observed_peak_rps / planned_peak_rps,
+        }
 
     # --- 按优先级生成候选操作（文档约定的优先级顺序）---
     candidates: list[ReconcileAction] = []

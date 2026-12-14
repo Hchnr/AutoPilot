@@ -371,6 +371,10 @@ def generate_candidates(
                                 estimated_hourly_cost=hourly_cost,
                                 estimated_peak_memory_per_gpu_gb=estimated_mem,
                                 gpu_pool_capacity=pool.count,
+                                # 把规划速率写进方案：reconcile 需要判断观测流量
+                                # 是否还在本方案的适用范围内。
+                                planned_avg_rps=workload.avg_rps,
+                                planned_peak_rps=workload.peak_rps,
                             )
                             candidates.append(candidate)
 

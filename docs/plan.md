@@ -145,6 +145,13 @@ for gpu_pool in cluster.gpu_pools:
    （否则会建议池里根本没有卡的配置：池 8 卡、预算 16 时扩到 3 副本 × TP4 = 12 卡）
 6. **质量约束**: precision 降精度超出 minimum_quality_retention → 排除
 
+**方案记录的规划假设**: 每个方案会把分析出的 `planned_avg_rps` / `planned_peak_rps`
+写进 `deployment_plan.yaml`。这两个值不是装饰：容量、延迟与副本数全都是按这个速率
+算出来的，reconcile 需要拿 telemetry 的观测速率与它比较——示例场景 1 规划峰值
+0.5 RPS，而 telemetry 实测 21 RPS（42 倍），此时 TTFT 违反说明的是规划输入过期，
+而不是「这套配置只差几个副本」。旧 plan 文件没有这两个字段（反序列化为 `None`），
+reconcile 不做比较、也不臆造结论。
+
 **Batch 参数决策**:
 - `max_num_seqs`: 基于并发估算 × headroom，受显存约束（放不下时按显存能容纳的最大值收敛，下限 16；连 16 都放不下才判定该组合不可行，不会因为「并发上限太高」把组合整个丢掉）
 - `max_num_batched_tokens`: 基于 prefill chunk 需求和显存

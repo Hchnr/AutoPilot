@@ -107,6 +107,25 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 "rows — keeping them would let one observation count as several "
                 "consecutive windows."
             )
+        # 观测流量超出规划假设：plan 的容量/延迟/副本数按 traffic.jsonl 的速率算，
+        # 实测速率高一个量级时，这份方案本身已经过期，不能只当作「差几个副本」。
+        beyond = analysis.get("load_beyond_plan")
+        if beyond:
+            planned_avg = beyond.get("planned_avg_rps")
+            avg_text = (
+                f", avg {planned_avg:.2f} req/s" if planned_avg is not None else ""
+            )
+            lines.append(
+                "- ⚠️ **Observed load is far above the planning assumption**: "
+                f"telemetry peaks at {beyond.get('observed_peak_rps', 0):.2f} req/s while "
+                "this plan was sized for "
+                f"{beyond.get('planned_peak_rps', 0):.2f} req/s peak{avg_text} — "
+                f"{beyond.get('ratio', 0):.0f}× more. Capacity, latency and replica "
+                "count in the plan all follow from that planning rate, so any "
+                "violation below means the plan's input is out of date rather than "
+                "that the deployment is a few replicas short: re-run `plan` with "
+                "traffic that matches the observed rate before acting on the sizing"
+            )
         # 状态文件的上次操作窗口在未来：历史冷却被丢弃，本次可能重复上次操作。
         if analysis.get("state_ignored_reason") == "future_window":
             lines.append(

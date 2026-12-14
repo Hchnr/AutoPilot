@@ -1243,6 +1243,56 @@ class TestWindowGranularity:
         assert "below the 3-window confirmation threshold" in report
         assert "No action needed" not in report
 
+    def test_observed_load_far_above_plan_is_flagged(self, current_plan):
+        """回归: 观测速率远超规划速率时必须声明「方案已过期」.
+
+        plan 里的容量、延迟与副本数都按 traffic.jsonl 的速率算出。示例场景 1 规划
+        峰值 0.5 RPS，而 telemetry 实测 21 RPS（42 倍）：这时 TTFT 违反说明的是
+        规划输入过期，而不是「只差几个副本」。此前报告只给出扩副本动作，不提这层
+        前提，读者会把结论当成本方案的真实容量上限。
+        """
+        plan = current_plan.model_copy(
+            update={"planned_avg_rps": 0.14, "planned_peak_rps": 0.5}
+        )
+        telemetry = _make_growing_queue_telemetry()
+        analysis = analyze_telemetry(telemetry)
+        decide_actions(plan, telemetry, analysis)
+        beyond = analysis["load_beyond_plan"]
+        assert beyond["observed_peak_rps"] == 10.0
+        assert beyond["ratio"] == pytest.approx(20.0)
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=[], analysis_summary=analysis, current_plan=plan.model_dump()
+            )
+        )
+        assert "Observed load is far above the planning assumption" in report
+        assert "20× more" in report
+        assert "re-run `plan` with traffic that matches the observed rate" in report
+
+    def test_load_within_plan_factor_is_not_flagged(self, current_plan):
+        """对照: 观测速率在规划峰值的 2 倍以内时不告警，避免噪声."""
+        plan = current_plan.model_copy(
+            update={"planned_avg_rps": 0.14, "planned_peak_rps": 10.0}
+        )
+        telemetry = _make_growing_queue_telemetry()
+        analysis = analyze_telemetry(telemetry)
+        decide_actions(plan, telemetry, analysis)
+        assert "load_beyond_plan" not in analysis
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=[], analysis_summary=analysis, current_plan=plan.model_dump()
+            )
+        )
+        assert "Observed load is far above the planning assumption" not in report
+
+    def test_plan_without_planned_rps_skips_load_comparison(self, current_plan):
+        """旧 plan 文件没有规划速率：不得凭空比较或告警."""
+        assert current_plan.planned_peak_rps is None
+        telemetry = _make_growing_queue_telemetry()
+        analysis = analyze_telemetry(telemetry)
+        decide_actions(current_plan, telemetry, analysis)
+        assert "load_beyond_plan" not in analysis
+
     def test_pending_itl_violation_flagged(self, current_plan):
         """回归: ITL 连续违反未达 3 窗时同样标记「确认中」并写进报告."""
         telemetry = []
