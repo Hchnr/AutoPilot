@@ -47,6 +47,12 @@ autopilot reconcile \
 输出：
 - `actions.json` — 建议操作（含置信度和风险等级）
 - `decision_log.md` — Telemetry 分析与决策日志
+- `reconcile_state.json` — 跨周期冷却状态（记录上次建议操作所在窗口；仅在有操作时写入）
+
+> 冷却按 telemetry 窗口序号计算，而非墙钟。用**同一份** telemetry 快照重复运行 reconcile 会命中冷却期
+> （上次建议就发生在同一窗口），输出「检测到需调整的信号，但处于冷却期内」，而不是再次给出建议——
+> 这是刻意的防震荡行为，不代表部署异常。需要重新得到首次建议时，删除输出目录下的
+> `reconcile_state.json`，或改用包含更新窗口的 telemetry。
 
 ## 系统架构
 
@@ -207,7 +213,7 @@ backends:
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 415 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 416 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 ```
 
 静态检查（CI 门禁）：

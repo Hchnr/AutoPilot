@@ -92,6 +92,54 @@ class TestEndToEndScenario1:
         assert (output / "actions.json").exists()
         assert (output / "decision_log.md").exists()
 
+    def test_reconcile_output_files_match_documented_set(self, output_dir):
+        """验证: 输出目录的实际产物集合与 README「Reconcile 输出」清单一致.
+
+        README 此前只列了 actions.json / decision_log.md，漏掉了运行期写入的
+        reconcile_state.json，用户重跑同一份 telemetry 时突然看到「冷却期压制」
+        会以为结果不稳定。这里把「有操作 → 3 个文件」「无操作 → 2 个文件」的
+        事实固定下来，避免文档与行为再次漂移。
+        """
+        plan_output = output_dir / "scenario_1" / "plan"
+        plan_workflow(
+            model_path=str(self.SCENARIO / "model.yaml"),
+            cluster_path=str(self.SCENARIO / "cluster.yaml"),
+            backends_path=str(self.SCENARIO / "backends.yaml"),
+            traffic_path=str(self.SCENARIO / "traffic.jsonl"),
+            profiles_path=str(self.SCENARIO / "runtime_profiles.yaml"),
+            slo_path=str(self.SCENARIO / "slo.yaml"),
+            output_dir=str(plan_output),
+        )
+
+        # 有操作：冷却状态文件随之写入
+        recon_output = output_dir / "scenario_1" / "reconcile_with_actions"
+        result = reconcile_workflow(
+            plan_path=str(plan_output / "deployment_plan.yaml"),
+            telemetry_path=str(self.SCENARIO / "telemetry.jsonl"),
+            output_dir=str(recon_output),
+        )
+        assert len(result.actions) > 0
+        assert {p.name for p in recon_output.iterdir()} == {
+            "actions.json",
+            "decision_log.md",
+            "reconcile_state.json",
+        }
+
+        # 无操作（空 telemetry）：不写冷却状态文件
+        empty_telemetry = output_dir / "empty.jsonl"
+        empty_telemetry.write_text("", encoding="utf-8")
+        noop_output = output_dir / "scenario_1" / "reconcile_no_actions"
+        noop = reconcile_workflow(
+            plan_path=str(plan_output / "deployment_plan.yaml"),
+            telemetry_path=str(empty_telemetry),
+            output_dir=str(noop_output),
+        )
+        assert noop.actions == []
+        assert {p.name for p in noop_output.iterdir()} == {
+            "actions.json",
+            "decision_log.md",
+        }
+
     def test_reconcile_cooldown_across_cycles(self, output_dir):
         """验证: 跨周期 cooldown 生效 — 连续两次 reconcile，第二次被冷却阻断."""
         plan_output = output_dir / "scenario_1" / "plan"
