@@ -96,6 +96,8 @@ Workload 分析器从请求日志中提取流量特征：
 
 这些特征驱动下游决策（prefix cache、chunked prefill、batch 大小）。详见：[docs/workload-analysis.md](docs/workload-analysis.md)
 
+> trace 的时间跨度是 RPS 的前提：若所有记录同一时间戳（或只有一条记录），系统无法测量速率，会按「记录数 / 1 秒」给出假设值，并在决策报告里显式声明 `RPS basis is assumed, not measured`——此时容量、卡数与成本都被高估，请用带真实时间戳的 trace 重新导出后再据此下单。
+
 ## 显存估算
 
 单卡 GPU 显存按如下公式计算：
@@ -214,7 +216,7 @@ backends:
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 541 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 545 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 ```
 
 静态检查（CI 门禁）：

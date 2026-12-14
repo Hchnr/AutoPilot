@@ -151,9 +151,14 @@ def analyze_workload(records: list[TrafficRecord]) -> WorkloadSummary:
     # Token 长度分布
     input_tokens = [r.input_tokens for r in records]
     output_tokens = [r.output_tokens for r in records]
+    timestamps = [r.timestamp_ms for r in records]
 
     # RPS
     rps_info = _compute_rps(records)
+    # 观测跨度：所有记录时间戳相同时为 0，_compute_rps 会退化成「记录数 / 1 秒」。
+    # 该假设把 N 条同刻请求读成 N rps，真实跨度更长时容量需求被严重高估，必须在
+    # 产物里显式声明（see WorkloadSummary.rps_span_unknown）。
+    span_ms = max(timestamps) - min(timestamps)
 
     # Prefix 复用
     total_requests = len(records)
@@ -191,6 +196,7 @@ def analyze_workload(records: list[TrafficRecord]) -> WorkloadSummary:
         avg_rps=rps_info["avg_rps"],
         peak_rps=rps_info["peak_rps"],
         burst_ratio=rps_info["burst_ratio"],
+        rps_span_unknown=span_ms <= 0,
         prefix_reuse_rate=prefix_reuse_rate,
         total_requests=total_requests,
         requests_with_prefix=requests_with_prefix,

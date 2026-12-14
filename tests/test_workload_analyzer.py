@@ -359,6 +359,29 @@ class TestDegenerateInputs:
         assert result.burst_ratio == 1.0
         assert result.has_time_pattern is False
 
+    def test_zero_span_marks_rps_as_assumed(self):
+        """观测跨度为 0 时 RPS 是「记录数 / 1 秒」假设值，必须标记 rps_span_unknown.
+
+        该标记驱动报告里的 ⚠️ 声明：没有它，10 条同刻请求会被当作实测 10 rps，
+        真实跨度更长时容量/成本被严重高估。
+        """
+        same_ts = [
+            TrafficRecord(timestamp_ms=1719100800000, input_tokens=100, output_tokens=50)
+            for _ in range(10)
+        ]
+        assert analyze_workload(same_ts).rps_span_unknown is True
+
+        # 单条记录同样没有可测量的跨度
+        single = [TrafficRecord(timestamp_ms=1719100800000, input_tokens=100, output_tokens=50)]
+        assert analyze_workload(single).rps_span_unknown is True
+
+        # 有任何正跨度时 RPS 是实测值，不得误报
+        spread = [
+            TrafficRecord(timestamp_ms=1719100800000 + i * 60_000, input_tokens=100, output_tokens=50)
+            for i in range(10)
+        ]
+        assert analyze_workload(spread).rps_span_unknown is False
+
     def test_time_pattern_below_min_records(self):
         """记录数不足 10 时不检测时间模式，峰谷值归零."""
         records = [

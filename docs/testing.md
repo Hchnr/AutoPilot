@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 541 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 545 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -43,6 +43,7 @@ python -m mypy  # 类型检查门禁
 | 画像缺失的口径 | test_profile_lookup + test_cli | 空 `profiles` 列表在模型边界即被拒绝（`profiles 不能为空`），不再静默降级；画像存在但一条都匹配不上时，无解报错追加「没有任何可用校准画像，请先补齐画像再判断该换池还是加卡」；同一组合重复查询只计一次 |
 | Workload 峰谷识别 | test_workload_analyzer | 明显峰谷判为有时间模式；均匀流量（含跨窗口边界、完整窗口不足 3 个、低量整窗口计数差 ≤1 条）不误报 |
 | 短 trace 突发识别 | test_workload_analyzer | 观测时长 < 60s 时窗口退化为「时长/4」：30s 内前 10% 时间的尖峰识别为 burst_ratio > 2（此前恒为 1.0，与均匀流量无法区分）；均匀短 trace 不因窗口变小凭空出现突发；≥ 60s 仍按整 60s 归一化 |
+| 零跨度 trace 披露 | test_workload_analyzer + test_reporter + test_e2e | 全部记录同时间戳（或只有一条记录）时无法测量 RPS，报告必须声明「按 1 秒跨度假设」并提示用真实时间戳重新导出，而不是把记录数当实测吞吐；有正跨度的 trace 不得出现该声明 |
 | 报告生成 | test_reporter | plan 报告各分支、reconcile 报告（含无数据时区分「数据不足」与「无需调整」、冷却压制时区分「被压制」与「健康」、错误率偏高时区分「异常」与「健康」、产出动作时错误率偏高改由 `## Unresolved Signals` 段落输出且不再写「延迟与 SLO 正常」、无动作但另有延迟/容量信号时同样不写「延迟与 SLO 正常」，仅错误率单独成立时才保留该判断） |
 | 扩展性（新后端/新 GPU） | test_backend_extensibility | 仅改配置即可进入搜索空间，无硬编码后端名单 |
 | 属性测试（固定种子） | test_invariants | 随机变异模型/池/后端/SLO 共 40 组与随机遥测 40 组，统一校验不可妥协的性质：推荐与备选方案的 TTFT/ITL、单卡显存、容量余量、卡数（池容量与 GPU 预算）都真的在约束内，成本等于卡数×单价；闭环动作不得空转（改前=改后）、扩容不得越过池容量与 GPU 预算、副本/并发/TP 不得降到非法值、冷却期内不得重复动作；`within acceptable parameters` 不得与遥测中的风险信号（OOM/KV 过高/错误率/延迟越界/长期低利用）同时出现。种子固定，失败可复现到具体那一组 |
@@ -332,6 +333,9 @@ python -m mypy  # 类型检查门禁
 | `test_empty_pools_rejected`（test_loader） | 空 `gpu_pools` 在模型边界与加载边界都被拒绝（`gpu_pools 不能为空`），不再让它走到「无法生成任何可行部署方案」 |
 | `test_empty_gpu_pools_reports_clear_error` / `test_empty_candidate_space_gets_actionable_hint`（test_cli） | CLI 侧：cluster.yaml 一个池都没声明时报 `gpu_pools 不能为空`；模型与后端精度无交集导致零组合枚举时报「候选空间为空」并指向 `supported_precisions`，两者都不泄漏 traceback |
 | `test_confidence_level_matches_profile_lookup_sources`（test_reporter） | 报告与 CLI 共用的置信度分档（1.0 exact / 0.7 interpolated / 0.5 scaled / 0.3 default）与边界值（0.8/0.6/0.4 归入高档），防止两处各写一份阈值后漂移 |
+| `test_zero_span_marks_rps_as_assumed`（test_workload_analyzer） | 全部记录同时间戳（或只有一条记录）时观测跨度为 0，RPS 退化为「记录数 / 1 秒」的假设值，必须标记 `rps_span_unknown`；有任何正跨度时不得误报 |
+| `test_rps_span_unknown_disclosed` / `test_rps_basis_note_absent_when_span_measured`（test_reporter） | 跨度为 0 时报告必须声明「RPS 是假设值而非实测」并给出「用真实时间戳重新导出 trace」的补救动作；正常 trace 不得出现该声明 |
+| `test_zero_span_traffic_flags_assumed_rps`（test_e2e） | 端到端：同时间戳 trace 走完整 plan 流程后，`workload_summary.rps_span_unknown` 为真且 `decision_report.md` 带该声明 |
 
 ---
 

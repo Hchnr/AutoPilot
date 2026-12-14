@@ -44,6 +44,13 @@ Workload 分析器将原始请求日志（`traffic.jsonl`）转化为结构化�
 数同样是总量的 1/4，`peak_rps` 仍等于 `avg_rps`，不会凭空造出突发；而 30s 内前
 10% 时间的尖峰会被识别为 `burst_ratio ≈ 3.5`。观测时长 ≥ 60s 时口径不变。
 
+**零跨度的 RPS 是假设值。** 若所有记录时间戳相同（或 trace 只有一条记录），观测
+跨度 = 0，`总请求数 / 总时长` 会变成除零；此时退化为「记录数 / 1 秒」，即把 N 条
+同刻请求读成 N rps。这个值只是上限假设，不是测量结果：真实跨度若是 1 小时，实际
+均值速率可能低几个数量级，按它推算的容量、卡数与成本都会被高估（甚至直接判无解）。
+因此 `WorkloadSummary.rps_span_unknown` 会被置为 `true`，决策报告相应输出
+`RPS basis is assumed, not measured` 并建议用带真实时间戳的 trace 重新导出。
+
 ### Prefix 复用分析
 
 两个指标共同决定 Prefix Cache 是否有益：

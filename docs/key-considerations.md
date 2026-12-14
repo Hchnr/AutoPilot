@@ -205,6 +205,15 @@ TP 插值（confidence 0.7）不计入告警——同卡同配置的 TP 外推�
 分档阈值（0.8/0.6/0.4）由 `plan_reporter.confidence_level` 统一提供，报告与 CLI 共用一份，
 避免两处各写一遍后对同一方案给出不同档位。
 
+**测不出来的量必须说成假设**：RPS = 请求数 / 观测跨度，跨度由 trace 的时间戳推出。
+若全部记录时间戳相同（按秒/窗口粒度导出的 trace、导出重试只剩一行、或只有一条记录），
+跨度为 0，只能退化为「记录数 / 1 秒」。这个口径会把 N 条同刻请求读成 N rps：真实
+跨度若是 1 小时，容量/卡数/成本被高估几个数量级，甚至直接判「无可行方案」。
+因此 `WorkloadSummary.rps_span_unknown` 标记该情形，`decision_report.md` 固定输出
+`⚠️ RPS basis is assumed, not measured`，明确写出「按 1 秒跨度假设、值等于记录数」、
+影响范围（容量/GPU 数/成本被高估）和补救动作（用带真实时间戳的 trace 重新导出）。
+判断标准是「这句话读者会不会当成实测值」，而不是「代码有没有除零」。
+
 **输入错误必须能定位**：外部输入（model/cluster/backends/runtime_profiles/slo/deployment_plan 与
 traffic/telemetry）的字段校验失败统一转成 `InputLoadError`，消息形如
 `Telemetry 数据 字段校验失败: /path/telemetry.jsonl:3: p95_ttft_ms: 缺少必填字段; ...`——
@@ -288,7 +297,7 @@ input_value=...] For further information visit https://errors.pydantic.dev/...`�
 **被拒绝的建议**：Prefix Cache 单阈值判断 — AI 最初只检查 `prefix_reuse_rate > 0.3`，在场景二中 9% 覆盖率 + 50% 复用率会错误启用。修正为覆盖率 × 复用率双重检查。
 
 **验证策略**：
-- 541 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+- 545 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 - 对抗性测试（空数据、极端输入）
 - 固定种子属性测试（`tests/test_invariants.py`）：随机变异 40 组配置/40 组遥测，统一校验「可行方案真的满足 SLO/显存/卡数上限」「动作不空转、扩容不越池容量与预算」「冷却期不重复动作」「健康声明不得与风险信号同屏」——逐条用例只能覆盖写测试时想到的场景，性质断言能兜住后续改动
 - 人工审查决策报告的推理自洽性

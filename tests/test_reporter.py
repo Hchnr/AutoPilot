@@ -177,6 +177,24 @@ class TestPlanReporter:
         report = self._render(_plan(enable_chunked_prefill=False))
         assert "Prefill Chunk Size" not in report
 
+    def test_rps_span_unknown_disclosed(self):
+        """回归: 观测跨度为 0 时报告必须声明 RPS 是假设值而非实测.
+
+        workload 只有同时间戳记录（或单条记录）时，avg_rps 退化为「记录数 / 1 秒」。
+        报告此前直接写 "Average RPS: 10.00"，读者会把它当实测吞吐，按此采购时会
+        高估容量；真实跨度更长时甚至会被「无可行方案」误导。
+        """
+        workload = _workload().model_copy(update={"rps_span_unknown": True})
+        report = self._render(_plan(), workload=workload)
+        assert "**RPS basis is assumed, not measured**" in report
+        # 必须给出可执行的补救动作，而不只是承认不确定
+        assert "re-export the trace with real per-request timestamps" in report
+
+    def test_rps_basis_note_absent_when_span_measured(self):
+        """对照: 有正跨度的正常 trace 不得出现该声明（否则告警失去意义）."""
+        report = self._render(_plan(), workload=_workload())
+        assert "RPS basis is assumed" not in report
+
     def test_confidence_high(self):
         assert "High confidence" in self._render(_plan(confidence=0.9))
 

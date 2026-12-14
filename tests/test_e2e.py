@@ -68,6 +68,42 @@ class TestEndToEndScenario1:
         ]:
             assert section.lower() in report.lower(), f"报告缺少章节: {section}"
 
+    def test_zero_span_traffic_flags_assumed_rps(self, output_dir):
+        """回归: 同时间戳 trace 的 RPS 是假设值，报告必须声明而不是当实测.
+
+        只有同刻记录（常见于按秒/窗口粒度导出的 trace）时，观测跨度为 0，
+        avg_rps 退化为「记录数 / 1 秒」。若报告直接写 "Average RPS: 5.00"，
+        运维会按这个虚构吞吐判断容量。
+        """
+        traffic = output_dir / "same_ts.jsonl"
+        traffic.write_text(
+            "\n".join(
+                json.dumps(
+                    {
+                        "timestamp_ms": 1719100802000,
+                        "input_tokens": 500,
+                        "output_tokens": 50,
+                    }
+                )
+                for _ in range(5)
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        output = output_dir / "zero_span"
+        result = plan_workflow(
+            model_path=str(self.SCENARIO / "model.yaml"),
+            cluster_path=str(self.SCENARIO / "cluster.yaml"),
+            backends_path=str(self.SCENARIO / "backends.yaml"),
+            traffic_path=str(traffic),
+            profiles_path=str(self.SCENARIO / "runtime_profiles.yaml"),
+            slo_path=str(self.SCENARIO / "slo.yaml"),
+            output_dir=str(output),
+        )
+        assert result.workload_summary["rps_span_unknown"] is True
+        report = (output / "decision_report.md").read_text()
+        assert "RPS basis is assumed, not measured" in report
+
     def test_degraded_profile_warnings_are_aggregated(self, output_dir, caplog):
         """回归: 画像覆盖不全时只打一条汇总告警，而不是逐组合刷屏.
 
