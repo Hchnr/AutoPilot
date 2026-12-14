@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 484 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 487 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -179,6 +179,9 @@ python -m mypy  # 类型检查门禁
 | `test_rationale_generated` | 方案包含 tp、precision 等决策理由 |
 | `test_clamped_batch_is_explained` | 批量被显存从「并发 × 1.5」收敛时，rationale 与 decision_report 写明「受显存约束 X → Y」 |
 | `test_unclamped_batch_cites_concurrency` | 未触发收敛时按并发推导说明，且不出现「受显存约束」误述 |
+| `test_cheaper_larger_tp_with_other_replicas_not_called_poor_value` | 回归：更大 TP 方案只是副本数更少（21.0/h → 12.0/h）时，理由须点名「2 副本 vs 推荐 7 副本」「差异含副本数影响」，不得判成「性价比不足」（旧文案把便宜 40% 的方案说成性价比不足，真正落选原因是容量余量 47% vs 74%）|
+| `test_same_replicas_alt_attributes_cost_to_tp` | 存在同副本数对照时选它，成本倍数才只反映 TP 代价 |
+| `test_cheaper_same_replicas_alt_not_called_poor_value` | 同副本数但总卡数不变（PP 更小、成本 1.0 倍）时也不断言「性价比不足」，改说「综合得分更低」|
 
 **验证思路**: 通过构造同配置不同副本数的方案对，验证排序受目标函数权重影响。
 

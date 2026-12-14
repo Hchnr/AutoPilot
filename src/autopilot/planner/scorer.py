@@ -310,6 +310,13 @@ def _explain_larger_tp(
 
     仅比较同一 GPU 池、同 backend/precision 的更大 TP 方案；若不存在更大 TP
     候选，返回空串（无需解释）。当推荐 TP 已是该组合下最大时同样返回空串。
+
+    优先取副本数相同的对照：此时总卡数（副本数 × TP × PP）的差异只来自 TP，
+    成本倍数与延迟改善才真的可以归因给「更大的 TP」。若只有副本数不同的更大 TP
+    方案，成本与延迟差里混着副本数的影响，必须写明——旧实现不加区分地写
+    「其成本约为推荐的 0.6 倍…性价比不足」，而实测该对比是 TP=2/7 副本（21.0/h）
+    对 TP=4/2 副本（12.0/h）：成本差全部来自副本数，更便宜的方案被扣上
+    「性价比不足」的结论，读者无法据此判断 TP 本身是否值得更大。
     """
     alternatives = [
         p
@@ -323,21 +330,37 @@ def _explain_larger_tp(
     if not alternatives:
         return ""
 
-    best = alternatives[0]  # scored 已按分数降序，首个即最优的更大 TP 方案
-    # 成本为 0（如免费池）时比值无意义，退化为只说明延迟未获益
-    if recommended.estimated_hourly_cost > 0:
-        cost_ratio = best.estimated_hourly_cost / recommended.estimated_hourly_cost
-        cost_note = f"其成本约为推荐的 {cost_ratio:.1f} 倍，"
-    else:
-        cost_note = ""
+    same_replicas = [p for p in alternatives if p.replicas == recommended.replicas]
+    best = same_replicas[0] if same_replicas else alternatives[0]
     ttft_delta = recommended.estimated_p95_ttft_ms - best.estimated_p95_ttft_ms
-    if ttft_delta > 0:
-        latency_note = f"P95 TTFT 仅改善约 {ttft_delta:.0f}ms"
-    else:
-        latency_note = "P95 TTFT 未见改善"
+    latency_note = (
+        f"P95 TTFT 仅改善约 {ttft_delta:.0f}ms"
+        if ttft_delta > 0
+        else "P95 TTFT 未见改善"
+    )
+
+    if same_replicas:
+        cost_note = ""
+        verdict = "性价比不足"
+        # 成本为 0（如免费池）时比值无意义，退化为只说明延迟未获益
+        if recommended.estimated_hourly_cost > 0:
+            ratio = best.estimated_hourly_cost / recommended.estimated_hourly_cost
+            cost_note = f"其成本约为推荐的 {ratio:.1f} 倍，"
+            if ratio <= 1.0:
+                # 总卡数没有更多时不能断言「性价比不足」
+                verdict = "综合得分更低"
+        return (
+            f"未选择更大 TP（如 TP={best.tensor_parallel}）：{cost_note}"
+            f"{latency_note}，{verdict}"
+        )
+
     return (
-        f"未选择更大 TP（如 TP={best.tensor_parallel}）：{cost_note}"
-        f"{latency_note}，性价比不足"
+        f"未选择更大 TP（如 TP={best.tensor_parallel}，{best.replicas} 副本 vs 推荐 "
+        f"{recommended.replicas} 副本）：每小时成本 "
+        f"{best.estimated_hourly_cost:.1f} vs {recommended.estimated_hourly_cost:.1f}，"
+        f"差异含副本数影响、不代表 TP 自身代价；{latency_note}，容量余量 "
+        f"{best.estimated_capacity_headroom:.0%} vs "
+        f"{recommended.estimated_capacity_headroom:.0%}，综合得分更低"
     )
 
 

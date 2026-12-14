@@ -457,6 +457,70 @@ class TestLargerTpRationale:
         )
         assert _explain_larger_tp(recommended, [recommended, other]) == ""
 
+    def test_cheaper_larger_tp_with_other_replicas_not_called_poor_value(self):
+        """回归: 更大 TP 方案只是副本数更少（更便宜）时，不得判成「性价比不足」.
+
+        实测 TP=2/7 副本（21.0/h）被推荐、TP=4/2 副本（12.0/h）排在其后：
+        旧文案写「其成本约为推荐的 0.6 倍，P95 TTFT 未见改善，性价比不足」——
+        比推荐便宜 40% 的方案被扣上「性价比不足」，成本差其实全部来自副本数。
+        """
+        from autopilot.planner.scorer import _explain_larger_tp
+
+        recommended = _make_plan(tensor_parallel=2, replicas=7)
+        recommended.estimated_hourly_cost = 21.0
+        recommended.estimated_p95_ttft_ms = 900.0
+        recommended.estimated_capacity_headroom = 0.45
+        larger = _make_plan(tensor_parallel=4, replicas=2)
+        larger.estimated_hourly_cost = 12.0
+        larger.estimated_p95_ttft_ms = 950.0
+        larger.estimated_capacity_headroom = 0.12
+
+        note = _explain_larger_tp(recommended, [recommended, larger])
+        assert "性价比不足" not in note
+        # 必须点名副本数差异，并说明成本差不能归因给 TP
+        assert "2 副本 vs 推荐 7 副本" in note
+        assert "不代表 TP 自身代价" in note
+        assert "21.0" in note and "12.0" in note
+        assert "容量余量 12% vs 45%" in note
+
+    def test_same_replicas_alt_attributes_cost_to_tp(self):
+        """验证: 存在同副本数对照时，成本倍数确实只反映 TP."""
+        from autopilot.planner.scorer import _explain_larger_tp
+
+        recommended = _make_plan(tensor_parallel=2, replicas=4)
+        recommended.estimated_hourly_cost = 14.0
+        recommended.estimated_p95_ttft_ms = 900.0
+        # 副本数不同的更大 TP 方案（不应被选中当作 TP 代价对照）
+        other_replicas = _make_plan(tensor_parallel=8, replicas=1)
+        other_replicas.estimated_hourly_cost = 9.0
+        other_replicas.estimated_p95_ttft_ms = 700.0
+        same_replicas = _make_plan(tensor_parallel=4, replicas=4)
+        same_replicas.estimated_hourly_cost = 28.0
+        same_replicas.estimated_p95_ttft_ms = 800.0
+
+        note = _explain_larger_tp(
+            recommended, [recommended, other_replicas, same_replicas]
+        )
+        assert "TP=4" in note
+        assert "2.0 倍" in note
+        assert "性价比不足" in note
+
+    def test_cheaper_same_replicas_alt_not_called_poor_value(self):
+        """验证: 同副本数但总卡数不变（PP 更小）时也不断言「性价比不足」."""
+        from autopilot.planner.scorer import _explain_larger_tp
+
+        recommended = _make_plan(tensor_parallel=4, pipeline_parallel=2, replicas=1)
+        recommended.estimated_hourly_cost = 28.0
+        recommended.estimated_p95_ttft_ms = 285.0
+        larger = _make_plan(tensor_parallel=8, pipeline_parallel=1, replicas=1)
+        larger.estimated_hourly_cost = 28.0
+        larger.estimated_p95_ttft_ms = 285.0
+
+        note = _explain_larger_tp(recommended, [recommended, larger])
+        assert "1.0 倍" in note
+        assert "性价比不足" not in note
+        assert "综合得分更低" in note
+
     def test_rationale_includes_larger_tp_note_in_ranking(self, cluster):
         """端到端: score_and_rank 会给推荐方案补上更大 TP 的说明."""
         profiles_cfg = ProfilesConfig(
