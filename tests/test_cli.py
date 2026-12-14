@@ -62,6 +62,31 @@ class TestCli:
         assert not out.exists()
         assert "dry-run" in result.output
 
+    def test_plan_dry_run_without_output_option(self):
+        """回归: `--dry-run` 不落盘，就不该强制 `--output`.
+
+        此前 dry-run 也必须给输出目录，与 README「仅打印推荐方案、不写入任何
+        文件」矛盾：用户得先编一个路径，还会怀疑该路径是否被创建/覆盖。
+        """
+        args = _plan_args("")
+        del args[args.index("--output") : args.index("--output") + 2]
+        result = CliRunner().invoke(main, args + ["--dry-run"])
+        assert result.exit_code == 0, result.output
+        assert "推荐方案" in result.output
+        assert "dry-run: 未写入任何文件" in result.output
+        assert "输出目录" not in result.output
+
+    def test_plan_without_output_option_points_at_dry_run(self):
+        """对照: 真要写产物时缺 `--output` 必须给出可执行的报错，而不是 traceback."""
+        args = _plan_args("")
+        del args[args.index("--output") : args.index("--output") + 2]
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 2
+        assert "缺少 --output" in result.output
+        assert "--dry-run" in result.output
+        # 报错发生在加载/计算之前，不该先算一遍再失败
+        assert "推荐方案:" not in result.output
+
     def test_plan_warns_on_constraints_left_to_builtin_defaults(self, tmp_path):
         """回归: slo.yaml 漏写的约束会按内置默认值过滤候选，终端必须点名.
 

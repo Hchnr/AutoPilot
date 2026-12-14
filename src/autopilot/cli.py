@@ -181,7 +181,13 @@ def main(verbose: int):
 @click.option(
     "--slo", required=True, type=click.Path(exists=True), help="SLO 约束 YAML"
 )
-@click.option("--output", required=True, type=click.Path(), help="输出目录")
+@click.option(
+    "--output",
+    required=False,
+    default=None,
+    type=click.Path(),
+    help="输出目录（仅 --dry-run 时可省略，因为不会写入任何文件）",
+)
 @click.option(
     "--dry-run",
     is_flag=True,
@@ -190,6 +196,13 @@ def main(verbose: int):
 )
 def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
     """生成最优推理部署方案."""
+    # dry-run 不落盘，却仍强制 --output：想先看一眼推荐方案也得先编一个输出目录，
+    # 与「不写入任何文件」的说明矛盾，也让人以为该路径会被创建。
+    if not dry_run and output is None:
+        raise click.UsageError(
+            "缺少 --output：plan 会把 deployment_plan.yaml 等产物写入该目录；"
+            "只想查看推荐方案请改用 --dry-run"
+        )
     try:
         result = plan_workflow(
             model_path=model,

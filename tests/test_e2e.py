@@ -438,6 +438,37 @@ class TestEndToEndScenario1:
         )
         assert result.analysis_summary.get("slo_source") == "snapshot"
 
+    def test_dry_run_needs_no_output_dir(self):
+        """回归: dry-run 不落盘，就不该强制要求输出目录.
+
+        此前 ``--output`` 是 required：想先看一眼推荐方案也必须编一个输出目录，
+        与「仅打印推荐方案、不写入任何文件」的文档承诺矛盾，也让人以为该路径会被
+        创建。现在 dry-run 下完全不需要它。
+        """
+        result = plan_workflow(
+            model_path=str(self.SCENARIO / "model.yaml"),
+            cluster_path=str(self.SCENARIO / "cluster.yaml"),
+            backends_path=str(self.SCENARIO / "backends.yaml"),
+            traffic_path=str(self.SCENARIO / "traffic.jsonl"),
+            profiles_path=str(self.SCENARIO / "runtime_profiles.yaml"),
+            slo_path=str(self.SCENARIO / "slo.yaml"),
+            write_output=False,
+        )
+        assert result.recommended.replicas >= 1
+
+    def test_write_output_without_output_dir_raises(self):
+        """对照: 要写产物却没有输出目录时，给出清晰错误而不是 TypeError."""
+        with pytest.raises(ValueError, match="必须提供 output_dir"):
+            plan_workflow(
+                model_path=str(self.SCENARIO / "model.yaml"),
+                cluster_path=str(self.SCENARIO / "cluster.yaml"),
+                backends_path=str(self.SCENARIO / "backends.yaml"),
+                traffic_path=str(self.SCENARIO / "traffic.jsonl"),
+                profiles_path=str(self.SCENARIO / "runtime_profiles.yaml"),
+                slo_path=str(self.SCENARIO / "slo.yaml"),
+                write_output=True,
+            )
+
 
 class TestEndToEndScenario2:
     """场景二: 长文本生成."""

@@ -87,14 +87,16 @@ def plan_workflow(
     traffic_path: str,
     profiles_path: str,
     slo_path: str,
-    output_dir: str,
+    output_dir: str | None = None,
     write_output: bool = True,
 ) -> PlanResult:
     """执行完整的 Plan 流程.
 
     Args:
         write_output: 为 False 时仅计算并返回结果，不落盘（dry-run）。
+        output_dir: 落盘目录；``write_output=True`` 时必填。
     """
+
     # 1. 加载输入
     model = load_model_spec(model_path)
     cluster = load_cluster(cluster_path)
@@ -197,6 +199,10 @@ def plan_workflow(
         logger.info("dry-run: 跳过落盘，仅返回计算结果")
         return result
 
+    if output_dir is None:
+        # dry-run 不落盘，因此允许省略 output_dir；一旦要写产物就必须有目标目录，
+        # 否则会在 mkdir 处抛 TypeError（None 不是路径）。
+        raise ValueError("非 dry-run 模式必须提供 output_dir（产物无处可写）")
     output = _prepare_output_dir(output_dir)
 
     # deployment_plan.yaml（附带 SLO 快照，供 reconcile 同源使用）
