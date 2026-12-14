@@ -31,7 +31,7 @@ Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。�
 | TTFT SLO 违反 | p95_ttft > SLO 阈值（默认 800ms） | 3 |
 | ITL SLO 违反 | p95_itl > SLO 阈值（默认 45ms） | 3 |
 | KV Cache 临界 | 最近窗口 > 95% | 1（立即）|
-| KV Cache 偏高 | 平均 > 90% | 1 |
+| KV Cache 偏高 | 平均 > 90%（最近窗口越线但均值未过线时只标记 `kv_high_rising`，见下方说明） | 1 |
 | GPU 低利用率 | 连续 < 25% | 5 |
 | OOM 事件 | count > 0 | 1（立即）|
 | 错误率偏高 | 平均 > 5% | 1（立即，仅标记不自动改配置）|
@@ -114,6 +114,16 @@ OOM        → 激进降低 max_num_seqs（× 0.6，下限与规划器一致：M
 > 超上限时改写为 `the deployment already uses 8 GPUs, above the GPU budget of 4`。
 > 同一情形下若减半 TP 会 OOM 而改建议换池，还要补一句「换池不改卡数，预算本身要调」
 > ——换池后仍是 8 卡，依然在 4 卡预算之外，否则读者会以为换池同时解决了超预算。
+
+> **「均值未越线」不等于 KV 没问题。** 预防性的「持续偏高 → 换 fp8」必须看全程
+> 均值（它要回答的是长期占用，不是此刻），但这恰好会平均掉正在爬升的当下窗口：
+> 9 个窗口 KV 50%→92% 时均值只有 70%，既不切换 dtype，也不置任何标记——报告一边
+> 印着 `KV max=92%`，一边写 `No action needed / within acceptable parameters`，
+> CLI 更直接输出「当前部署在可接受范围内」。因此最近窗口越线、均值未越线、且本轮
+> 没有任何降 KV 手段（降批量/扩容/切 dtype/换池）时，置 `kv_high_rising` 并记录
+> `latest_kv` / `avg_kv` / `windows_above_high`：**不操作**，但报告与 CLI 都要说明
+> 「已越线、尚未持续、本次不换 dtype、部署不在可接受范围」。均值本身已越线时走
+> `kv_high_unactionable`，两者互斥，不能同一份报告重复两条。
 
 > OOM/KV 临界在并发已到下限时若什么都不产出，报告会把「正在发生 OOM」误报为
 > 「部署健康」，因此这两条安全关键分支必须给出可执行的缓解建议（降 KV 精度或换池）。

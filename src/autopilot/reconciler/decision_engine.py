@@ -340,6 +340,27 @@ def decide_actions(
         # 「KV 已 92%」误报为部署健康。
         analysis["kv_high_unactionable"] = True
 
+    # 最近窗口刚越过高水位、但全程均值还没到：「持续偏高 → 换 fp8」那条看的是长期
+    # 占用，此刻不该据此改 dtype；可这不等于健康。实测 9 个窗口 KV 50%→92%（均值
+    # 70%）、延迟与 GPU 均正常时，报告一边印着「KV max=92%」，一边给出
+    # 「No action needed / 当前部署在可接受范围内」——把正在爬向临界值的窗口说成了
+    # 可接受状态。这里只补披露，不新增操作。
+    if (
+        current_kv > KV_CACHE_HIGH_THRESHOLD
+        and avg_kv <= KV_CACHE_HIGH_THRESHOLD
+        and not any(_relieves_kv_pressure(a) for a in candidates)
+    ):
+        analysis["kv_high_rising"] = {
+            "latest_kv": current_kv,
+            "avg_kv": avg_kv,
+            "windows": len(kv_utils),
+            # 连续越线窗口数：1 个窗口与「已经连续 3 个窗口越线」的紧迫程度不同，
+            # 报告要能区分，不能只给一个「已越线」的布尔值。
+            "windows_above_high": _trailing_streak(
+                windows, kv_utils, lambda v: v > KV_CACHE_HIGH_THRESHOLD
+            ),
+        }
+
     # --- 取优先级最高且被守卫允许的操作 ---
     for action in candidates:
         if safeguard.is_allowed(action):

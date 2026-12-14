@@ -7,7 +7,11 @@ import pytest
 from click.testing import CliRunner
 
 from autopilot import __version__
-from autopilot.cli import main
+from autopilot.cli import (
+    _echo_unresolved_signals,
+    _has_unresolved_non_error_signal,
+    main,
+)
 from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 
 EXAMPLES = Path(__file__).parent.parent / "examples" / "scenario_1_customer_service"
@@ -554,6 +558,71 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert "KV cache 利用率持续偏高" in result.output
         assert "可接受范围" not in result.output
+
+    def test_reconcile_kv_rising_into_high_band_reports_not_healthy(self, tmp_path):
+        """回归: KV 只在最近窗口越过高水位时，CLI 也不得报「可接受范围」.
+
+        9 个窗口 KV 50%→92%（均值 70%）时均值口径不触发 dtype 切换，此前 CLI
+        直接输出「无需调整：当前部署在可接受范围内」，而同一次运行的分析摘要里
+        KV max 已经是 92%。
+        """
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        telemetry = tmp_path / "telemetry.jsonl"
+        kv_series = [0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.92]
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 15.0, "queue_depth": 3, '
+                '"p95_ttft_ms": 300, "p95_itl_ms": 20, '
+                f'"gpu_utilization": 0.5, "kv_cache_utilization": {kv}, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i, kv in enumerate(kv_series)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "已越过高水位" in result.output
+        assert "无需调整" not in result.output
+
+    def test_low_util_suppressed_by_kv_is_not_masked(self, capsys):
+        """回归: CLI 与报告的未解决信号口径必须一致（缩容被 KV 压制也要披露）.
+
+        该信号此前只加进了 reconcile 报告，CLI 的判定与输出都漏了它：错误率偏高
+        时 CLI 会照旧输出「延迟指标正常」，无动作时更会打印「无需调整：当前部署
+        在可接受范围内」，而报告里明明写着「缩容被 KV 抑制」。
+        """
+        summary = {
+            "low_util_blocked_by_kv": {
+                "latest_kv": 0.92,
+                "avg_kv": 0.90,
+                "projected_kv": 1.84,
+                "replicas": 2,
+                "windows": 6,
+            },
+            "error_rate_elevated": True,
+            "errors": {"avg_error_rate": 0.30},
+        }
+        assert _has_unresolved_non_error_signal(summary) is True
+        assert _echo_unresolved_signals(summary, has_actions=False) is True
+        out = capsys.readouterr().out
+        assert "缩到 1 个副本" in out
+        assert "184%" in out
+        assert "延迟指标正常" not in out
 
     def test_reconcile_error_rate_does_not_mask_kv_risk(self, tmp_path):
         """回归: 错误率偏高时不得吞掉「KV 偏高且无自动缓解手段」的容量风险.

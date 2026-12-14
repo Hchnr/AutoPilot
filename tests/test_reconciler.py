@@ -11,7 +11,11 @@ from autopilot.models.telemetry import TelemetryRecord
 from autopilot.orchestrator import _atomic_write_text
 from autopilot.planner.candidate_generator import MIN_MAX_NUM_SEQS
 from autopilot.reconciler.analyzer import analyze_telemetry
-from autopilot.reconciler.decision_engine import decide_actions, is_error_rate_elevated
+from autopilot.reconciler.decision_engine import (
+    KV_CACHE_HIGH_THRESHOLD,
+    decide_actions,
+    is_error_rate_elevated,
+)
 from autopilot.reconciler.safeguards import SafeguardEngine
 from autopilot.reconciler.state import (
     STATE_IGNORED_INVALID_WINDOW,
@@ -1210,6 +1214,81 @@ class TestErrorRateHealth:
         assert len(actions) == 1
         assert actions[0].action == "change_kv_cache_dtype"
         assert "kv_high_unactionable" not in analysis
+
+    def test_kv_rising_into_high_band_is_disclosed(self):
+        """回归: KV 只在最近窗口越过高水位时也须披露，不得报「可接受范围」.
+
+        实测：9 个窗口 KV 50%→92%（均值 70%）、延迟与 GPU 全程正常。均值口径
+        不触发「持续偏高 → 换 fp8」，于是零操作零标记，报告一边印着
+        「KV max=92%」、一边写 No action needed / 在可接受范围内——把正在爬向
+        临界值的窗口说成了可接受状态。
+        """
+        plan = _build_plan("fp8", "auto")  # auto→fp8，无 dtype 手段可切
+        kv_series = [0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.92]
+        telemetry = [
+            record.model_copy(update={"kv_cache_utilization": kv})
+            for record, kv in zip(
+                _make_telemetry(count=len(kv_series)), kv_series, strict=True
+            )
+        ]
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert actions == []
+        rising = analysis["kv_high_rising"]
+        assert rising["latest_kv"] == pytest.approx(0.92)
+        assert rising["avg_kv"] < KV_CACHE_HIGH_THRESHOLD
+        assert rising["windows_above_high"] == 1
+        # 均值没到「持续偏高」，因此不应同时置位 unactionable 标记
+        assert "kv_high_unactionable" not in analysis
+        report = generate_reconcile_report(
+            ReconcileResult(
+                current_plan=plan.model_dump(),
+                actions=actions,
+                analysis_summary=analysis,
+            )
+        )
+        assert "crossed the high watermark in the latest window (92%)" in report
+        assert "**No action needed.**" not in report
+
+    def test_kv_sustained_high_is_not_double_labelled(self):
+        """对照: 全程 92% 均值本身已偏高，走 unactionable 分支，不加 rising 标记."""
+        plan = _build_plan("fp8", "auto")
+        telemetry = _make_telemetry(count=5, kv_util=0.92)
+        analysis = analyze_telemetry(telemetry)
+        decide_actions(plan, telemetry, analysis)
+        assert analysis.get("kv_high_unactionable") is True
+        assert "kv_high_rising" not in analysis
+
+    def test_kv_rising_with_relieving_action_is_not_flagged(self):
+        """对照: 本轮已有降批量的缓解手段时，不再单独披露 rising.
+
+        「KV 在爬升」这句话的作用是指出「没有任何动作覆盖它」；既然本轮已经建议
+        max_num_seqs 128 → 96（明确降低 KV 占用），再补一条就是在同一份报告里
+        自相矛盾。
+        """
+        plan = _build_plan("fp8", "auto").model_copy(
+            update={"max_num_seqs": 128, "gpu_pool_capacity": 8}
+        )
+        kv_series = [0.50, 0.55, 0.60, 0.65, 0.70, 0.75, 0.80, 0.85, 0.92]
+        telemetry = [
+            record.model_copy(
+                update={
+                    "kv_cache_utilization": kv,
+                    # 末 3 窗 TTFT 违反 → 产出一个降批量候选（队列稳定，不扩容）
+                    "p95_ttft_ms": 920 if index >= 6 else 300,
+                }
+            )
+            for index, (record, kv) in enumerate(
+                zip(_make_telemetry(count=len(kv_series)), kv_series, strict=True)
+            )
+        ]
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(
+            plan, telemetry, analysis, SloConstraints(p95_ttft_ms=800, p95_itl_ms=45)
+        )
+        assert len(actions) == 1
+        assert actions[0].action == "adjust_max_num_seqs"
+        assert "kv_high_rising" not in analysis
 
     def test_low_util_at_single_replica_flags_unactionable(self):
         """回归: GPU 持续低利用但副本数已为 1 时须显式标记，不得静默.

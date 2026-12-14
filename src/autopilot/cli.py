@@ -363,7 +363,9 @@ def _has_unresolved_non_error_signal(summary: dict) -> bool:
     return bool(
         summary.get("cooldown_blocked")
         or summary.get("kv_high_unactionable")
+        or summary.get("kv_high_rising")
         or summary.get("low_util_unactionable")
+        or summary.get("low_util_blocked_by_kv")
         or summary.get("pending_ttft_violations")
         or summary.get("pending_itl_violations")
         or summary.get("pending_low_util_windows")
@@ -411,10 +413,33 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
             "必要时人工评估扩容或更换更大显存的 GPU 池。"
         )
         noticed = True
+    rising = summary.get("kv_high_rising")
+    if rising:
+        # 最近窗口越线、均值未达标：不做 dtype 切换，但也绝不能说「可接受」。
+        click.echo(
+            f"⚠️ 最近窗口 KV cache 利用率 {rising.get('latest_kv', 0):.0%} 已越过"
+            f"高水位，但均值 {rising.get('avg_kv', 0):.0%}"
+            f"（{rising.get('windows', 0)} 个窗口中 {rising.get('windows_above_high', 0)} 个越线）"
+            "尚未构成持续偏高：本次不切换 KV dtype，但不能据此认为部署健康——"
+            "KV 正在逼近临界阈值，请盯住后续窗口，必要时降低 max_num_seqs 或换更大显存的池。"
+        )
+        noticed = True
     if summary.get("low_util_unactionable"):
         click.echo(
             "⚠️ GPU 利用率持续偏低，但副本数已为 1，无法进一步缩容："
             "如需节省成本请人工评估更换更小的 GPU 池。"
+        )
+        noticed = True
+    blocked = summary.get("low_util_blocked_by_kv")
+    if blocked:
+        # 成本信号与容量信号冲突：缩容会把单副本 KV 占用放大到 184%，执行即 OOM。
+        click.echo(
+            f"⚠️ GPU 利用率已连续 {blocked.get('windows', 0)} 个窗口偏低，但 KV cache 已到 "
+            f"{blocked.get('latest_kv', 0):.0%}（均值 {blocked.get('avg_kv', 0):.0%}）："
+            f"从 {blocked.get('replicas', 0)} 缩到 "
+            f"{max(blocked.get('replicas', 0) - 1, 1)} 个副本会让单副本承担约 "
+            f"{blocked.get('projected_kv', 0):.0%} 的 KV 预算，本次不缩容。"
+            "请先降低 max_num_seqs 或换更大显存的池。"
         )
         noticed = True
     # 信号已出现但连续窗口数未达确认阈值：既不能操作，也不能声称健康。

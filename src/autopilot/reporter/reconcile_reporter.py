@@ -319,6 +319,7 @@ def _has_unresolved_non_error_signal(analysis: dict) -> bool:
     return bool(
         analysis.get("cooldown_blocked")
         or analysis.get("kv_high_unactionable")
+        or analysis.get("kv_high_rising")
         or analysis.get("low_util_unactionable")
         or analysis.get("low_util_blocked_by_kv")
         or analysis.get("pending_ttft_violations")
@@ -413,6 +414,22 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             "replica, so the cost saving is deferred: reduce max_num_seqs or move "
             "to a larger-memory pool first. This is not a statement that the "
             "deployment is healthy.\n"
+        )
+    rising = analysis.get("kv_high_rising")
+    if rising:
+        # 最近窗口越过高水位、但均值还没到「持续偏高」：不换 dtype（那是长期占用
+        # 的判断），也绝不能输出「在可接受范围内」——同屏的 max 已经写着越线了。
+        notes.append(
+            f"**KV cache utilization crossed the high watermark in the latest "
+            f"window ({rising.get('latest_kv', 0):.0%}) but not yet on average "
+            f"({rising.get('avg_kv', 0):.0%} over {rising.get('windows', 0)} "
+            f"window(s), {rising.get('windows_above_high', 0)} of them above it).** "
+            "Switching KV dtype is only recommended once the pressure is sustained, "
+            "so no automated change is made this cycle — but do not read this as a "
+            "clean bill of health: KV is climbing toward the critical "
+            "threshold, so watch the next windows and be ready to lower "
+            "max_num_seqs or move to a larger-memory pool. This is not a statement "
+            "that the deployment is healthy.\n"
         )
     # 信号已出现但连续窗口数未达确认阈值：未确认 ≠ 健康。
     for key, metric, need in (
