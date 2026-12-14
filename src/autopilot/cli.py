@@ -161,10 +161,14 @@ def reconcile(plan_path, telemetry, slo_path, output):
                 change = f"{action.from_value} -> (需人工指定目标池)"
             else:
                 change = f"{action.from_value} -> {action.to_value}"
+            # 中/高风险操作 requires_restart=true：终端摘要必须点明「需重启」，
+            # 否则运维只看到 risk=medium/high，容易误当在线热更新直接执行
+            # （decision_log.md 已有该标记，两处口径需一致）。
+            restart = "，需重启" if action.requires_restart else ""
             click.echo(
                 f"建议操作: {action.action} {action.field} "
                 f"{change} "
-                f"(risk={action.risk_level}, confidence={action.confidence:.2f})"
+                f"(risk={action.risk_level}, confidence={action.confidence:.2f}{restart})"
             )
     click.echo(f"输出目录: {output}")
 

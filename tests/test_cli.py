@@ -553,3 +553,63 @@ class TestCliReconcileOutput:
         assert "change_gpu_pool" in result.output
         assert "-> " not in result.output.replace("-> (需人工指定目标池)", "")
         assert "需人工指定目标池" in result.output
+
+    def test_restart_required_action_is_flagged_in_summary(self, tmp_path):
+        """回归: 需重启的操作必须在终端摘要里点明「需重启」.
+
+        change_gpu_pool / change_tp / change_precision 等中高风险操作
+        requires_restart=true。此前 CLI 只打印 risk 等级，decision_log.md 里却有
+        「Requires restart」提示——两处口径不一致，只看终端的运维容易误当在线
+        热更新直接执行。
+        """
+        plan, telemetry = self._write_inputs(tmp_path)
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "需重启" in result.output
+        # 同一份输出里 decision_log 也带重启提示，两处一致
+        log = (tmp_path / "recon" / "decision_log.md").read_text(encoding="utf-8")
+        assert "Requires restart" in log
+
+    def test_scale_action_summary_has_no_restart_marker(self, tmp_path):
+        """对照: 低风险热更新（scale_replicas）不应出现「需重启」."""
+        plan_out = tmp_path / "plan"
+        plan_result = CliRunner().invoke(
+            main,
+            [
+                "plan",
+                "--model", str(EXAMPLES / "model.yaml"),
+                "--cluster", str(EXAMPLES / "cluster.yaml"),
+                "--backends", str(EXAMPLES / "backends.yaml"),
+                "--traffic", str(EXAMPLES / "traffic.jsonl"),
+                "--profiles", str(EXAMPLES / "runtime_profiles.yaml"),
+                "--slo", str(EXAMPLES / "slo.yaml"),
+                "--output", str(plan_out),
+            ],
+        )
+        assert plan_result.exit_code == 0, plan_result.output
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(EXAMPLES / "telemetry.jsonl"),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "建议操作" in result.output
+        assert "需重启" not in result.output
