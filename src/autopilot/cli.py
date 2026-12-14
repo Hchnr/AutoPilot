@@ -32,6 +32,14 @@ _SLO_SOURCE_TEXT = {
 #: 逐字段来源里需要单独说明的阈值 → 展示名
 _THRESHOLD_LABELS = {"p95_ttft_ms": "p95 TTFT", "p95_itl_ms": "p95 ITL"}
 
+#: reconcile_state.json 读不出窗口时的中文说明（取值见 reconciler/state.py）
+_STATE_IGNORED_TEXT = {
+    "unreadable": "文件不是合法的 UTF-8 JSON，可能被截断或按其他编码写回",
+    "not_a_dict": "JSON 顶层不是对象",
+    "missing_field": "缺少 last_action_window 字段",
+    "invalid_window": "last_action_window 不是整数",
+}
+
 
 def _inherited_threshold_note(summary: dict) -> tuple[str, bool] | None:
     """--slo 未写、因而从快照/内置默认继承的阈值说明.
@@ -237,6 +245,16 @@ def reconcile(plan_path, telemetry, slo_path, output):
             f"（{result.analysis_summary.get('state_last_action_window')}）晚于当前观测窗口"
             f"（{result.analysis_summary.get('current_window')}）：已忽略该历史状态，"
             "本次冷却期不生效，可能与上次操作重复——请核对时钟与 telemetry 顺序。"
+        )
+    elif result.analysis_summary.get("state_ignored_reason"):
+        # 状态文件存在却读不出窗口：与「首次运行无状态文件」是两回事，冷却历史
+        # 丢了但产物原本看起来一切正常，运维会以为没有上次操作。
+        reason = str(result.analysis_summary.get("state_ignored_reason"))
+        detail = _STATE_IGNORED_TEXT.get(reason, f"未知原因（{reason}）")
+        click.echo(
+            f"⚠️ 跨周期状态文件 reconcile_state.json 无法使用（{detail}）："
+            "上次操作窗口未知，本次冷却期不生效，可能与上次操作重复——"
+            "执行前请确认最近一次变更，并删除该文件后重新积累历史。"
         )
     summary = result.analysis_summary
     if result.actions:

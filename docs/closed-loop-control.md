@@ -183,6 +183,8 @@ OOM        → 激进降低 max_num_seqs（× 0.6，下限与规划器一致：M
 
 > **冷却历史被丢弃必须披露。** 若状态文件记录的 `last_action_window` 晚于当前 telemetry 窗口（时钟回拨、telemetry 回放或状态文件陈旧），该历史会被忽略并写入 `analysis_summary.state_ignored_reason="future_window"`（含 `state_last_action_window` / `current_window`）。CLI 与 `decision_log.md` 会显式提示「已忽略该历史状态，本次冷却期不生效，可能与上次操作重复」，因为此时本次操作不受跨周期冷却保护，运维需要复核是否重复执行。
 
+> **「没有历史」与「历史读不出来」是两件事。** `reconcile_state.json` 被外部写坏（断电截断、别的工具按非 UTF-8 写回、`last_action_window` 被改成字符串、顶层不是对象、字段被删）时，早期实现一律返回 `None`，与「首次运行、还没有状态文件」完全无法区分：本轮冷却期不生效、上一次刚执行的扩容会被立刻重复，而终端与 `decision_log.md` 都显示成「首次调整」。现在读取统一走 `load_state()`，返回 `(last_action_window, ignored_reason)`，原因取值 `unreadable` / `not_a_dict` / `missing_field` / `invalid_window`，写入 `analysis_summary.state_ignored_reason`；CLI 打印「跨周期状态文件 reconcile_state.json 无法使用（原因）：冷却期不生效，可能与上次操作重复」，`decision_log.md` 打印 `Cooldown history unreadable` 并把安全检查清单里的「冷却期生效」改写成「本轮不生效」——不能一边丢了冷却历史、一边自夸保护已就位。
+
 > **当前部署必须能核算总卡数。** `decision_log.md` 的 `Current Deployment` 段除 GPU 池/后端/副本数/TP 外，还固定列出 **PP** 与 **GPU Pool Capacity**：总卡数 = 副本 × TP × PP，而 `scale_replicas` 的上限取「GPU 预算 / 池容量」较小者。只写副本与 TP 时，读者既算不出当前占用，也无法判断扩容建议在池里是否放得下（旧产物没有 `gpu_pool_capacity` 时不写该行，不臆造数值）。
 
 ### 单次单操作

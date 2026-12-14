@@ -8,6 +8,7 @@
 """
 
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -24,34 +25,59 @@ def window_index(timestamp: str) -> int:
     return int(dt.timestamp()) // WINDOW_SECONDS
 
 
+#: 状态文件存在但读不出可用窗口时的丢弃原因，取值会写进产物供运维复核。
+#: 「无状态文件」是首次运行的正常情况，没有原因；文件存在却解析不出窗口说明
+#: 它被截断/改写，丢掉的是防震荡历史，必须让产物说出这一点。
+STATE_IGNORED_UNREADABLE = "unreadable"
+STATE_IGNORED_NOT_A_DICT = "not_a_dict"
+STATE_IGNORED_MISSING_FIELD = "missing_field"
+STATE_IGNORED_INVALID_WINDOW = "invalid_window"
+
+
+@dataclass(frozen=True)
+class StateSnapshot:
+    """一次状态读取的结果：可用窗口序号 + 丢弃原因（正常/无文件时为 None）."""
+
+    last_action_window: int | None = None
+    ignored_reason: str | None = None
+
+
+def load_state(output_dir: str | Path) -> StateSnapshot:
+    """读取跨周期状态，并区分「没有历史」与「历史读不出来」.
+
+    ``load_last_action_window`` 把两种情况都折叠成 ``None``，调用方无法告知产物
+    「冷却历史被丢弃了」。而状态文件被外部写坏（断电截断、其他工具按别的编码写回、
+    字段被改成字符串）恰恰是**最需要报警**的场景：冷却期在本轮不生效，上一次刚做
+    过的扩容可能被立即重复执行，产物却看起来像「从未有过操作」——与
+    ``future_window`` 那条已经显式披露的路径自相矛盾。
+    """
+    path = Path(output_dir) / STATE_FILENAME
+    if not path.exists():
+        return StateSnapshot()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+        return StateSnapshot(ignored_reason=STATE_IGNORED_UNREADABLE)
+    if not isinstance(data, dict):
+        return StateSnapshot(ignored_reason=STATE_IGNORED_NOT_A_DICT)
+    value = data.get("last_action_window")
+    if value is None:
+        return StateSnapshot(ignored_reason=STATE_IGNORED_MISSING_FIELD)
+    try:
+        return StateSnapshot(last_action_window=int(value))
+    except (TypeError, ValueError):
+        return StateSnapshot(ignored_reason=STATE_IGNORED_INVALID_WINDOW)
+
+
 def load_last_action_window(output_dir: str | Path) -> int | None:
     """读取上次操作所在窗口序号；无状态文件或内容非法时返回 None.
 
     状态文件可能被外部编辑/损坏（非 dict、字段非数值等），
     任何无法解析的情况都应视为「无历史状态」而优雅降级，
-    而不是让 reconcile 以 traceback 崩溃。
+    而不是让 reconcile 以 traceback 崩溃。需要区分「没有历史」与「历史损坏」时
+    用 :func:`load_state`（``load_state`` 是唯一实现，这里只是取值便捷入口）。
     """
-    path = Path(output_dir) / STATE_FILENAME
-    if not path.exists():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError):
-        return None
-    except UnicodeDecodeError:
-        # 状态文件被外部写坏成非 UTF-8（断电截断、其他工具按别的编码写回）
-        # 时，read_text 会抛 UnicodeDecodeError。按 docstring 的承诺视为无历史
-        # 状态，而不是让 reconcile 以裸 traceback 崩溃。
-        return None
-    if not isinstance(data, dict):
-        return None
-    value = data.get("last_action_window")
-    if value is None:
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
+    return load_state(output_dir).last_action_window
 
 
 def save_last_action_window(

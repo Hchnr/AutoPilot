@@ -33,7 +33,7 @@ from autopilot.reconciler.decision_engine import (
 )
 from autopilot.reconciler.safeguards import SafeguardEngine
 from autopilot.reconciler.state import (
-    load_last_action_window,
+    load_state,
     save_last_action_window,
     window_index,
 )
@@ -290,8 +290,18 @@ def reconcile_workflow(
     # 3. 跨周期状态：回填上次操作窗口，实现 cooldown
     output = _prepare_output_dir(output_dir)
 
-    last_action_window = load_last_action_window(output)
+    state = load_state(output)
+    last_action_window = state.last_action_window
     current_window = window_index(telemetry[-1].timestamp) if telemetry else 0
+    # 状态文件存在却读不出窗口（截断/非 UTF-8/字段被改类型）：丢掉的是防震荡
+    # 历史，本轮冷却期不生效，上一次刚执行的扩容可能被立刻重复。与 future_window
+    # 同一口径——不能只在日志里留 WARNING，否则产物看起来像「从未有过操作」。
+    if state.ignored_reason is not None:
+        logger.warning(
+            "跨周期状态文件无法使用（%s），本次按无历史状态处理", state.ignored_reason
+        )
+        analysis["state_ignored_reason"] = state.ignored_reason
+        analysis["current_window"] = current_window
     # 状态文件可能被外部编辑（load 侧已容忍格式损坏）：窗口号不可能大于当前
     # 窗口（窗口序号随时间单调递增）。出现「未来窗口」说明状态已被篡改/损坏，
     # 若照单全收，(current - last) 恒为负会让冷却永不结束，且「后续周期重试」

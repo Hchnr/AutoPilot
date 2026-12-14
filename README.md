@@ -54,6 +54,10 @@ autopilot reconcile \
 > （上次建议就发生在同一窗口），输出「检测到需调整的信号，但处于冷却期内」，而不是再次给出建议——
 > 这是刻意的防震荡行为，不代表部署异常。需要重新得到首次建议时，删除输出目录下的
 > `reconcile_state.json`，或改用包含更新窗口的 telemetry。
+>
+> 该文件被外部写坏（截断、非 UTF-8、字段被改类型）时不会静默当成「首次运行」：终端会提示
+> `reconcile_state.json 无法使用（原因）`，`decision_log.md` 写 `Cooldown history unreadable`，并说明本次冷却期
+> 不生效、动作可能与上次重复——冷却历史丢了就不能再声称保护已就位。
 
 ## 系统架构
 
@@ -218,7 +222,7 @@ backends:
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 589 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 593 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 ```
 
 静态检查（CI 门禁）：

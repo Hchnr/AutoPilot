@@ -879,6 +879,53 @@ class TestCli:
         assert "⚠️" in result.output
         assert "内置默认阈值" in result.output
 
+    def test_corrupt_state_file_warns_instead_of_silently_dropping_cooldown(
+        self, tmp_path
+    ):
+        """回归: reconcile_state.json 读不出来时，终端必须说明冷却期本轮不生效.
+
+        曾被静默当作「没有历史」：状态文件被截断/字段被改类型后，上一次刚做的
+        扩容会被立刻重复执行，而终端与产物都显示成「首次调整」。
+        """
+        plan, telemetry = self._write_plan(
+            tmp_path, slo_snapshot=self._SNAPSHOT, itl_ms=40
+        )
+        out = tmp_path / "recon"
+        out.mkdir()
+        (out / "reconcile_state.json").write_text("{not json", encoding="utf-8")
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(out),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "reconcile_state.json 无法使用" in result.output
+        assert "冷却期不生效" in result.output
+        log = (out / "decision_log.md").read_text(encoding="utf-8")
+        assert "Cooldown history unreadable" in log
+        # 对照: 首次运行（没有状态文件）不得出现该告警
+        fresh = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon_fresh"),
+            ],
+        )
+        assert fresh.exit_code == 0, fresh.output
+        assert "无法使用" not in fresh.output
+
 
 class TestCliErrors:
     """CLI 输入错误处理."""

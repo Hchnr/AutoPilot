@@ -160,7 +160,8 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 "traffic that matches the observed rate before acting on the sizing"
             )
         # 状态文件的上次操作窗口在未来：历史冷却被丢弃，本次可能重复上次操作。
-        if analysis.get("state_ignored_reason") == "future_window":
+        ignored_reason = analysis.get("state_ignored_reason")
+        if ignored_reason == "future_window":
             lines.append(
                 "- ⚠️ **Cooldown history discarded**: the state file records the last "
                 f"action at window {analysis.get('state_last_action_window')}, later than "
@@ -168,6 +169,16 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 "history was ignored (clock rollback or replayed telemetry), so the "
                 "cooldown does NOT apply this cycle — confirm any action below is not a "
                 "duplicate of the previous one."
+            )
+        elif ignored_reason:
+            # 状态文件存在却读不出窗口（截断/非 UTF-8/字段类型被改）：这是**最需要
+            # 报警**的降级——冷却历史丢了，产物却看起来像「从未有过操作」。
+            lines.append(
+                "- ⚠️ **Cooldown history unreadable**: `reconcile_state.json` exists but "
+                f"no usable `last_action_window` could be read ({ignored_reason}). The "
+                "previous action window is unknown, so the cooldown does NOT apply this "
+                "cycle and an action below may repeat the last one — check the most "
+                "recent change before executing, or delete the state file to rebuild it."
             )
     lines.append("")
 
@@ -242,7 +253,15 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
     lines.append(
         "- High-risk changes (TP / PP / precision / GPU pool) require manual confirmation"
     )
-    lines.append("- A cooldown period is enforced between consecutive actions")
+    # 冷却历史被丢弃时这句话是假的：如实写成「本轮不生效」，而不是让清单自夸
+    # 一条当前没有执行的保护。
+    if analysis.get("state_ignored_reason"):
+        lines.append(
+            "- A cooldown period is enforced between consecutive actions, but does NOT "
+            "apply this cycle: the previous action window could not be determined"
+        )
+    else:
+        lines.append("- A cooldown period is enforced between consecutive actions")
     lines.append("")
 
     return "\n".join(lines)

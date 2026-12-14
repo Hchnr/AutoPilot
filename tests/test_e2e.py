@@ -288,6 +288,42 @@ class TestEndToEndScenario1:
         log = (recon_output / "decision_log.md").read_text(encoding="utf-8")
         assert "Cooldown history discarded" in log
 
+    def test_reconcile_discloses_unreadable_cooldown_state(self, output_dir):
+        """回归: 状态文件存在却读不出窗口时，丢弃冷却历史必须写进产物.
+
+        与 future_window 同一口径：只在日志里留 WARNING（默认不显示）会让产物
+        看起来像「从未有过操作」，运维会把重复的 scale 当成首次调整。
+        """
+        plan_output = output_dir / "scenario_1" / "plan"
+        plan_workflow(
+            model_path=str(self.SCENARIO / "model.yaml"),
+            cluster_path=str(self.SCENARIO / "cluster.yaml"),
+            backends_path=str(self.SCENARIO / "backends.yaml"),
+            traffic_path=str(self.SCENARIO / "traffic.jsonl"),
+            profiles_path=str(self.SCENARIO / "runtime_profiles.yaml"),
+            slo_path=str(self.SCENARIO / "slo.yaml"),
+            output_dir=str(plan_output),
+        )
+
+        recon_output = output_dir / "scenario_1" / "reconcile_corrupt_state"
+        state_path = recon_output / "reconcile_state.json"
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        # 字段被外部改成字符串：读不出窗口，但文件本身还在
+        state_path.write_text(
+            json.dumps({"last_action_window": "abc"}), encoding="utf-8"
+        )
+
+        result = reconcile_workflow(
+            plan_path=str(plan_output / "deployment_plan.yaml"),
+            telemetry_path=str(self.SCENARIO / "telemetry.jsonl"),
+            output_dir=str(recon_output),
+        )
+        assert len(result.actions) > 0
+        assert result.analysis_summary["state_ignored_reason"] == "invalid_window"
+        log = (recon_output / "decision_log.md").read_text(encoding="utf-8")
+        assert "Cooldown history unreadable" in log
+        assert "does NOT apply this cycle" in log
+
     def test_reconcile_uses_plan_slo_snapshot(self, output_dir):
         """验证: reconcile 从 plan 的 slo_snapshot 复用同源阈值."""
         plan_output = output_dir / "scenario_1" / "plan"

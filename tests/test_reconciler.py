@@ -14,7 +14,13 @@ from autopilot.reconciler.analyzer import analyze_telemetry
 from autopilot.reconciler.decision_engine import decide_actions, is_error_rate_elevated
 from autopilot.reconciler.safeguards import SafeguardEngine
 from autopilot.reconciler.state import (
+    STATE_IGNORED_INVALID_WINDOW,
+    STATE_IGNORED_MISSING_FIELD,
+    STATE_IGNORED_NOT_A_DICT,
+    STATE_IGNORED_UNREADABLE,
+    StateSnapshot,
     load_last_action_window,
+    load_state,
     save_last_action_window,
     window_index,
 )
@@ -1136,6 +1142,35 @@ class TestReconcileStateLoading:
         (tmp_path / "reconcile_state.json").mkdir()
         with pytest.raises(ValueError, match="写入跨周期状态文件失败"):
             save_last_action_window(tmp_path, 12345, "2026-06-20T10:00:00Z")
+
+    def test_load_state_distinguishes_missing_from_corrupt(self, tmp_path):
+        """回归: 「没有历史」与「历史读不出来」必须可区分.
+
+        ``load_last_action_window`` 把两者都折叠成 ``None``，调用方因此无法把
+        「冷却历史被丢弃」写进产物：状态文件被截断/改类型时，本轮冷却不生效、
+        上一次扩容可能被立刻重复，而产物看起来像「从未有过操作」。
+        """
+        assert load_state(tmp_path) == StateSnapshot()
+        save_last_action_window(tmp_path, 12345, "2026-06-20T10:00:00Z")
+        assert load_state(tmp_path) == StateSnapshot(last_action_window=12345)
+
+        state_path = tmp_path / "reconcile_state.json"
+        cases = (
+            ("{not json", STATE_IGNORED_UNREADABLE),
+            (json.dumps([1, 2, 3]), STATE_IGNORED_NOT_A_DICT),
+            (json.dumps({"last_action_window": None}), STATE_IGNORED_MISSING_FIELD),
+            (json.dumps({"last_action_window": "abc"}), STATE_IGNORED_INVALID_WINDOW),
+        )
+        for payload, expected in cases:
+            state_path.write_text(payload, encoding="utf-8")
+            snapshot = load_state(tmp_path)
+            assert snapshot.last_action_window is None
+            assert snapshot.ignored_reason == expected
+
+    def test_load_state_marks_non_utf8_unreadable(self, tmp_path):
+        """非 UTF-8 状态文件同样归为 unreadable，而不是当成「没有历史」."""
+        (tmp_path / "reconcile_state.json").write_bytes(b"\xff\xfe\x00\x01")
+        assert load_state(tmp_path).ignored_reason == STATE_IGNORED_UNREADABLE
 
 
 class TestWindowStateParsing:
