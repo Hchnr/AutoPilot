@@ -557,6 +557,32 @@ class TestReconcileReporter:
         assert "Windows analyzed: 3" in report
         assert "OOM events: 0" in report
 
+    def test_unknown_trend_surfaced_with_note(self):
+        """回归: 窗口数不足时报告写 trend=unknown 并说明原因，而不是兜底 stable."""
+        analysis = {
+            "status": "analyzed",
+            "windows": 2,
+            "ttft": {"avg": 900, "max": 900, "trend": "unknown"},
+            "itl": {"avg": 40, "max": 40, "trend": "unknown"},
+            "queue_depth": {"avg": 3, "max": 3, "trend": "unknown"},
+        }
+        result = ReconcileResult(actions=[], analysis_summary=analysis)
+        report = generate_reconcile_report(result)
+        assert "trend=unknown" in report
+        assert "trend=stable" not in report
+        assert "a trend needs at least 3 windows" in report
+
+    def test_missing_trend_field_falls_back_to_unknown(self):
+        """回归: 分析字典里没有 trend 字段时兜底 unknown，不能说成 stable."""
+        analysis = {
+            "status": "analyzed",
+            "windows": 5,
+            "ttft": {"avg": 900, "max": 900},
+        }
+        result = ReconcileResult(actions=[], analysis_summary=analysis)
+        report = generate_reconcile_report(result)
+        assert "trend=unknown" in report
+
     def test_change_gpu_pool_empty_target(self):
         """回归: change_gpu_pool 的 to_value 为空（需人工选池）时，
         报告不应输出「from A to 空」这种看似损坏的变更描述。

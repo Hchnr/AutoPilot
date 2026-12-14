@@ -397,6 +397,25 @@ class TestQueueDepthTrend:
 
         assert _trend([0.0, 0.0, 0.0, 0.0, 0.0]) == "stable"
 
+    def test_trend_unknown_below_three_samples(self):
+        """回归: 样本不足 3 个时趋势应为 unknown，而不是谎报 stable.
+
+        1 个窗口切不出前后两段，2 个窗口各段只有 1 个点，任何抖动都会被读成趋势。
+        """
+        from autopilot.reconciler.analyzer import _trend
+
+        assert _trend([100.0]) == "unknown"
+        assert _trend([100.0, 200.0]) == "unknown"
+        assert _trend([100.0, 200.0, 300.0]) == "increasing"
+
+    def test_analysis_marks_trend_unknown_when_windows_insufficient(self):
+        """回归: 1-2 个窗口的分析结果里趋势字段不应出现 stable."""
+        telemetry = _make_telemetry(count=2, ttft=900)
+        analysis = analyze_telemetry(telemetry)
+        assert analysis["windows"] == 2
+        for key in ("ttft", "itl", "queue_depth"):
+            assert analysis[key]["trend"] == "unknown"
+
 
 class TestDecisionPriority:
     """决策优先级与 SLO 同源测试集."""

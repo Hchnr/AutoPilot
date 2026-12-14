@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 525 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 529 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -231,6 +231,10 @@ python -m mypy  # 类型检查门禁
 | `test_window_gap_breaks_consecutive_streak` | 中间缺窗口（10:00 与 13:00/13:05）不拼成连续违反，仅计 2 窗口 |
 | `test_contiguous_windows_still_confirm` | 真正相邻的 3 个窗口仍按原逻辑触发（对照用例）|
 | `test_pending_violation_flagged_instead_of_healthy` | 未达确认阈值时标记 `pending_ttft_violations`，报告写「确认中」而非「无需调整」|
+| `test_trend_unknown_below_three_samples` | 回归：样本不足 3 个时 `_trend` 返回 `unknown`（1 个窗口切不出前后两段、2 个窗口各段仅 1 点），不再谎报 `stable`；3 个点起才判 `increasing` |
+| `test_analysis_marks_trend_unknown_when_windows_insufficient` | 回归：1–2 个窗口的分析摘要里 TTFT/ITL/队列深度趋势均为 `unknown` |
+| `test_unknown_trend_surfaced_with_note`（test_reporter）| 回归：窗口不足时报告写 `trend=unknown` 并追加「a trend needs at least 3 windows」说明，不会兜底成 `stable` |
+| `test_missing_trend_field_falls_back_to_unknown`（test_reporter）| 回归：分析字典缺 `trend` 字段时兜底 `unknown`，不能说成 `stable` |
 | `test_pending_itl_violation_flagged` | ITL 连续违反 2 窗口（未达 3 窗）标记 `pending_itl_violations` 并写进报告 |
 | `test_pending_low_utilization_flagged` | 利用率偏低 4 窗口（未达 5 窗）标记 `pending_low_util_windows`，不报「无需调整」|
 

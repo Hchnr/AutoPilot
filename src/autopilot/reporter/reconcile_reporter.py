@@ -1,6 +1,7 @@
 """Reconcile 报告生成器."""
 
 from autopilot.models.telemetry import ReconcileAction, ReconcileResult
+from autopilot.reconciler.analyzer import MIN_TREND_SAMPLES
 
 
 def generate_reconcile_report(result: ReconcileResult) -> str:
@@ -21,13 +22,13 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
             ttft = analysis["ttft"]
             lines.append(
                 f"- TTFT: avg={ttft.get('avg', 0):.0f}ms, max={ttft.get('max', 0):.0f}ms, "
-                f"trend={ttft.get('trend', 'stable')}"
+                f"trend={ttft.get('trend', 'unknown')}"
             )
         if "itl" in analysis:
             itl = analysis["itl"]
             lines.append(
                 f"- ITL: avg={itl.get('avg', 0):.0f}ms, max={itl.get('max', 0):.0f}ms, "
-                f"trend={itl.get('trend', 'stable')}"
+                f"trend={itl.get('trend', 'unknown')}"
             )
         if "gpu_utilization" in analysis:
             gpu = analysis["gpu_utilization"]
@@ -45,7 +46,7 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
             qd = analysis["queue_depth"]
             lines.append(
                 f"- Queue depth: avg={qd.get('avg', 0):.1f}, max={qd.get('max', 0):.0f}, "
-                f"trend={qd.get('trend', 'stable')}"
+                f"trend={qd.get('trend', 'unknown')}"
             )
         if "request_rate" in analysis:
             rr = analysis["request_rate"]
@@ -57,6 +58,15 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
             lines.append(
                 f"- OOM events: {err.get('total_oom', 0)}, "
                 f"error rate: {err.get('avg_error_rate', 0):.4f}"
+            )
+        # 趋势要前后两段比较，至少需要 3 个窗口。样本不足时报告 trend=unknown，
+        # 不能让「没数据」看起来像「稳定」。
+        windows = analysis.get("windows", 0)
+        if 0 < windows < MIN_TREND_SAMPLES:
+            lines.append(
+                f"- Note: only {windows} window(s) analyzed; a trend needs at least "
+                f"{MIN_TREND_SAMPLES} windows, so trends are reported as `unknown` "
+                "(not `stable`)."
             )
         # 阈值来源：默认阈值是为「无 SLO 信息」兜底的保守值；若部署真实 SLO 更
         # 宽松，据此判定的「违反」可能不成立，必须显式声明供人工复核。

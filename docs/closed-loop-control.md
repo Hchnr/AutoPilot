@@ -45,6 +45,7 @@ Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。�
 > - 同一窗口内的多行记录（导出重试/重复采集）只保留**最新**一行，合并条数写入 `analysis_summary.duplicate_windows_merged`，并在 CLI 与 `decision_log.md` 显式提示。否则一次观测就能凑满「3 个连续窗口」，绕过防震荡确认。
 > - 只有窗口序号**相邻**（步长 1）才计入连续窗口。中间缺窗口（采集中断、漏行）会中断连续计数，避免把相隔数小时的记录拼接成「持续违反 15 分钟」。
 > - 信号已出现但连续窗口数未达确认阈值时，输出层标记为「确认中」（`pending_ttft_violations` / `pending_itl_violations` / `pending_low_util_windows`），既不操作，也不声称部署健康。
+> - **趋势需要至少 3 个窗口。** 趋势用前后两段均值比较：1 个窗口切不出前后段，2 个窗口各段只有 1 个点，任何抖动都会被读成趋势。因此窗口数 < 3 时 `analysis_summary` 里的 `trend` 为 `unknown`（不是 `stable`），`decision_log.md` 写 `trend=unknown` 并说明「a trend needs at least 3 windows」。把「没数据」写成 `stable` 会让读者以为积压已经稳定。
 
 ### 操作映射
 
