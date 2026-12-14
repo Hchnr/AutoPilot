@@ -287,7 +287,7 @@ def _load_plan_slo_snapshot(plan_path: str):
     """从 deployment_plan.yaml 读取 slo_snapshot（若存在）."""
     from autopilot.models import SloConfig
 
-    with open(plan_path, encoding="utf-8") as f:
+    with open(plan_path, encoding="utf-8-sig") as f:
         data = yaml.safe_load(f) or {}
     snapshot = data.get("slo_snapshot")
     if not snapshot:

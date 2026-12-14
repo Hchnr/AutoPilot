@@ -115,6 +115,26 @@ class TestDirectoryInputRejected:
         with pytest.raises(InputLoadError, match="不是合法 UTF-8 编码"):
             load_jsonl(p)
 
+    def test_load_jsonl_with_utf8_bom_tolerated(self, tmp_path):
+        """回归: 带 UTF-8 BOM 的 JSONL 应正常加载.
+
+        Windows 记事本/Excel 默认给 UTF-8 文件加 BOM；此前用 utf-8 读取会把 BOM
+        留在首行，首行 JSON 解析失败并报「Unexpected UTF-8 BOM」，而同样文件作为
+        YAML 却能读——同一个 BOM 两类输入行为不一致。
+        """
+        p = tmp_path / "bom.jsonl"
+        content = '{"timestamp": "2026-01-01T00:00:00Z"}\n{"timestamp": "2026-01-01T00:05:00Z"}\n'
+        p.write_bytes(b"\xef\xbb\xbf" + content.encode("utf-8"))
+        assert load_jsonl(p) == [
+            {"timestamp": "2026-01-01T00:00:00Z"},
+            {"timestamp": "2026-01-01T00:05:00Z"},
+        ]
+
+    def test_load_yaml_with_utf8_bom_tolerated(self, tmp_path):
+        p = tmp_path / "bom.yaml"
+        p.write_bytes(b"\xef\xbb\xbfgpu_pool: pool-a\n")
+        assert load_yaml(p) == {"gpu_pool": "pool-a"}
+
     def test_cli_plan_non_utf8_input_no_traceback(self, tmp_path):
         """端到端: 非 UTF-8 的 --model 文件报友好错误而非 traceback."""
         from click.testing import CliRunner

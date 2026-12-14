@@ -42,10 +42,13 @@ def load_yaml(path: str | Path) -> dict:
     读取失败（如把目录当作输入文件传入）时抛 ``InputLoadError``，CLI 才能给出
     清晰错误；否则会泄漏 ``IsADirectoryError``/裸 ``OSError`` traceback
     （``click.Path(exists=True)`` 允许目录通过校验）。
+
+    统一用 ``utf-8-sig`` 读取：Windows 记事本/Excel 默认会给 UTF-8 文件加 BOM，
+    与 JSONL 侧保持一致地容忍（纯 UTF-8 解码结果不受影响）。
     """
     path = Path(path)
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:
             data = yaml.safe_load(f)
     except yaml.YAMLError as e:
         raise InputLoadError(f"解析 YAML 失败: {path}: {e}") from e
@@ -74,11 +77,16 @@ def load_jsonl(path: str | Path) -> list[dict]:
 
     读取失败（如把目录当作输入文件传入）同样抛 ``InputLoadError``，
     避免泄漏 ``IsADirectoryError`` 等裸 ``OSError`` traceback。
+
+    用 ``utf-8-sig`` 读取以容忍 UTF-8 BOM：此前用 ``utf-8`` 时，BOM 会留在首行
+    开头导致第一行 JSON 解析失败（``Unexpected UTF-8 BOM``），而同样的文件作为
+    YAML 却能正常加载——Windows 编辑器（记事本/Excel）默认写 BOM，这个不一致
+    会让「看起来完全正常」的 telemetry/traffic 文件莫名报首行错误。
     """
     path = Path(path)
     records = []
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8-sig") as f:
             for lineno, line in enumerate(f, start=1):
                 line = line.strip()
                 if not line:
