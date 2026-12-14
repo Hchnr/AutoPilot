@@ -866,6 +866,15 @@ class TestReconcileStateLoading:
         )
         assert load_last_action_window(tmp_path) is None
 
+    def test_non_utf8_state_file_returns_none(self, tmp_path):
+        """回归: 状态文件被写坏成非 UTF-8 时应视作无历史状态.
+
+        断电截断或其他工具按别的编码写回时，read_text 抛 UnicodeDecodeError，
+        此前未被捕获，reconcile 会以裸 traceback 崩溃，违背「优雅降级」承诺。
+        """
+        (tmp_path / "reconcile_state.json").write_bytes(b"\xff\xfe\x00\x01")
+        assert load_last_action_window(tmp_path) is None
+
     def test_state_path_is_directory_raises_value_error(self, tmp_path):
         """回归: 状态文件路径被外部创建为目录时，写入应抛 ValueError 而非
         泄漏 IsADirectoryError traceback（CLI 才能转成友好错误）."""

@@ -38,6 +38,11 @@ def load_last_action_window(output_dir: str | Path) -> int | None:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return None
+    except UnicodeDecodeError:
+        # 状态文件被外部写坏成非 UTF-8（断电截断、其他工具按别的编码写回）
+        # 时，read_text 会抛 UnicodeDecodeError。按 docstring 的承诺视为无历史
+        # 状态，而不是让 reconcile 以裸 traceback 崩溃。
+        return None
     if not isinstance(data, dict):
         return None
     value = data.get("last_action_window")

@@ -98,6 +98,50 @@ class TestDirectoryInputRejected:
         with pytest.raises(InputLoadError, match="无法读取文件"):
             load_jsonl(tmp_path)
 
+    def test_load_yaml_non_utf8_raises_input_load_error(self, tmp_path):
+        """回归: 非 UTF-8 文件（GBK/二进制垃圾）应给出清晰错误.
+
+        此前读取阶段抛出的 UnicodeDecodeError 既不是 OSError 也不是 YAMLError，
+        未被捕获，会以裸 traceback 泄漏给用户。
+        """
+        p = tmp_path / "gbk.yaml"
+        p.write_bytes("约束: 中文".encode("gbk"))
+        with pytest.raises(InputLoadError, match="不是合法 UTF-8 编码"):
+            load_yaml(p)
+
+    def test_load_jsonl_non_utf8_raises_input_load_error(self, tmp_path):
+        p = tmp_path / "gbk.jsonl"
+        p.write_bytes('{"时间": 1}'.encode("gbk"))
+        with pytest.raises(InputLoadError, match="不是合法 UTF-8 编码"):
+            load_jsonl(p)
+
+    def test_cli_plan_non_utf8_input_no_traceback(self, tmp_path):
+        """端到端: 非 UTF-8 的 --model 文件报友好错误而非 traceback."""
+        from click.testing import CliRunner
+
+        from autopilot.cli import main
+
+        bad_model = tmp_path / "model_gbk.yaml"
+        bad_model.write_bytes("模型: 中文".encode("gbk"))
+        runner = CliRunner()
+        result = runner.invoke(
+            main,
+            [
+                "plan",
+                "--model", str(bad_model),
+                "--cluster", "examples/scenario_1_customer_service/cluster.yaml",
+                "--backends", "examples/scenario_1_customer_service/backends.yaml",
+                "--traffic", "examples/scenario_1_customer_service/traffic.jsonl",
+                "--profiles",
+                "examples/scenario_1_customer_service/runtime_profiles.yaml",
+                "--slo", "examples/scenario_1_customer_service/slo.yaml",
+                "--output", str(tmp_path / "out"),
+            ],
+        )
+        assert result.exit_code != 0
+        assert "不是合法 UTF-8 编码" in result.output
+        assert "Traceback" not in result.output
+
     def test_cli_plan_directory_input_no_traceback(self, tmp_path):
         """端到端: 目录作为 --model 传入时 CLI 报友好错误而非 traceback."""
         from click.testing import CliRunner

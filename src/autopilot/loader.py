@@ -49,6 +49,11 @@ def load_yaml(path: str | Path) -> dict:
             data = yaml.safe_load(f)
     except yaml.YAMLError as e:
         raise InputLoadError(f"解析 YAML 失败: {path}: {e}") from e
+    except UnicodeDecodeError as e:
+        # 非 UTF-8 内容（如 GBK 编码、二进制垃圾）在读取阶段就会抛
+        # UnicodeDecodeError，它不是 OSError 也不是 YAMLError，会以裸 traceback
+        # 泄漏给用户。这里统一转成带路径的 InputLoadError。
+        raise InputLoadError(f"文件不是合法 UTF-8 编码: {path}: {e}") from e
     except OSError as e:
         raise InputLoadError(f"无法读取文件: {path}: {e}") from e
     if data is None:
@@ -90,6 +95,10 @@ def load_jsonl(path: str | Path) -> list[dict]:
                         f"(实际 {type(record).__name__})"
                     )
                 records.append(record)
+    except UnicodeDecodeError as e:
+        # 同 load_yaml：非 UTF-8 内容在逐行解码时抛 UnicodeDecodeError，
+        # 必须转成带路径的 InputLoadError 而不是泄漏裸 traceback。
+        raise InputLoadError(f"文件不是合法 UTF-8 编码: {path}: {e}") from e
     except OSError as e:
         raise InputLoadError(f"无法读取文件: {path}: {e}") from e
     return records
