@@ -405,9 +405,6 @@ def _required_replicas_by_capacity(
     """
     if profile_result is None or profile_result.source == "default":
         return 1
-    if min_headroom >= 1.0:
-        # 要求「零负载才算达标」时任何副本数都满足不了，交由评分阶段淘汰
-        return 1
     profile = profile_result.profile
     decode_capacity = profile.maximum_decode_tokens_per_second
     prefill_capacity = profile.maximum_prefill_tokens_per_second

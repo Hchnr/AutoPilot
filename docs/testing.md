@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 573 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 575 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -102,7 +102,7 @@ python -m mypy  # 类型检查门禁
 |------|----------|
 | `test_replicas_sized_to_satisfy_capacity_headroom` | 回归：长输入（P90 4k）+ 低并发 + 短输出时，副本数按吞吐口径补到 2（此前只按并发算得 1，单副本容量余量为负会在评分阶段被整条淘汰）|
 | `test_default_profile_fallback_keeps_concurrency_based_replicas` | 无 profile（source=default）时不按保守猜测值放大副本数，避免成本虚高 |
-| `test_headroom_of_one_defers_to_scorer` | `minimum_capacity_headroom=1`（要求零负载才算达标）时不做要求，交由评分阶段淘汰；正常阈值下算出 2 副本 |
+| `test_headroom_close_to_one_requires_proportional_replicas` | 余量越接近 100%，按吞吐反推的副本数越多（0.2→2 副本、0.75→4 副本）；`1.0` 本身已在 SLO 模型层被拒绝 |
 
 **文件**: `tests/test_loader.py`（`TestBackendsConfigStructure`）
 
@@ -346,6 +346,7 @@ python -m mypy  # 类型检查门禁
 | `test_zero_span_traffic_flags_assumed_rps`（test_e2e） | 端到端：同时间戳 trace 走完整 plan 流程后，`workload_summary.rps_span_unknown` 为真且 `decision_report.md` 带该声明 |
 | `test_reconcile_echoes_applied_thresholds_and_snapshot_source` / `test_reconcile_echoes_explicit_slo_thresholds`（test_cli） | 终端摘要必须打印「生效阈值 + 来源」：快照场景显示 800/45ms 与「plan 快照」，显式 `--slo`（2000/60ms）显示该文件的数值与「显式 --slo 文件」 |
 | `test_applied_thresholds_and_source_reported` / `test_threshold_line_absent_without_recorded_thresholds`（test_reporter） | `decision_log.md` 对 explicit/snapshot/default 三态都写出生效阈值与可读来源；产物未记录 `slo_thresholds` 时不得凭空编造阈值行 |
+| `test_capacity_headroom_of_one_rejected` / `test_capacity_headroom_below_one_accepted`（test_loader） | 回归：`minimum_capacity_headroom: 1.0` 表示「目标利用率 0」，任何有流量的 trace 都无解；此前放行后所有组合被判「容量余量低于下限」，最终只报「无法生成任何可行部署方案，请加卡/换池」。现在加载期直接拒绝并给出「请改成 0.2~0.5 这类可达的预留比例」，0.99 这类极保守但可达的值仍可加载 |
 | `test_candidates_respect_backend_declared_capabilities`（test_invariants） | 属性测试：30 组变异配置下，推荐与备选方案的精度/TP/PP/KV dtype 必须落在**自己选中的后端**声明内，prefix cache 与 chunked prefill 只在后端 features 支持时启用（否则产物拿去启动会直接失败）；沿用固定种子，失败可复现 |
 | `test_scale_up_at_budget_rejects_tp_halving_that_would_oom` / `..._keeps_tp_halving_when_memory_fits` / `..._keeps_tp_halving_for_legacy_plan`（test_reconciler） | 扩容撞上限时，「TP 减半」建议必须先过显存关：已占 80%（headroom=0.2）时减半约 160% → 改建议换更大显存池并写明占用百分比；已占 40% 时仍给 change_tp；旧产物缺显存字段时保留原建议（未知即不阻断） |
 | `test_current_deployment_shows_pp_and_pool_capacity` / `test_current_deployment_omits_capacity_for_legacy_plan`（test_reporter） | `Current Deployment` 必须列出 PP 与 GPU 池容量（总卡数 = 副本 × TP × PP，扩容上限取预算/池容量较小者）；旧产物无 `gpu_pool_capacity` 时不写该行 |

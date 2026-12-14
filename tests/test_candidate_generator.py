@@ -418,22 +418,23 @@ class TestReplicasSizedByCapacityDemand:
             # 并发口径：int(8 × 1.2 × 1.0 / 16) + 1 = 1
             assert c.replicas == 1
 
-    def test_headroom_of_one_defers_to_scorer(
+    def test_headroom_close_to_one_requires_proportional_replicas(
         self, long_input_low_concurrency, measured_profiles
     ):
-        """``minimum_capacity_headroom`` 允许取 1（要求零负载）时任何副本数都不达标."""
+        """余量越接近 100%，按吞吐反推的副本数越多（1.0 已在 SLO 模型层被拒绝）."""
         from autopilot.estimator.profile_lookup import ProfileLookupResult
         from autopilot.planner.candidate_generator import _required_replicas_by_capacity
 
         result = ProfileLookupResult(
             profile=measured_profiles.profiles[0], source="exact", confidence=1.0
         )
-        assert (
-            _required_replicas_by_capacity(result, long_input_low_concurrency, 1.0) == 1
-        )
-        # 正常阈值下按吞吐需求算出 2 副本
+        # prefill 需求 6 rps × 4000 token = 24000 tok/s，恰等于单副本能力
         assert (
             _required_replicas_by_capacity(result, long_input_low_concurrency, 0.2) == 2
+        )
+        assert (
+            _required_replicas_by_capacity(result, long_input_low_concurrency, 0.75)
+            == 4
         )
 
 

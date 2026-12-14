@@ -315,6 +315,35 @@ class TestSloValidation:
         ):
             load_slo(p)
 
+    def test_capacity_headroom_of_one_rejected(self, tmp_path):
+        """回归: headroom=1.0 要求「目标利用率 0」，任何有流量的 trace 都无解.
+
+        该取值此前被放行，结果每个候选组合都在评分阶段被判「容量余量低于下限」，
+        最终只报「无法生成任何可行部署方案」——用户会去加卡/换池，而真正要改的是
+        SLO 里这个永远达不到的预留比例。
+        """
+        p = tmp_path / "slo.yaml"
+        p.write_text(
+            "objective:\n  primary: minimize_hourly_cost\n"
+            "constraints:\n  minimum_capacity_headroom: 1.0\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(
+            InputLoadError,
+            match="constraints.minimum_capacity_headroom: 不能取 1.0（100% 余量）",
+        ):
+            load_slo(p)
+
+    def test_capacity_headroom_below_one_accepted(self, tmp_path):
+        """0.99 这类「极保守但可达」的余量必须仍然可加载（只有 1.0 不可达）."""
+        p = tmp_path / "slo.yaml"
+        p.write_text(
+            "objective:\n  primary: minimize_hourly_cost\n"
+            "constraints:\n  minimum_capacity_headroom: 0.99\n",
+            encoding="utf-8",
+        )
+        assert load_slo(p).constraints.minimum_capacity_headroom == 0.99
+
 
 class TestNonFiniteValuesRejected:
     """回归: 输入边界必须拒绝 ±Inf/NaN，避免静默污染下游判断.

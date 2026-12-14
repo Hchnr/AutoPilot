@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class SloConstraints(BaseModel):
@@ -21,8 +21,26 @@ class SloConstraints(BaseModel):
     p99_e2e_ms: float = Field(default=10000.0, gt=0)
 
     minimum_quality_retention: float = Field(default=0.99, ge=0, le=1)
-    minimum_capacity_headroom: float = Field(default=0.20, ge=0, le=1)
+    minimum_capacity_headroom: float = Field(default=0.20, ge=0)
     maximum_gpu_count: int = Field(default=16, ge=1)
+
+    @field_validator("minimum_capacity_headroom")
+    @classmethod
+    def validate_capacity_headroom(cls, value: float) -> float:
+        """拒绝 1.0：容量余量 = 1 − 利用率，取 1.0 等于要求目标利用率为 0.
+
+        这个取值永远不可满足：只要有流量，``(capacity - demand) / capacity``
+        就严格小于 1。放行它会让每个候选组合都在评分阶段被判「容量余量低于
+        下限」，最终只报「无法生成任何可行部署方案」——用户会去加卡/换池，
+        而真正要改的是 SLO 里这个预留比例。
+        """
+        if value >= 1.0:
+            raise ValueError(
+                "不能取 1.0（100% 余量）：容量余量 = 1 - 利用率，取 1.0 等于要求"
+                "目标利用率为 0，任何有流量的 trace 都无解，请改成 0.2~0.5 "
+                "这类可达的预留比例"
+            )
+        return value
 
 
 class SloObjective(BaseModel):
