@@ -22,6 +22,24 @@ class InputLoadError(ValueError):
     """输入文件解析错误，携带文件与行号上下文."""
 
 
+def _encoding_hint(path: Path) -> str:
+    """识别常见的非 UTF-8 编码 BOM，给出可执行的修复建议.
+
+    Windows 记事本的「Unicode」选项保存出来的就是 UTF-16LE（带 BOM）。这类文件
+    解码失败时若只报 ``'utf-8' codec can't decode byte 0xff in position 0``，
+    用户很难意识到是编码问题，更不知道要「另存为 UTF-8」。
+    """
+    try:
+        head = path.read_bytes()[:4]
+    except OSError:  # pragma: no cover - 读取头字节失败时不影响主错误
+        return ""
+    if head.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return "（文件看起来是 UTF-32 编码，请另存为 UTF-8）"
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return "（文件看起来是 UTF-16 编码，请另存为 UTF-8）"
+    return ""
+
+
 def _parse_iso_epoch(timestamp: str) -> float:
     """把 ISO 时间戳解析为 Unix 秒（用于可靠的时序排序）.
 
@@ -56,7 +74,9 @@ def load_yaml(path: str | Path) -> dict:
         # 非 UTF-8 内容（如 GBK 编码、二进制垃圾）在读取阶段就会抛
         # UnicodeDecodeError，它不是 OSError 也不是 YAMLError，会以裸 traceback
         # 泄漏给用户。这里统一转成带路径的 InputLoadError。
-        raise InputLoadError(f"文件不是合法 UTF-8 编码: {path}: {e}") from e
+        raise InputLoadError(
+            f"文件不是合法 UTF-8 编码: {path}: {e}{_encoding_hint(path)}"
+        ) from e
     except OSError as e:
         raise InputLoadError(f"无法读取文件: {path}: {e}") from e
     if data is None:
@@ -106,7 +126,9 @@ def load_jsonl(path: str | Path) -> list[dict]:
     except UnicodeDecodeError as e:
         # 同 load_yaml：非 UTF-8 内容在逐行解码时抛 UnicodeDecodeError，
         # 必须转成带路径的 InputLoadError 而不是泄漏裸 traceback。
-        raise InputLoadError(f"文件不是合法 UTF-8 编码: {path}: {e}") from e
+        raise InputLoadError(
+            f"文件不是合法 UTF-8 编码: {path}: {e}{_encoding_hint(path)}"
+        ) from e
     except OSError as e:
         raise InputLoadError(f"无法读取文件: {path}: {e}") from e
     return records

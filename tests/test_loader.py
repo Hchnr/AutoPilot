@@ -135,6 +135,30 @@ class TestDirectoryInputRejected:
         p.write_bytes(b"\xef\xbb\xbfgpu_pool: pool-a\n")
         assert load_yaml(p) == {"gpu_pool": "pool-a"}
 
+    def test_utf16_bom_error_names_the_encoding(self, tmp_path):
+        """回归: Windows 记事本「Unicode」保存的文件应提示具体编码.
+
+        此前只报 ``'utf-8' codec can't decode byte 0xff in position 0``，
+        用户无法判断这是编码问题、也不知道该另存为 UTF-8。
+        """
+        p = tmp_path / "utf16.yaml"
+        p.write_bytes('{"a": 1}\n'.encode("utf-16"))  # 自动带 UTF-16LE BOM
+        for loader in (load_yaml, load_jsonl):
+            with pytest.raises(InputLoadError, match="UTF-16 编码，请另存为 UTF-8"):
+                loader(p)
+
+    def test_utf32_bom_error_names_the_encoding(self, tmp_path):
+        p = tmp_path / "utf32.yaml"
+        p.write_bytes('{"a": 1}\n'.encode("utf-32"))
+        with pytest.raises(InputLoadError, match="UTF-32 编码，请另存为 UTF-8"):
+            load_yaml(p)
+
+    def test_cr_only_line_endings_supported(self, tmp_path):
+        """回归: 旧式 \\r 单换行（Classic Mac）应能按行切分."""
+        p = tmp_path / "cr.jsonl"
+        p.write_bytes(b'{"a": 1}\r{"a": 2}\r')
+        assert load_jsonl(p) == [{"a": 1}, {"a": 2}]
+
     def test_cli_plan_non_utf8_input_no_traceback(self, tmp_path):
         """端到端: 非 UTF-8 的 --model 文件报友好错误而非 traceback."""
         from click.testing import CliRunner
