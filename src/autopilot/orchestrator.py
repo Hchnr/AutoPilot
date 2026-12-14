@@ -149,6 +149,12 @@ def plan_workflow(
             )
         raise RuntimeError(message)
 
+    # 画像覆盖不足时几乎每个候选组合都会降级一次，逐条打 WARNING 会把首跑日志刷成
+    # 十几行同一件事；聚合成一条汇总，明细留在 DEBUG（--verbose 可查）。
+    degradation = profile_lookup.degradation_warning()
+    if degradation:
+        logger.warning("%s", degradation)
+
     recommended = ranked[0]
     alternatives = ranked[1:4]  # top 2-3 备选
 

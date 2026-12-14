@@ -189,6 +189,13 @@ final_score = Σ(weight_i × score_i)
 - 低置信度方案在评分中被 confidence 权重惩罚
 - 决策报告对低置信度方案标注更强的验证建议
 
+**降级告警聚合成一条**：每个 (gpu_type, backend, precision, tp) 组合降级都要提示，
+但逐组合打 WARNING 时，示例场景首跑就会刷出 16 行同一件事（缺的是哪几条画像反而看不出来）。
+现在逐组合明细走 DEBUG（`-vv` 可查），`plan_workflow` 结束时打**一条**汇总：
+「profile 覆盖不足：N 个 (gpu_type, backend, precision, tp) 组合没有校准画像（跨 GPU 缩放 x 个、保守默认值 y 个；涉及 z 种 gpu/backend/precision）……请补齐 runtime_profiles.yaml，例如
+H800-80GB/sglang/fp8」；示例条数有上限（`MAX_DEGRADED_SAMPLES`），缺得再多也不会重新变成刷屏。
+TP 插值（confidence 0.7）不计入告警——同卡同配置的 TP 外推属于正常路径，置信度已在报告 Confidence 一节可见。
+
 **输入错误必须能定位**：外部输入（model/cluster/backends/runtime_profiles/slo/deployment_plan 与
 traffic/telemetry）的字段校验失败统一转成 `InputLoadError`，消息形如
 `Telemetry 数据 字段校验失败: /path/telemetry.jsonl:3: p95_ttft_ms: 缺少必填字段; ...`——
@@ -272,7 +279,7 @@ input_value=...] For further information visit https://errors.pydantic.dev/...`�
 **被拒绝的建议**：Prefix Cache 单阈值判断 — AI 最初只检查 `prefix_reuse_rate > 0.3`，在场景二中 9% 覆盖率 + 50% 复用率会错误启用。修正为覆盖率 × 复用率双重检查。
 
 **验证策略**：
-- 529 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+- 533 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 - 对抗性测试（空数据、极端输入）
 - 人工审查决策报告的推理自洽性
 

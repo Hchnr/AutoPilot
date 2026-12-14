@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 529 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 533 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -24,7 +24,7 @@ python -m mypy  # 类型检查门禁
 | 质量保持率约束 | test_candidate_generator | int8/int4 量化精度的质量惩罚生效 |
 | SLO 判断 | test_scorer | 硬约束过滤、延迟 margin 计算 |
 | 方案排序 | test_scorer | 成本排序、不同目标权重差异、精度理由按实际精度表述 |
-| Profile 缺失降级 | test_profile_lookup + test_reporter | 精确/插值/缩放/默认四级；source→confidence 映射与文档一致；「无匹配 profile」默认运行时开销与全局默认同源、通信惩罚与 `DEFAULT_COMMUNICATION_PENALTY` 同源；TP 插值的通信惩罚取两档较大值（不比任一实测档乐观）；跨 GPU 缩放基准在 TP 距离并列时取吞吐最低者（保守）；决策报告的置信度说明区分「本卡插值」与「跨卡缩放」两种来源 |
+| Profile 缺失降级 | test_profile_lookup + test_reporter | 精确/插值/缩放/默认四级；source→confidence 映射与文档一致；「无匹配 profile」默认运行时开销与全局默认同源、通信惩罚与 `DEFAULT_COMMUNICATION_PENALTY` 同源；TP 插值的通信惩罚取两档较大值（不比任一实测档乐观）；跨 GPU 缩放基准在 TP 距离并列时取吞吐最低者（保守）；决策报告的置信度说明区分「本卡插值」与「跨卡缩放」两种来源；缺失画像的降级提示聚合成一条汇总（缺口组合数 + 待补示例，示例条数有上限），逐组合明细只在 DEBUG 出现 |
 | 连续窗口判断 | test_reconciler | 精确边界（2 窗口不触发、3 窗口触发）；防震荡文档示例序列与操作映射一致；ITL 达并发下限时扩容；连续窗口按「窗口」计数：同窗口重复行只算 1 窗、缺窗口中断连续、未达阈值标记「确认中」而非报健康 |
 | Cooldown 和防震荡 | test_safeguards + test_e2e | 冷却期阻断、单次单操作、跨周期状态 |
 | 跨周期状态文件健壮性 | test_reconciler + test_e2e | 损坏/非 dict/非数值状态文件优雅降级；状态文件路径为目录时写入转清晰错误；输出目录产物集合与 README 清单一致（有操作 3 个文件、无操作 2 个文件）；状态文件记录的上次操作窗口在未来（时钟回拨/telemetry 回放）时忽略冷却历史，并在产物中披露「冷却期本次不生效、可能与上次操作重复」 |
@@ -203,7 +203,11 @@ python -m mypy  # 类型检查门禁
 | `test_interpolation` | 同 GPU 不同 TP → 线性插值，值在两端之间 |
 | `test_missing_falls_to_default` | 完全未知配置 → 保守默认值, confidence≤0.3 |
 | `test_low_confidence_on_scaled` | 跨 GPU 缩放 → confidence<0.8 |
-| `test_repeated_lookup_hits_cache` | 回归：同一 `(gpu, backend, precision, tp)` 重复查询只告警一次并返回同一份结果（否则候选生成器与评分器各查一次，同一条降级告警打印两遍） |
+| `test_repeated_lookup_hits_cache` | 回归：同一 `(gpu, backend, precision, tp)` 重复查询只统计一次并返回同一份结果（否则候选生成器与评分器各查一次，同一组合被降级计数两遍） |
+| `test_degradation_warning_none_when_every_lookup_is_exact` | 回归：全部精确命中时不产生汇总告警（正常路径保持安静）|
+| `test_degradation_warning_aggregates_combinations` | 回归：多组合降级聚合成一条，含缺口组合数、涉及几种 gpu/backend/precision、待补示例 |
+| `test_degradation_warning_caps_samples` | 回归：汇总里的示例条数有上限（`MAX_DEGRADED_SAMPLES`），缺得再多也不会重新变成刷屏 |
+| `test_degraded_profile_warnings_are_aggregated`（test_e2e） | 回归：示例场景首跑只打一条「profile 覆盖不足」，逐组合明细不再以 WARNING 出现 |
 | `test_estimate_never_beats_same_card_measured` | 回归：跨 GPU 缩放结果不得优于同卡实测档位（L40S bf16 估算曾快于同卡实测 fp8）|
 | `test_cap_applies_beyond_measured_tp` | 封顶前实测档位按 TP 缩放到目标 TP（tp=1/2/8 均成立）|
 | `test_overhead_not_lower_than_measured` | runtime 开销估算不低于同卡实测值 |

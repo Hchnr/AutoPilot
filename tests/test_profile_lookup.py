@@ -83,20 +83,30 @@ class TestProfileLookup:
         assert result.confidence < 0.8
 
     def test_repeated_lookup_hits_cache(self, profiles, caplog):
-        """回归: 同一组参数重复查询只告警一次，并返回同一份结果.
+        """回归: 同一组参数重复查询只统计/只记一条明细，并返回同一份结果.
 
         Plan 流程里候选生成器与评分器各查一次同样的 (gpu, backend, precision, tp)，
-        不缓存时同一条「无匹配 profile，使用保守默认值」会打印两遍，日志里看起来
-        像两个独立的问题。
+        不缓存时同一组合会被降级计数两次、明细里也出现两遍。
         """
         import logging
 
         lookup = ProfileLookup(profiles=profiles)
-        with caplog.at_level(logging.WARNING):
+        with caplog.at_level(logging.DEBUG):
             first = lookup.lookup("UNKNOWN-GPU", "unknown_backend", "int4", 16)
             second = lookup.lookup("UNKNOWN-GPU", "unknown_backend", "int4", 16)
         assert first is second
-        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+        assert lookup.source_counts["default"] == 1
+        assert lookup.degraded_combos["default"] == [
+            ("UNKNOWN-GPU", "unknown_backend", "int4", 16)
+        ]
+        # 逐组合明细是 DEBUG：WARNING 不应被单次查询触发（否则示例首跑就刷屏）
+        details = [
+            r
+            for r in caplog.records
+            if "保守默认值" in r.getMessage() and r.levelno == logging.DEBUG
+        ]
+        assert len(details) == 1
+        assert not [r for r in caplog.records if r.levelno == logging.WARNING]
 
     def test_scaled_pick_is_conservative_on_tie(self):
         """回归: 跨 GPU 缩放的基准选点在 TP 距离并列时取**吞吐最低**者.
@@ -539,3 +549,45 @@ def test_empty_profiles_rejected():
 
     with pytest.raises(ValidationError, match="profiles 不能为空"):
         ProfilesConfig(profiles=[])
+
+
+def test_degradation_warning_none_when_every_lookup_is_exact(profiles):
+    """回归: 全部精确命中时不应有汇总告警（正常路径保持安静）."""
+    lookup = ProfileLookup(profiles=profiles)
+    lookup.lookup("H800-80GB", "vllm", "fp8", 4)
+    lookup.lookup("H800-80GB", "vllm", "bf16", 2)
+    assert lookup.degraded_hits == 0
+    assert lookup.degradation_warning() is None
+
+
+def test_degradation_warning_aggregates_combinations(profiles):
+    """回归: 多组合降级聚合成一条，给出缺口规模与待补示例.
+
+    逐组合打 WARNING 时，示例场景首跑就会刷出十几行，且看不出该补哪几条画像；
+    汇总里应给出组合数、涉及的 gpu/backend/precision 种类和示例。
+    """
+    lookup = ProfileLookup(profiles=profiles)
+    for tp in (1, 2, 4, 8):
+        # 同一种配置的 4 个 tp：无任何 sglang 画像 → 保守默认
+        lookup.lookup("H800-80GB", "sglang", "fp8", tp)
+    # 另一种配置的降级来源不同：跨 GPU 缩放
+    lookup.lookup("L40S-48GB", "vllm", "bf16", 4)
+
+    message = lookup.degradation_warning()
+    assert message is not None
+    assert "4 个组合" in message  # 保守默认 4 个
+    assert "1 个组合" in message  # 跨 GPU 缩放 1 个
+    assert "涉及 2 种 gpu/backend/precision" in message
+    assert "H800-80GB/sglang/fp8" in message
+    assert "L40S-48GB/vllm/bf16" in message
+
+
+def test_degradation_warning_caps_samples(profiles):
+    """回归: 汇总里示例条数有上限，不会因为缺很多画像而重新变成长日志."""
+    lookup = ProfileLookup(profiles=profiles)
+    for precision in ("fp8", "bf16", "int8", "int4"):
+        lookup.lookup("H800-80GB", "sglang", precision, 4)
+
+    message = lookup.degradation_warning()
+    assert message is not None
+    assert message.count("H800-80GB/sglang/") <= 3

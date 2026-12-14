@@ -68,6 +68,48 @@ class TestEndToEndScenario1:
         ]:
             assert section.lower() in report.lower(), f"报告缺少章节: {section}"
 
+    def test_degraded_profile_warnings_are_aggregated(self, output_dir, caplog):
+        """回归: 画像覆盖不全时只打一条汇总告警，而不是逐组合刷屏.
+
+        示例场景的 runtime_profiles.yaml 只覆盖部分 (gpu, backend, precision, tp)
+        组合，此前每缺一个组合就打一行 WARNING，首跑就有十余行同一件事，用户反而
+        看不出该补哪几条画像。
+        """
+        import logging
+
+        with caplog.at_level(logging.WARNING):
+            plan_workflow(
+                model_path=str(self.SCENARIO / "model.yaml"),
+                cluster_path=str(self.SCENARIO / "cluster.yaml"),
+                backends_path=str(self.SCENARIO / "backends.yaml"),
+                traffic_path=str(self.SCENARIO / "traffic.jsonl"),
+                profiles_path=str(self.SCENARIO / "runtime_profiles.yaml"),
+                slo_path=str(self.SCENARIO / "slo.yaml"),
+                output_dir=str(output_dir / "scenario_1"),
+                write_output=False,
+            )
+
+        aggregated = [
+            r.getMessage()
+            for r in caplog.records
+            if r.levelno == logging.WARNING and "profile 覆盖不足" in r.getMessage()
+        ]
+        assert len(aggregated) == 1, f"应只汇总一条，实际: {aggregated}"
+        # 汇总要能指导补画像：给出缺口规模与具体示例
+        assert "个 (gpu_type, backend, precision, tp) 组合" in aggregated[0]
+        assert "runtime_profiles.yaml" in aggregated[0]
+        # 逐组合明细不应再以 WARNING 形式出现
+        per_combo = [
+            r
+            for r in caplog.records
+            if r.levelno == logging.WARNING
+            and (
+                "使用保守默认值: " in r.getMessage()
+                or "降级为跨 GPU 缩放: " in r.getMessage()
+            )
+        ]
+        assert per_combo == []
+
     def test_reconcile_detects_slo_violation(self, output_dir):
         """验证: reconcile 检测到 SLO 违反并建议扩容."""
         output = output_dir / "scenario_1"

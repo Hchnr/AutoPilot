@@ -201,7 +201,12 @@ d 个连 1 副本都超出 maximum_gpu_count，e 个 TTFT 超 SLO，f 个 ITL �
 - `default`: 完全无数据，使用保守默认值（confidence = 0.3）
 
 查询结果按 `(gpu_type, backend, precision, tp)` 缓存：同一组参数在 Plan 流程里会被
-候选生成器与评分器各查一次，不缓存会让同一条降级告警打印两遍、并重复做插值/缩放计算。
+候选生成器与评分器各查一次，不缓存会重复做插值/缩放计算，并把同一组合计两次降级。
+
+降级提示**聚合成一条**：逐组合打 WARNING 时，示例场景首跑就会刷出 16 行同一件事
+（缺的是哪几条画像反而看不出来）。逐组合明细走 DEBUG，`plan_workflow` 结束时打一条
+汇总（缺口组合数、`scaled`/`default` 各多少、涉及几种 gpu/backend/precision、
+最多 3 条待补示例）。TP 插值（confidence 0.7）不计入告警——属于正常路径。
 
 ### 4.7 Reconciler (`src/autopilot/reconciler/`)
 

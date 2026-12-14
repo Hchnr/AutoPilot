@@ -12,6 +12,14 @@ from autopilot.models.profile import (
 
 logger = logging.getLogger(__name__)
 
+#: 会产生「校准数据不足」语义的降级来源 → 汇总告警里的中文标签.
+#: TP 插值不在其中：同卡/同后端/同精度的 TP 外推属于正常路径（置信度 0.7 已在
+#: 报告的 Confidence 一节可见），把它也列进告警只会抬高噪声。
+DEGRADED_SOURCES = {"scaled": "跨 GPU 缩放", "default": "保守默认值"}
+
+#: 汇总告警里最多列出的示例组合数（完整清单在 DEBUG 日志里）.
+MAX_DEGRADED_SAMPLES = 3
+
 
 class ProfileLookupResult:
     """Profile 查询结果，包含置信度."""
@@ -42,11 +50,66 @@ class ProfileLookup:
         # 各级匹配（exact/interpolated/scaled/default）按查询组合去重计数：
         # 无解时要能回答「这个结论是不是建立在没有校准数据的默认画像上」。
         self.source_counts: Counter[str] = Counter()
+        # 降级组合明细：逐条打 WARNING 时 3 个示例场景首跑就刷出十余行同一件事，
+        # 聚合成一条汇总（见 degradation_warning）才有可操作性。
+        self.degraded_combos: dict[str, list[tuple[str, str, str, int]]] = {}
 
     @property
     def default_hits(self) -> int:
         """完全无校准数据（走保守默认画像）的查询组合数."""
         return self.source_counts["default"]
+
+    @property
+    def degraded_hits(self) -> int:
+        """缺少校准数据（跨 GPU 缩放 + 保守默认）的查询组合数."""
+        return sum(len(v) for v in self.degraded_combos.values())
+
+    def degradation_warning(self) -> str | None:
+        """把逐组合降级聚合成一条汇总提示；无降级时返回 ``None``.
+
+        「sglang/fp8 在 H800 与 L40S 上都没有画像」这类问题对每个 tp 都会触发一次
+        降级，逐条告警会把日志刷满却看不出该补哪几条。汇总里给出「缺多少组合 /
+        多少种 gpu+backend+precision / 示例是哪几条」，用户只需补一轮画像。
+        """
+        if not self.degraded_combos:
+            return None
+
+        parts: list[str] = []
+        samples: list[str] = []
+        seen_configs: set[tuple[str, str, str]] = set()
+        for source, label in DEGRADED_SOURCES.items():
+            combos = self.degraded_combos.get(source, [])
+            if not combos:
+                continue
+            configs = {(g, b, p) for g, b, p, _ in combos}
+            seen_configs |= configs
+            parts.append(f"{label} {len(combos)} 个组合")
+            for gpu, backend, precision, _ in combos:
+                if len(samples) >= MAX_DEGRADED_SAMPLES:
+                    break
+                name = f"{gpu}/{backend}/{precision}"
+                if name not in samples:
+                    samples.append(name)
+
+        message = (
+            f"profile 覆盖不足：{self.degraded_hits} 个 "
+            "(gpu_type, backend, precision, tp) 组合没有校准画像"
+            f"（{'、'.join(parts)}；涉及 {len(seen_configs)} 种 gpu/backend/precision），"
+            "这些组合的估算置信度降至 0.5 或 0.3"
+        )
+        if samples:
+            message += f"；请补齐 runtime_profiles.yaml，例如 {'、'.join(samples)}"
+        return message + "（逐组合明细见 DEBUG 日志）"
+
+    def _remember(
+        self, source: str, gpu_type: str, backend: str, precision: str, tp: int
+    ) -> None:
+        """按查询组合记录来源：用于汇总告警与「无解时是否缺画像」的判断."""
+        self.source_counts[source] += 1
+        if source in DEGRADED_SOURCES:
+            self.degraded_combos.setdefault(source, []).append(
+                (gpu_type, backend, precision, tp)
+            )
 
     def lookup(
         self,
@@ -79,7 +142,7 @@ class ProfileLookup:
         tp: int,
     ) -> ProfileLookupResult:
         result = self._resolve(gpu_type, backend, precision, tp)
-        self.source_counts[result.source] += 1
+        self._remember(result.source, gpu_type, backend, precision, tp)
         return result
 
     def _resolve(
@@ -112,7 +175,7 @@ class ProfileLookup:
         #    按保守系数缩放：吞吐 ×0.8、延迟 ×1.2）
         scaled = self._scale_gpu(gpu_type, backend, precision, tp)
         if scaled:
-            logger.warning(
+            logger.debug(
                 "profile 降级为跨 GPU 缩放: %s/%s/%s tp=%d (confidence=0.5)",
                 gpu_type,
                 backend,
@@ -122,7 +185,7 @@ class ProfileLookup:
             return ProfileLookupResult(scaled, source="scaled", confidence=0.5)
 
         # 4. 保守默认
-        logger.warning(
+        logger.debug(
             "无匹配 profile，使用保守默认值: %s/%s/%s tp=%d (confidence=0.3)",
             gpu_type,
             backend,
