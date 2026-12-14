@@ -26,6 +26,7 @@
 ## Recommended Configuration
 
 - GPU Pool: h800-sxm (H800-80GB)
+- GPU Pool Capacity: 8 GPUs
 - Backend: vllm
 - Replicas: 1
 - Tensor Parallel: 4

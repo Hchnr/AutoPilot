@@ -75,6 +75,9 @@ def generate_plan_report(
     # Recommended Configuration
     lines.append("## Recommended Configuration\n")
     lines.append(f"- GPU Pool: {plan.gpu_pool} ({plan.gpu_type})")
+    # 池容量是 reconcile 扩容的物理上限（与 SLO 的 GPU 预算取小），必须可见
+    if plan.gpu_pool_capacity is not None:
+        lines.append(f"- GPU Pool Capacity: {plan.gpu_pool_capacity} GPUs")
     lines.append(f"- Backend: {plan.backend}")
     lines.append(f"- Replicas: {plan.replicas}")
     lines.append(f"- Tensor Parallel: {plan.tensor_parallel}")

@@ -349,6 +349,7 @@ def generate_candidates(
                                 prefill_chunk_size=chunk_size,
                                 estimated_hourly_cost=hourly_cost,
                                 estimated_peak_memory_per_gpu_gb=estimated_mem,
+                                gpu_pool_capacity=pool.count,
                             )
                             candidates.append(candidate)
 

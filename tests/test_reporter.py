@@ -118,6 +118,15 @@ class TestPlanReporter:
         report = self._render(_plan(estimated_memory_headroom=0.42))
         assert "Estimated memory headroom: 42.00%" in report
 
+    def test_gpu_pool_capacity_shown(self):
+        """验证: 报告给出池可用卡数——reconcile 扩容的物理上限，必须可见."""
+        report = self._render(_plan(gpu_pool_capacity=8))
+        assert "- GPU Pool Capacity: 8 GPUs" in report
+
+    def test_gpu_pool_capacity_absent_for_legacy_plan(self):
+        """验证: 旧 plan（无该字段）不凭空写出池容量."""
+        assert "GPU Pool Capacity" not in self._render(_plan())
+
     def test_prefix_coverage_shown(self):
         """回归: 报告须同时给出 prefix 覆盖率，否则「复用率 50% 却关闭
         Prefix Cache」会让读者困惑（真正瓶颈是覆盖率）。

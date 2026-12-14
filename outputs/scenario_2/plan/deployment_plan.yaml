@@ -9,6 +9,7 @@ estimated_p95_itl_ms: 16.0
 estimated_p95_ttft_ms: 155.43666666666667
 estimated_peak_memory_per_gpu_gb: 17.338851547241212
 gpu_pool: h800-sxm
+gpu_pool_capacity: 8
 gpu_type: H800-80GB
 kv_cache_dtype: auto
 max_num_batched_tokens: 6104

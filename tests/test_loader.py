@@ -997,6 +997,24 @@ class TestDeploymentPlanDtypes:
         with pytest.raises(ValidationError):
             load_deployment_plan(p)
 
+    def test_plan_without_pool_capacity_loads(self, tmp_path):
+        """验证: 旧 plan 文件没有 gpu_pool_capacity 时正常加载为 None.
+
+        该字段是后加的（reconcile 扩容的物理上限），已入库的历史 plan 不应因为
+        缺字段而拒绝加载，此时扩容退化为只看 SLO 的 GPU 预算。
+        """
+        from autopilot.loader import load_deployment_plan
+
+        p = tmp_path / "plan.yaml"
+        p.write_text(
+            "gpu_pool: p\ngpu_type: H800-80GB\nbackend: vllm\nreplicas: 2\n"
+            "tensor_parallel: 1\npipeline_parallel: 1\nprecision: bf16\n"
+            "kv_cache_dtype: auto\nmax_num_seqs: 64\nmax_num_batched_tokens: 8192\n"
+            "enable_prefix_cache: false\nenable_chunked_prefill: false\n"
+        )
+        plan = load_deployment_plan(p)
+        assert plan.gpu_pool_capacity is None
+
     def test_plan_unknown_field_rejected(self):
         """回归: DeploymentPlan 是唯一未设 extra=forbid 的外部输入模型.
 

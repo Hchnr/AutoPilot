@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 487 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 494 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -262,6 +262,17 @@ python -m mypy  # 类型检查门禁
 | `test_classify_risk_adjust_batch` | adjust_max_num_seqs → low, restart=False |
 
 **验证思路**: 逐类型验证风险分级和重启标记，确保高风险操作不会被静默执行。
+
+### 扩容上限的双口径（预算 vs 池容量）
+
+| 用例 | 验证内容 |
+|------|----------|
+| `test_scale_up_stops_at_pool_capacity_below_budget`（test_reconciler） | 回归：池 8 卡、预算 16 时，2 副本 × TP4 已占满整池，不再建议 3 副本 = 12 卡（集群没有这些卡），改为 change_tp 且理由写 `pool capacity (8/8 GPUs used)` |
+| `test_scale_up_within_pool_capacity`（test_reconciler） | 池内还有空卡时照常 scale_replicas |
+| `test_scale_up_uses_budget_when_pool_capacity_is_larger`（test_reconciler） | 池容量大于预算时以预算为准，理由点明 `GPU budget (8/8 GPUs used)` |
+| `test_gpu_pool_capacity_recorded`（test_candidate_generator） | 每个候选方案记录的 `gpu_pool_capacity` 等于其所属池的 `count` |
+| `test_gpu_pool_capacity_shown` / `test_gpu_pool_capacity_absent_for_legacy_plan`（test_reporter） | 报告给出池可用卡数；旧 plan（字段缺失）不凭空写出该行 |
+| `test_plan_without_pool_capacity_loads`（test_loader） | 旧 plan 文件缺该字段时正常加载为 `None`，扩容退化为只看预算 |
 
 ---
 

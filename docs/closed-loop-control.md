@@ -66,6 +66,13 @@ OOM        → 激进降低 max_num_seqs（× 0.6）
               TP>1 且为偶数时建议 change_tp；TP=1 或 TP 为奇数时建议 change_gpu_pool
 ```
 
+> **扩容上限有两个口径，取较小者。** `maximum_gpu_count` 是 SLO 给的**预算**，
+> `deployment_plan.yaml` 里的 `gpu_pool_capacity`（生成方案时该池的可用卡数）是
+> 集群**物理**上限，理由里会写明触到的是哪一个（`scaled to GPU budget (8/8 GPUs used)`
+> 或 `scaled to pool capacity (8/8 GPUs used)`）。只看预算会给出池里根本没有卡的
+> 配置：池 8 卡、预算 16 时，2 副本 × TP4 已占满整池，仍被建议扩到 3 副本 = 12 卡。
+> 旧 plan 文件没有该字段时可以正常加载（为 `None`），此时退化为只看预算。
+
 > OOM/KV 临界在并发已到下限时若什么都不产出，报告会把「正在发生 OOM」误报为
 > 「部署健康」，因此这两条安全关键分支必须给出可执行的缓解建议（降 KV 精度或换池）。
 >

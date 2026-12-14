@@ -121,6 +121,17 @@ class TestCandidateGenerator:
         )
         assert len(candidates) > 0
 
+    def test_gpu_pool_capacity_recorded(self, model, cluster, backends, workload, slo):
+        """验证: 候选方案记录所属 GPU 池的可用卡数（reconcile 扩容的物理上限）."""
+        estimator = MemoryEstimator(model=model)
+        candidates = generate_candidates(
+            model, cluster, backends, workload, estimator, slo
+        )
+        pools = {pool.id: pool.count for pool in cluster.gpu_pools}
+        assert candidates
+        for c in candidates:
+            assert c.gpu_pool_capacity == pools[c.gpu_pool]
+
     def test_tp_divides_kv_heads(self, model, cluster, backends, workload, slo):
         """验证: TP 必须整除 num_kv_heads."""
         estimator = MemoryEstimator(model=model)

@@ -686,6 +686,48 @@ class TestDecisionPriority:
         assert actions[0].action == "scale_replicas"
         assert actions[0].to_value == current_plan.replicas + 1
 
+    def test_scale_up_stops_at_pool_capacity_below_budget(self, current_plan):
+        """回归: 池容量小于 GPU 预算时，扩容止步于池容量而不是预算.
+
+        集群池只有 8 卡、SLO budget 16 时，2 副本 × TP4 已占满整池，旧实现仍
+        建议扩到 3 副本 = 12 卡——集群上根本没有这些卡，建议无法执行。
+        """
+        plan = current_plan.model_copy(update={"gpu_pool_capacity": 8})
+        telemetry = _make_growing_queue_telemetry(ttft=920)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(
+            p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=16
+        )
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert len(actions) == 1
+        assert actions[0].action == "change_tp"
+        assert "pool capacity (8/8 GPUs used)" in actions[0].reason
+        assert "GPU budget" not in actions[0].reason
+
+    def test_scale_up_within_pool_capacity(self, current_plan):
+        """验证: 池容量还有空卡时照常扩容，不被预算之外的口径拦住."""
+        plan = current_plan.model_copy(update={"gpu_pool_capacity": 16})
+        telemetry = _make_growing_queue_telemetry(ttft=920)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(
+            p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=16
+        )
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert actions[0].action == "scale_replicas"
+        assert actions[0].to_value == plan.replicas + 1
+
+    def test_scale_up_uses_budget_when_pool_capacity_is_larger(self, current_plan):
+        """验证: 池容量大于预算时以预算为准，理由点明是预算限制."""
+        plan = current_plan.model_copy(update={"gpu_pool_capacity": 64})
+        telemetry = _make_growing_queue_telemetry(ttft=920)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(
+            p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=8
+        )
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert actions[0].action == "change_tp"
+        assert "GPU budget (8/8 GPUs used)" in actions[0].reason
+
     def test_scale_up_at_gpu_budget_escalates(self, current_plan):
         """验证: 已达 maximum_gpu_count 上限时不扩容，升级为高风险重配置建议."""
         telemetry = _make_growing_queue_telemetry(ttft=920)

@@ -387,16 +387,25 @@ def _append_scale_up(
     reason: str,
     confidence: float,
 ) -> None:
-    """追加扩容候选，尊重 maximum_gpu_count 硬约束.
+    """追加扩容候选，尊重 GPU 卡数硬约束.
 
-    - 仍在 GPU 预算内 → scale_replicas +1
+    - 仍在卡数上限内 → scale_replicas +1
     - 已达上限 → 建议切换到更小的 TP/更高算力 GPU 池（高风险，需人工确认）
     """
     gpus_per_replica = max(plan.tensor_parallel * plan.pipeline_parallel, 1)
     next_total = (plan.replicas + 1) * gpus_per_replica
-    max_gpus = constraints.maximum_gpu_count if constraints else None
+    # 上限有两套口径：SLO 的 maximum_gpu_count 是**预算**，plan 记录的池容量
+    # （gpu_pool_capacity）是集群**物理**上限，取二者较小者。只看预算会给出池里
+    # 根本没有卡的配置：池 8 卡、预算 16 时，2 副本 × TP4（已占满 8 卡）仍会被
+    # 建议扩到 3 副本 = 12 卡，该建议在集群上无法执行。
+    limits: list[tuple[str, int]] = []
+    if constraints is not None:
+        limits.append(("GPU budget", constraints.maximum_gpu_count))
+    if plan.gpu_pool_capacity is not None:
+        limits.append(("pool capacity", plan.gpu_pool_capacity))
+    limit = min(limits, key=lambda item: item[1]) if limits else None
 
-    if max_gpus is None or next_total <= max_gpus:
+    if limit is None or next_total <= limit[1]:
         candidates.append(
             ReconcileAction(
                 action="scale_replicas",
@@ -409,10 +418,11 @@ def _append_scale_up(
         )
         return
 
-    # 已达 GPU 上限：扩容不可行，升级为高风险重配置建议
+    # 已达卡数上限：扩容不可行，升级为高风险重配置建议
     # TP 已最小(1)时无法再降 TP，改建议切换更高算力/更大显存的 GPU 池
+    limit_name, max_gpus = limit
     budget_note = (
-        f"scaled to GPU budget ({plan.replicas * gpus_per_replica}/{max_gpus})"
+        f"scaled to {limit_name} ({plan.replicas * gpus_per_replica}/{max_gpus} GPUs used)"
     )
     if plan.tensor_parallel > 1 and plan.tensor_parallel % 2 == 0:
         action = ReconcileAction(

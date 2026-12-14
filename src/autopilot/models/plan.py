@@ -38,6 +38,11 @@ class DeploymentPlan(BaseModel):
     # 估算指标
     estimated_hourly_cost: float = 0.0
     estimated_peak_memory_per_gpu_gb: float = 0.0
+    # 生成方案时该 GPU 池可用的卡数（集群快照）。`maximum_gpu_count` 是 SLO 的
+    # **预算**上限，这里是集群的**物理**上限，reconcile 扩容时取二者较小者：
+    # 只看预算会给出池里根本没有卡的配置（池 8 卡、预算 16 时建议 3 副本 × TP4）。
+    # 旧 plan 文件没有该字段，反序列化为 None，届时扩容仍只看预算。
+    gpu_pool_capacity: int | None = Field(default=None, ge=1)
     estimated_capacity_headroom: float = 0.0
     # 显存余量 = (gpu_memory - peak_memory) / gpu_memory，越高越安全
     estimated_memory_headroom: float = 0.0

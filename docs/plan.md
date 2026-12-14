@@ -140,7 +140,9 @@ for gpu_pool in cluster.gpu_pools:
 2. **显存可行性**: 显存不够 → 排除
 3. **拓扑约束**: PCIe 上大 TP（>2）性能差 → 标记惩罚（不直接排除，通过 profile 的 communication_penalty 体现）
 4. **SLO 延迟预判（在评分器执行）**: 基于 profile 估算 TTFT/ITL，明显超 SLO → 排除（无论置信度高低都必须满足，低置信度只降分不免检）；生成器内的 `slo` 参数仅用于质量保留、容量余量与 GPU 数量上限剪枝
-5. **GPU 数量上限**: 超过 maximum_gpu_count → 排除
+5. **GPU 数量上限**: 超过 maximum_gpu_count → 排除；池自身卡数（`pool.count`）同样是硬约束，
+   生成的方案会把该值记录为 `gpu_pool_capacity`，reconcile 扩容时与预算取较小者
+   （否则会建议池里根本没有卡的配置：池 8 卡、预算 16 时扩到 3 副本 × TP4 = 12 卡）
 6. **质量约束**: precision 降精度超出 minimum_quality_retention → 排除
 
 **Batch 参数决策**:
