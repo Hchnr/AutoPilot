@@ -697,6 +697,150 @@ class TestCli:
         assert "阈值: p95 TTFT ≤ 2000ms / p95 ITL ≤ 60ms" in result.output
         assert "来源：显式 --slo 文件" in result.output
 
+    def _write_plan(self, tmp_path, *, slo_snapshot: str | None, itl_ms: float):
+        """写一份最小 plan（可选 slo_snapshot）+ 5 个窗口的 telemetry."""
+        plan = tmp_path / "plan.yaml"
+        text = (
+            "gpu_pool: h800-sxm\n"
+            "gpu_type: H800-80GB\n"
+            "backend: vllm\n"
+            "replicas: 2\n"
+            "tensor_parallel: 1\n"
+            "pipeline_parallel: 1\n"
+            "precision: bf16\n"
+            "kv_cache_dtype: bf16\n"
+            "max_num_seqs: 8\n"
+            "max_num_batched_tokens: 8192\n"
+            "enable_prefix_cache: false\n"
+            "enable_chunked_prefill: false\n"
+        )
+        if slo_snapshot is not None:
+            text += slo_snapshot
+        plan.write_text(text, encoding="utf-8")
+        telemetry = tmp_path / "telemetry.jsonl"
+        rows = [
+            "{"
+            f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+            '"request_rate": 8.0, "queue_depth": 6, '
+            f'"p95_ttft_ms": 300, "p95_itl_ms": {itl_ms}, '
+            '"gpu_utilization": 0.6, "kv_cache_utilization": 0.5, '
+            '"oom_count": 0, "error_rate": 0.0'
+            "}"
+            for i in range(5)
+        ]
+        telemetry.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        return plan, telemetry
+
+    _SNAPSHOT = (
+        "slo_snapshot:\n"
+        "  objective: {primary: minimize_hourly_cost, secondary: maximize_goodput}\n"
+        "  constraints:\n"
+        "    p95_ttft_ms: 800\n"
+        "    p95_itl_ms: 30\n"
+        "    p99_e2e_ms: 8000\n"
+        "    minimum_quality_retention: 0.99\n"
+        "    minimum_capacity_headroom: 0.20\n"
+        "    maximum_gpu_count: 8\n"
+    )
+
+    def test_partial_slo_keeps_snapshot_threshold(self, tmp_path):
+        """回归: 只写 p95_ttft_ms 的 --slo 不得把 ITL 阈值退回内置默认 45ms.
+
+        快照里 ITL=30ms，实测 40ms 属于真实违反；若局部覆盖把 ITL 重置成内置
+        默认 45ms，同一条 telemetry 会被判成「在可接受范围内」，扩容建议直接消失。
+        """
+        plan, telemetry = self._write_plan(tmp_path, slo_snapshot=self._SNAPSHOT, itl_ms=40)
+        slo = tmp_path / "partial_slo.yaml"
+        slo.write_text(
+            "objective:\n"
+            "  primary: minimize_hourly_cost\n"
+            "constraints:\n"
+            "  p95_ttft_ms: 800\n",
+            encoding="utf-8",
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan),
+                "--telemetry",
+                str(telemetry),
+                "--slo",
+                str(slo),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        # 生效阈值必须是「文件里的 TTFT + 快照的 ITL」，不是内置默认 45ms
+        assert "阈值: p95 TTFT ≤ 800ms / p95 ITL ≤ 30ms" in result.output
+        assert f"ITL ≤ {DEFAULT_P95_ITL_MS:g}ms" not in result.output
+        # 决策也要跟着变：40ms > 30ms 连续 5 个窗口，必须给出扩容动作
+        assert "可接受范围内" not in result.output
+
+    def test_partial_slo_discloses_inherited_threshold(self, tmp_path):
+        """继承来的阈值必须标明来源：不能算作「本次 --slo 文件声明」."""
+        plan, telemetry = self._write_plan(tmp_path, slo_snapshot=self._SNAPSHOT, itl_ms=20)
+        slo = tmp_path / "partial_slo.yaml"
+        slo.write_text(
+            "objective:\n"
+            "  primary: minimize_hourly_cost\n"
+            "constraints:\n"
+            "  p95_ttft_ms: 900\n",
+            encoding="utf-8",
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan),
+                "--telemetry",
+                str(telemetry),
+                "--slo",
+                str(slo),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "--slo 文件未写出 p95 ITL" in result.output
+        assert "plan 快照" in result.output and "30ms" in result.output
+        log = (tmp_path / "recon" / "decision_log.md").read_text(encoding="utf-8")
+        assert "Thresholds not set by `--slo`" in log
+        assert "p95 ITL 30ms (plan snapshot (deployment_plan.yaml))" in log
+
+    def test_partial_slo_without_snapshot_warns_on_assumed_threshold(self, tmp_path):
+        """无快照时局部 --slo 的其余阈值来自内置默认，必须按告警披露."""
+        plan, telemetry = self._write_plan(tmp_path, slo_snapshot=None, itl_ms=20)
+        slo = tmp_path / "partial_slo.yaml"
+        slo.write_text(
+            "objective:\n"
+            "  primary: minimize_hourly_cost\n"
+            "constraints:\n"
+            "  p95_ttft_ms: 900\n",
+            encoding="utf-8",
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan),
+                "--telemetry",
+                str(telemetry),
+                "--slo",
+                str(slo),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert f"p95 ITL ≤ {DEFAULT_P95_ITL_MS:g}ms" in result.output
+        assert "⚠️" in result.output
+        assert "内置默认阈值" in result.output
+
 
 class TestCliErrors:
     """CLI 输入错误处理."""

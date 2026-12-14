@@ -11,6 +11,25 @@ SLO_SOURCE_LABELS = {
     "default": "built-in default",
 }
 
+#: 逐字段来源里需要单独说明的阈值 → 展示名
+_THRESHOLD_LABELS = {"p95_ttft_ms": "p95 TTFT", "p95_itl_ms": "p95 ITL"}
+
+
+def _inherited_thresholds(analysis: dict) -> list[tuple[str, str, float]]:
+    """列出显式 --slo 未写出、因而继承自快照/内置默认的阈值."""
+    if analysis.get("slo_source") != "explicit":
+        return []
+    sources = analysis.get("slo_threshold_sources") or {}
+    thresholds = analysis.get("slo_thresholds") or {}
+    inherited = []
+    for key, label in _THRESHOLD_LABELS.items():
+        origin = sources.get(key)
+        value = thresholds.get(key)
+        if origin is None or origin == "explicit" or value is None:
+            continue
+        inherited.append((label, SLO_SOURCE_LABELS.get(str(origin), "unknown"), value))
+    return inherited
+
 
 def generate_reconcile_report(result: ReconcileResult) -> str:
     """生成 decision_log.md."""
@@ -97,6 +116,18 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 f"(TTFT {DEFAULT_P95_TTFT_MS:g}ms / ITL {DEFAULT_P95_ITL_MS:g}ms) "
                 "were used. Any violation/action below is judged against these "
                 "assumed thresholds, not your actual SLO — verify before acting."
+            )
+        # 显式 --slo 只覆盖文件里写出来的字段，其余沿用快照/内置默认。只标注总来源
+        # 「explicit --slo file」会让继承值看起来也是用户这次声明的：一份只改 TTFT
+        # 的文件里，ITL 仍按快照 35ms 判定，运维却以为 35ms 出自该文件。
+        inherited = _inherited_thresholds(analysis)
+        if inherited:
+            parts = ", ".join(
+                f"{label} {value:g}ms ({source})" for label, source, value in inherited
+            )
+            lines.append(
+                f"- ℹ️ Thresholds not set by `--slo`: {parts} — inherited, not "
+                "declared by the explicit file; write them in `--slo` to override."
             )
         # 同一窗口的重复行被合并：连续窗口确认按「窗口」计数，重复行会让一次观测
         # 看起来像多个连续窗口，需说明实际参与判定的窗口数小于原始行数。

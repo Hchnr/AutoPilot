@@ -21,7 +21,7 @@ from autopilot.loader import (
     load_traffic,
 )
 from autopilot.models import PlanResult, ReconcileResult
-from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
+from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS, SloConstraints
 from autopilot.planner.candidate_generator import generate_candidates
 from autopilot.planner.diagnostics import CandidateDiagnostics
 from autopilot.planner.scorer import score_and_rank
@@ -233,17 +233,34 @@ def reconcile_workflow(
     telemetry = load_telemetry(telemetry_path)
     telemetry, duplicate_windows = dedupe_same_window(telemetry)
 
-    # SLO 阈值：显式文件 > plan 快照 > 默认
-    constraints = None
+    # SLO 阈值：显式文件 > plan 快照 > 内置默认，**逐字段**合并。
+    # 曾经的实现是「有 --slo 就整体替换」：一份只写 ``p95_ttft_ms`` 的文件会让
+    # 其余阈值悄悄退回内置默认（如 ITL 45ms），而 plan 快照里明明带着 35ms。
+    # 于是同一份 telemetry 可能因为一个只改 TTFT 的局部覆盖，把真正的 ITL 违反
+    # 判成「可接受」，且产物只写「来源：显式 --slo 文件」，看不出 ITL 是假设值。
+    snapshot = _load_plan_slo_snapshot(plan_path)
+    inherited_from = "snapshot" if snapshot is not None else "default"
+    constraints: SloConstraints | None = snapshot.constraints if snapshot else None
     slo_source = "default"
+    threshold_sources: dict[str, str] = {}
     if slo_path:
-        constraints = load_slo(slo_path).constraints
+        explicit = load_slo(slo_path).constraints
+        overrides = {
+            name: getattr(explicit, name) for name in explicit.model_fields_set
+        }
+        base = constraints if constraints is not None else SloConstraints()
+        constraints = base.model_copy(update=overrides)
         slo_source = "explicit"
-    else:
-        snapshot = _load_plan_slo_snapshot(plan_path)
-        if snapshot is not None:
-            constraints = snapshot.constraints
-            slo_source = "snapshot"
+        threshold_sources = {
+            name: ("explicit" if name in overrides else inherited_from)
+            for name in type(constraints).model_fields
+        }
+    elif constraints is not None:
+        slo_source = "snapshot"
+        threshold_sources = {name: "snapshot" for name in type(constraints).model_fields}
+    # 既无 --slo 又无快照时约束保持 None：此时不存在任何用户声明的 SLO，
+    # 不能凭空引入 minimum_capacity_headroom / maximum_gpu_count 这类默认值
+    # 参与决策（会把「无卡数预算」变成「预算 16 卡」）。
 
     # 2. 分析 Telemetry
     analysis = analyze_telemetry(telemetry)
@@ -260,6 +277,11 @@ def reconcile_workflow(
         else DEFAULT_P95_TTFT_MS,
         "p95_itl_ms": constraints.p95_itl_ms if constraints else DEFAULT_P95_ITL_MS,
     }
+    # 逐字段来源：显式 --slo 只覆盖它写出来的字段，其余沿用快照/内置默认。只写
+    # 总来源「显式 --slo 文件」会把继承来的假设值伪装成用户声明值，运维无从判断
+    # 某个阈值到底该不该照办。
+    if threshold_sources:
+        analysis["slo_threshold_sources"] = threshold_sources
     # 同一窗口的重复行被合并时如实披露：会被计入「连续窗口」判断的观测变少，
     # 运维需要知道实际证据窗口数而不是原始行数。
     if duplicate_windows:

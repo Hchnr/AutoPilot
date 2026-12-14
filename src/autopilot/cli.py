@@ -28,6 +28,43 @@ _SLO_SOURCE_TEXT = {
     "default": "内置默认阈值",
 }
 
+#: 逐字段来源里需要单独说明的阈值 → 展示名
+_THRESHOLD_LABELS = {"p95_ttft_ms": "p95 TTFT", "p95_itl_ms": "p95 ITL"}
+
+
+def _inherited_threshold_note(summary: dict) -> tuple[str, bool] | None:
+    """--slo 未写、因而从快照/内置默认继承的阈值说明.
+
+    显式 --slo 只覆盖文件里真正写出的字段，其余沿用 plan 快照（无快照则内置默认）。
+    只在终端写「来源：显式 --slo 文件」会把继承来的值说成用户声明的值：一份只改
+    TTFT 的文件会让 ITL 沿用快照 35ms，运维却以为 35ms 也是这次文件指定的。
+
+    Returns:
+        (说明文本, 是否为「无人声明过」的内置默认) —— 来自内置默认时判定依据可能
+        根本不成立，需要按告警而不是提示输出。
+    """
+    sources = summary.get("slo_threshold_sources") or {}
+    thresholds = summary.get("slo_thresholds") or {}
+    if summary.get("slo_source") != "explicit":
+        return None
+    inherited = [
+        (label, sources[key], thresholds.get(key))
+        for key, label in _THRESHOLD_LABELS.items()
+        if key in sources and sources[key] != "explicit" and thresholds.get(key) is not None
+    ]
+    if not inherited:
+        return None
+    parts = [
+        f"{label}（沿用{_SLO_SOURCE_TEXT.get(origin, '未知来源')}的 {value:g}ms）"
+        for label, origin, value in inherited
+    ]
+    assumed = any(origin == "default" for _, origin, _ in inherited)
+    note = (
+        "--slo 文件未写出 " + "、".join(parts) + "：判定用的是上述继承阈值，"
+        "并非本次文件声明，如需覆盖请在 --slo 中显式写出"
+    )
+    return note, assumed
+
 
 def _confidence_note(confidence: float) -> str:
     """把置信度转成一句可执行的说明.
@@ -171,6 +208,10 @@ def reconcile(plan_path, telemetry, slo_path, output):
             f"（TTFT {DEFAULT_P95_TTFT_MS:g}ms / ITL {DEFAULT_P95_ITL_MS:g}ms）。"
             "以下判定基于假设阈值，请核对实际 SLO。"
         )
+    inherited_note = _inherited_threshold_note(result.analysis_summary)
+    if inherited_note:
+        note, assumed = inherited_note
+        click.echo(f"{'⚠️ ' if assumed else '提示：'}{note}。")
     # 同一 5 分钟窗口的重复记录会被合并（连续窗口确认按窗口计数）：必须显式告知，
     # 否则原始行数与实际参与判定的窗口数不一致，运维会误以为证据窗口更多。
     merged_windows = result.analysis_summary.get("duplicate_windows_merged", 0)

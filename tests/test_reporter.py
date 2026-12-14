@@ -523,6 +523,52 @@ class TestReconcileReporter:
             report = generate_reconcile_report(result)
             assert "SLO thresholds unknown" not in report
 
+    def test_partial_explicit_slo_discloses_inherited_threshold(self):
+        """回归: --slo 未写出的阈值须标明来源（快照/内置默认），而非算作文件声明.
+
+        否则「来源：显式 --slo 文件」会把从快照继承来的 ITL 阈值说成用户声明值，
+        运维无法判断某个数字该不该照办。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 3,
+                "slo_source": "explicit",
+                "slo_thresholds": {"p95_ttft_ms": 1500.0, "p95_itl_ms": 30.0},
+                "slo_threshold_sources": {
+                    "p95_ttft_ms": "explicit",
+                    "p95_itl_ms": "snapshot",
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "Thresholds not set by `--slo`" in report
+        assert "p95 ITL 30ms (plan snapshot (deployment_plan.yaml))" in report
+        # 已声明的 TTFT 不应出现在「未写出」清单里
+        assert "p95 TTFT 1500ms" not in report
+
+    def test_inherited_threshold_from_default_flagged(self):
+        """无快照时继承值是「无人声明」的内置默认，必须照样写明来源."""
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 3,
+                "slo_source": "explicit",
+                "slo_thresholds": {
+                    "p95_ttft_ms": 1500.0,
+                    "p95_itl_ms": DEFAULT_P95_ITL_MS,
+                },
+                "slo_threshold_sources": {
+                    "p95_ttft_ms": "explicit",
+                    "p95_itl_ms": "default",
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert f"p95 ITL {DEFAULT_P95_ITL_MS:g}ms (built-in default)" in report
+
     def test_cooldown_suppressed_action_not_reported_as_healthy(self):
         """回归: 有触发信号但被冷却期压制时，不得声称「在可接受范围内」.
 
