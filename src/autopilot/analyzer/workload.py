@@ -14,6 +14,11 @@ from autopilot.models.traffic import TrafficRecord, WorkloadSummary
 ASSUMED_DECODE_MS_PER_TOKEN = 20.0
 ASSUMED_PREFILL_MS_PER_TOKEN = 0.5
 
+# RPS 的分母是观测跨度。跨度小于 1 秒（含 0）时这个分母失去意义：除毫秒级跨度会
+# 把 2 条请求算成 2000 rps，真实速率完全取决于导出时选的窗口。此时统一按 1 秒跨度
+# 估算，并由 WorkloadSummary.rps_span_unknown 驱动报告中的显式声明。
+MIN_MEASURABLE_SPAN_MS = 1000
+
 
 def _percentile(data: Sequence[float], p: float) -> float:
     """计算百分位数."""
@@ -60,15 +65,20 @@ def _compute_rps(records: list[TrafficRecord], window_ms: int = 60_000) -> dict:
     timestamps = [r.timestamp_ms for r in records]
     min_ts = min(timestamps)
     max_ts = max(timestamps)
-    duration_s = (max_ts - min_ts) / 1000.0
+    duration_ms = max_ts - min_ts
 
-    if duration_s <= 0:
+    # 跨度不足 1 秒时 RPS 不可测量：除毫秒级跨度会把 2 条请求读成 2000 rps，容量
+    # 需求被高估到「无可行方案」，运维却只会看到「TTFT 超 SLO，请加卡/换池」。
+    # 与跨度为 0 一样退化为「记录数 / 1 秒」的假设口径，并由 rps_span_unknown
+    # 驱动报告里的显式声明。
+    if duration_ms < MIN_MEASURABLE_SPAN_MS:
         return {
             "avg_rps": float(len(records)),
             "peak_rps": float(len(records)),
             "burst_ratio": 1.0,
         }
 
+    duration_s = duration_ms / 1000.0
     avg_rps = len(records) / duration_s
 
     # 观测时长比一个窗口还短时（如 30s 的压测数据），若仍按整 60s 做分母，窗口内
@@ -163,9 +173,10 @@ def analyze_workload(records: list[TrafficRecord]) -> WorkloadSummary:
 
     # RPS
     rps_info = _compute_rps(records)
-    # 观测跨度：所有记录时间戳相同时为 0，_compute_rps 会退化成「记录数 / 1 秒」。
-    # 该假设把 N 条同刻请求读成 N rps，真实跨度更长时容量需求被严重高估，必须在
-    # 产物里显式声明（see WorkloadSummary.rps_span_unknown）。
+    # 观测跨度：不足 1 秒（含所有记录同时间戳的 0 跨度）时 _compute_rps 退化为
+    # 「记录数 / 1 秒」。该假设把 N 条同刻请求读成 N rps、把 1ms 跨度的 2 条请求
+    # 读成 2 rps（而非 2000 rps），必须在产物里显式声明
+    # （see WorkloadSummary.rps_span_unknown）。
     span_ms = max(timestamps) - min(timestamps)
 
     # Prefix 复用
@@ -208,7 +219,7 @@ def analyze_workload(records: list[TrafficRecord]) -> WorkloadSummary:
         avg_rps=rps_info["avg_rps"],
         peak_rps=rps_info["peak_rps"],
         burst_ratio=rps_info["burst_ratio"],
-        rps_span_unknown=span_ms <= 0,
+        rps_span_unknown=span_ms < MIN_MEASURABLE_SPAN_MS,
         prefix_reuse_rate=prefix_reuse_rate,
         total_requests=total_requests,
         requests_with_prefix=requests_with_prefix,

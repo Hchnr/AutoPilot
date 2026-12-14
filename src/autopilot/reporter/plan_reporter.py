@@ -58,17 +58,19 @@ def generate_plan_report(
         f"- Average RPS: {workload.avg_rps:.2f}, Peak RPS: {workload.peak_rps:.2f}"
     )
     if workload.rps_span_unknown:
-        # 观测跨度为 0（所有记录同时间戳/只有一条记录）时，RPS 是「记录数 / 1 秒」
-        # 的假设值，不是测量值：直接写成 "Average RPS: N" 会让运维以为这是实测
-        # 吞吐，进而按它采购，或在真实跨度更长时被「无可行方案」误导。
+        # 观测跨度不足 1 秒（含所有记录同时间戳/只有一条记录）时，RPS 是「记录数 /
+        # 1 秒」的假设值，不是测量值：直接写成 "Average RPS: N" 会让运维以为这是
+        # 实测吞吐，进而按它采购；毫秒级跨度若按实测折算，2 条请求会变成 2000 rps，
+        # 方案直接判无解，而真正原因只是 trace 太短。
         lines.append(
-            "- ⚠️ **RPS basis is assumed, not measured**: all traffic records share "
-            "the same timestamp, so the observation span is 0 and no request rate can "
-            "be derived. The RPS/concurrency figures above assume the whole trace "
-            "arrived within 1 second (hence requests-in-trace == RPS). If the real "
-            "trace spans longer, the load — and therefore the capacity, GPU count and "
-            "cost below — is overstated; re-export the trace with real per-request "
-            "timestamps before acting on this plan."
+            "- ⚠️ **RPS basis is assumed, not measured**: the trace's observation span "
+            "is shorter than 1 second (records may even share one timestamp), so no "
+            "request rate can be derived from it. The RPS/concurrency figures above "
+            "assume the whole trace arrived within 1 second (hence requests-in-trace == "
+            "RPS). If the real trace spans longer, the load — and therefore the "
+            "capacity, GPU count and cost below — is overstated; re-export the trace "
+            "with real per-request timestamps covering at least a few minutes before "
+            "acting on this plan."
         )
     # 候选生成器把 KV cache 的上下文长度取 min(P99 input + P99 output, max_model_len)，
     # 即超过上下文窗口的部分被静默截掉：这类请求在后端根本跑不完一整轮（会被截断

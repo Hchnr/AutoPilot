@@ -43,9 +43,10 @@ class WorkloadSummary(BaseModel):
     avg_rps: float
     peak_rps: float
     burst_ratio: float  # peak / avg
-    # 全部记录时间戳相同（观测跨度为 0）时 RPS 无法测量，此时 avg/peak 退化为
-    # 「记录数 / 1 秒」的假设口径。报告必须据此声明假设，否则 N 条同刻请求会被
-    # 读成 N rps，容量需求被高估（甚至直接判无解）。
+    # 观测跨度不足 1 秒（含跨度为 0，即所有记录同时间戳）时 RPS 无法测量，此时
+    # avg/peak 退化为「记录数 / 1 秒」的假设口径。报告必须据此声明假设，否则
+    # N 条同刻请求会被读成 N rps，而毫秒级跨度会把 2 条请求读成 2000 rps，
+    # 容量需求被严重高估（甚至直接判无解）。
     rps_span_unknown: bool = False
 
     # Prefix 复用

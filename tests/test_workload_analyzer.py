@@ -386,6 +386,39 @@ class TestDegenerateInputs:
         assert result.burst_ratio == 1.0
         assert result.has_time_pattern is False
 
+    def test_sub_second_span_is_not_treated_as_measured_rps(self):
+        """回归: 毫秒级跨度会把 2 条请求算成 2000 rps.
+
+        跨度 1ms 的 trace 按实测折算得到 2000 RPS，plan 会把所有组合判成
+        「TTFT 超 SLO」，最终报「无法生成任何可行部署方案，请加卡/换池」——真正
+        的原因只是 trace 太短、RPS 无法测量。跨度不足 1 秒时应与零跨度同样退化
+        为「记录数 / 1 秒」并打上 rps_span_unknown。
+        """
+        two_ms = [
+            TrafficRecord(
+                timestamp_ms=1719100800000 + i, input_tokens=100, output_tokens=50
+            )
+            for i in range(2)
+        ]
+        summary = analyze_workload(two_ms)
+        assert summary.avg_rps == 2.0  # 不是 2000.0
+        assert summary.peak_rps == 2.0
+        assert summary.burst_ratio == 1.0
+        assert summary.rps_span_unknown is True
+
+        # 跨度刚好 1 秒：可测量，按实测折算（2 条 / 1 s = 2 rps）且不标记
+        one_s = [
+            TrafficRecord(
+                timestamp_ms=1719100800000 + i * 1000,
+                input_tokens=100,
+                output_tokens=50,
+            )
+            for i in range(2)
+        ]
+        measured = analyze_workload(one_s)
+        assert measured.avg_rps == 2.0
+        assert measured.rps_span_unknown is False
+
     def test_zero_span_marks_rps_as_assumed(self):
         """观测跨度为 0 时 RPS 是「记录数 / 1 秒」假设值，必须标记 rps_span_unknown.
 

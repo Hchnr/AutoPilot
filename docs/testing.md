@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 572 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 573 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -46,6 +46,7 @@ python -m mypy  # 类型检查门禁
 | Workload 峰谷识别 | test_workload_analyzer | 明显峰谷判为有时间模式；均匀流量（含跨窗口边界、完整窗口不足 3 个、低量整窗口计数差 ≤1 条）不误报 |
 | 短 trace 突发识别 | test_workload_analyzer | 观测时长 < 60s 时窗口退化为「时长/4」：30s 内前 10% 时间的尖峰识别为 burst_ratio > 2（此前恒为 1.0，与均匀流量无法区分）；均匀短 trace 不因窗口变小凭空出现突发；≥ 60s 仍按整 60s 归一化 |
 | 零跨度 trace 披露 | test_workload_analyzer + test_reporter + test_e2e | 全部记录同时间戳（或只有一条记录）时无法测量 RPS，报告必须声明「按 1 秒跨度假设」并提示用真实时间戳重新导出，而不是把记录数当实测吞吐；有正跨度的 trace 不得出现该声明 |
+| 亚秒跨度不得当实测 | test_workload_analyzer | 跨度 < `MIN_MEASURABLE_SPAN_MS`（1000ms）时不得按实测折算：2 条间隔 1ms 的请求曾算出 2000 RPS，plan 全判「TTFT 超 SLO」并报「无可行方案，请加卡/换池」。现在与零跨度同样退化为「记录数 / 1 秒」并标记 `rps_span_unknown`；跨度恰好 1s 时仍按实测（不标记） |
 | 超上下文窗口披露 | test_reporter | P99 input + P99 output > `max_model_len` 时，装不下的请求在后端会被截断/拒绝、KV 估算按窗口封顶，报告必须显式告警并限定「下面的容量与延迟只对装得下的流量成立」；装得下时不得出现该告警 |
 | 观测速率与规划速率对账 | test_reconciler | plan 记录规划速率（`planned_avg_rps` / `planned_peak_rps`）；telemetry 峰值超过规划峰值 2 倍时，reconcile 必须声明「观测负载远超规划假设、方案的容量来自那个速率、请用真实 trace 重跑 plan」，不能只给出扩副本动作；倍数以内或旧 plan（字段缺失）不告警 |
 | 并发/批量假设披露 | test_workload_analyzer + test_reporter | `estimated_concurrency` 由「单 token 服务时间」假设（20ms decode + 0.5ms prefill）推出，又被「× 1.5」用来定 `max_num_seqs`；报告须在数字旁与 `## Unverified Assumptions` 两处声明这是假设而非实测，并说明真实延迟更高时并发与批量都偏小 |
@@ -340,6 +341,7 @@ python -m mypy  # 类型检查门禁
 | `test_empty_gpu_pools_reports_clear_error` / `test_empty_candidate_space_gets_actionable_hint`（test_cli） | CLI 侧：cluster.yaml 一个池都没声明时报 `gpu_pools 不能为空`；模型与后端精度无交集导致零组合枚举时报「候选空间为空」并指向 `supported_precisions`，两者都不泄漏 traceback |
 | `test_confidence_level_matches_profile_lookup_sources`（test_reporter） | 报告与 CLI 共用的置信度分档（1.0 exact / 0.7 interpolated / 0.5 scaled / 0.3 default）与边界值（0.8/0.6/0.4 归入高档），防止两处各写一份阈值后漂移 |
 | `test_zero_span_marks_rps_as_assumed`（test_workload_analyzer） | 全部记录同时间戳（或只有一条记录）时观测跨度为 0，RPS 退化为「记录数 / 1 秒」的假设值，必须标记 `rps_span_unknown`；有任何正跨度时不得误报 |
+| `test_sub_second_span_is_not_treated_as_measured_rps`（test_workload_analyzer） | 跨度 1ms 的两条请求曾被算成 2000 RPS（实测折算），导致 plan 把所有组合判成 TTFT 超 SLO 并报「无可行方案」；跨度为 `MIN_MEASURABLE_SPAN_MS` 以下时应退化为 2 RPS 并标记 `rps_span_unknown`，恰好 1s 时按实测且不标记 |
 | `test_rps_span_unknown_disclosed` / `test_rps_basis_note_absent_when_span_measured`（test_reporter） | 跨度为 0 时报告必须声明「RPS 是假设值而非实测」并给出「用真实时间戳重新导出 trace」的补救动作；正常 trace 不得出现该声明 |
 | `test_zero_span_traffic_flags_assumed_rps`（test_e2e） | 端到端：同时间戳 trace 走完整 plan 流程后，`workload_summary.rps_span_unknown` 为真且 `decision_report.md` 带该声明 |
 | `test_reconcile_echoes_applied_thresholds_and_snapshot_source` / `test_reconcile_echoes_explicit_slo_thresholds`（test_cli） | 终端摘要必须打印「生效阈值 + 来源」：快照场景显示 800/45ms 与「plan 快照」，显式 `--slo`（2000/60ms）显示该文件的数值与「显式 --slo 文件」 |
