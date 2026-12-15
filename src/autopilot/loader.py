@@ -146,6 +146,26 @@ def _parse_iso_epoch(timestamp: str) -> float:
     return dt.timestamp()
 
 
+def _duplicate_yaml_keys(node: yaml.Node, prefix: str = "") -> list[str]:
+    """递归收集 YAML 映射节点里的重复键（PyYAML safe_load 静默取最后一个值）.
+
+    运维复制粘贴配置块时常见同文件重复键：静默 last-wins 会让第一个值被无提示
+    地丢弃，与仓库「拒绝静默回退」哲学冲突，故在 safe_load 之前用节点树显式检测。
+    """
+    if not isinstance(node, yaml.MappingNode):
+        return []
+    seen: set[str] = set()
+    dups: list[str] = []
+    for key_node, value_node in node.value:
+        key = str(key_node.value)
+        if key in seen:
+            dups.append(f"{prefix}{key}")
+        seen.add(key)
+        dups.extend(_duplicate_yaml_keys(key_node, f"{prefix}{key}."))
+        dups.extend(_duplicate_yaml_keys(value_node, f"{prefix}{key}."))
+    return dups
+
+
 def load_yaml(path: str | Path) -> dict:
     """加载 YAML 文件.
 
@@ -158,8 +178,8 @@ def load_yaml(path: str | Path) -> dict:
     """
     path = Path(path)
     try:
-        with open(path, encoding="utf-8-sig") as f:
-            data = yaml.safe_load(f)
+        text = path.read_text(encoding="utf-8-sig")
+        node = yaml.compose(text)
     except yaml.YAMLError as e:
         raise InputLoadError(f"解析 YAML 失败: {path}: {e}") from e
     except UnicodeDecodeError as e:
@@ -171,12 +191,21 @@ def load_yaml(path: str | Path) -> dict:
         ) from e
     except OSError as e:
         raise InputLoadError(f"无法读取文件: {path}: {e}") from e
-    if data is None:
+    if node is None or node.tag == "tag:yaml.org,2002:null":
         raise InputLoadError(f"文件为空或内容为 null: {path}")
-    if not isinstance(data, dict):
+    if not isinstance(node, yaml.MappingNode):
         raise InputLoadError(
-            f"YAML 顶层应为映射(dict): {path} (实际 {type(data).__name__})"
+            f"YAML 顶层应为映射(dict): {path} (实际 {type(node).__name__})"
         )
+    dups = _duplicate_yaml_keys(node)
+    if dups:
+        shown = "、".join(dups[:3])
+        extra = f"（共 {len(dups)} 处）" if len(dups) > 3 else ""
+        raise InputLoadError(
+            f"YAML 存在重复键: {path}: {shown}{extra}；PyYAML 会静默取最后一个值，请删除重复项"
+        )
+    data = yaml.safe_load(text)
+    assert isinstance(data, dict)  # 顶层 MappingNode 已确认
     return data
 
 

@@ -132,6 +132,31 @@ class TestDirectoryInputRejected:
             {"timestamp": "2026-01-01T00:05:00Z"},
         ]
 
+    def test_load_yaml_duplicate_top_level_key_rejected(self, tmp_path):
+        """回归: YAML 重复键不得静默 last-wins.
+
+        PyYAML safe_load 对重复键静默取最后一个值——复制粘贴配置块时第一个值
+        被无提示丢弃，与仓库「拒绝静默回退」哲学冲突。
+        """
+        p = tmp_path / "dup.yaml"
+        p.write_text("gpu_pool: pool-a\ngpu_pool: pool-b\n", encoding="utf-8")
+        with pytest.raises(InputLoadError, match="重复键"):
+            load_yaml(p)
+
+    def test_load_yaml_duplicate_nested_key_rejected(self, tmp_path):
+        p = tmp_path / "dup_nested.yaml"
+        p.write_text(
+            "params:\n  max_model_len: 32768\n  max_model_len: 16384\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(InputLoadError, match="params.max_model_len"):
+            load_yaml(p)
+
+    def test_load_yaml_unique_keys_still_load(self, tmp_path):
+        p = tmp_path / "ok.yaml"
+        p.write_text("gpu_pool: pool-a\nparams:\n  max_model_len: 16384\n", encoding="utf-8")
+        assert load_yaml(p) == {"gpu_pool": "pool-a", "params": {"max_model_len": 16384}}
+
     def test_load_yaml_with_utf8_bom_tolerated(self, tmp_path):
         p = tmp_path / "bom.yaml"
         p.write_bytes(b"\xef\xbb\xbfgpu_pool: pool-a\n")
