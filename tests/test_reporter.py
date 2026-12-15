@@ -1,4 +1,5 @@
 """Reporter 单元测试（覆盖 plan/reconcile 报告的各分支）."""
+import re
 
 from autopilot.models import (
     BackendsConfig,
@@ -274,6 +275,29 @@ class TestPlanReporter:
         assert "Estimated P99 end-to-end latency: 12285ms" in report
         # 默认 p99_e2e_ms（10000ms）不是任何人的预算，不得据此报警
         assert "exceeds the declared P99 budget" not in report
+
+    def test_end_to_end_formula_is_reproducible_with_fractional_operands(self):
+        """回归: 公式操作数必须能复现结果，不得先舍入再展示.
+
+        ITL 16.3038ms、TTFT 158.388ms 时旧实现按 :.0f 展示「158 + 16 × 3942」，
+        结果却是用未舍入值算的 64429ms——读者复算得 63230，差 1199ms。这个仓库
+        的信条是「不写阈值就无法复核」，公式必须可复算：操作数用最短往返表示。
+        """
+        plan = _plan(
+            estimated_p95_ttft_ms=158.388, estimated_p95_itl_ms=16.3038
+        )
+        report = self._render(plan)
+        line = next(
+            entry for entry in report.splitlines()
+            if "Estimated P99 end-to-end latency" in entry
+        )
+        m = re.search(
+            r"latency: (\d+)ms \(.* = ([\d.]+) \+ ([\d.]+) × (\d+)\)", line
+        )
+        assert m, line
+        shown_result, ttft, itl, tokens = m.groups()
+        recomputed = float(ttft) + float(itl) * float(tokens)
+        assert abs(recomputed - int(shown_result)) < 0.5, (line, recomputed)
 
     def test_declared_end_to_end_budget_violation_flagged(self):
         """回归: 显式声明的 p99_e2e_ms 被方案超出时必须告警，而不是沉默."""
