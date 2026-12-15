@@ -53,12 +53,17 @@ def _atomic_write_text(path: Path, content: str) -> None:
 
     写入失败（如目录只读、磁盘满）时转为 ``ValueError``，CLI 才能给出清晰错误
     而非裸 ``OSError``/``PermissionError`` traceback。
+
+    临时文件名带上进程号：若多个 reconcile/plan 进程写同一目录，共享的固定
+    ``.tmp`` 路径会让先完成的 ``replace`` 把另一进程的临时文件移走，后者随即
+    报 ENOENT 写入失败；唯一文件名从根上消除这一竞态。
     """
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
         tmp.write_text(content, encoding="utf-8")
         os.replace(tmp, path)
     except OSError as e:
+        tmp.unlink(missing_ok=True)
         raise ValueError(f"写入文件失败: {path}: {e}") from e
 
 

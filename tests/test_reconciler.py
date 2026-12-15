@@ -1510,6 +1510,34 @@ class TestAtomicWriteGuard:
         with pytest.raises(ValueError, match="写入文件失败"):
             _atomic_write_text(Path("/nonexistent_dir_xyz_no_perm/f.md"), "x")
 
+    def test_concurrent_writers_do_not_steal_shared_tmp(self, tmp_path):
+        """回归: 并发写同一目标文件时唯一临时文件名应消除 replace 竞态.
+
+        此前临时文件固定为 <name>.tmp：先完成的 os.replace 会把另一进程
+        正在写的临时文件移走，后者随即报 ENOENT 写入失败（实测 8 进程
+        全部失败）。改为带进程号的唯一文件名后并发写全部成功。
+        """
+        script = (
+            "import sys; sys.path.insert(0, %r); "
+            "from pathlib import Path; "
+            "from autopilot.orchestrator import _atomic_write_text; "
+            "_atomic_write_text(Path(%r), 'x' * 2000)"
+        )
+        target = str(tmp_path / "plan.yaml")
+        procs = [
+            subprocess.Popen(
+                [sys.executable, "-c", script % (SRC_DIR, target)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for _ in range(8)
+        ]
+        for p in procs:
+            _, err = p.communicate()
+            assert p.returncode == 0, err
+        assert [f.name for f in tmp_path.iterdir()] == ["plan.yaml"]
+
 
 class TestWindowGranularity:
     """「连续窗口」按窗口计数：重复行不能凑数，缺窗口也不能拼成连续."""

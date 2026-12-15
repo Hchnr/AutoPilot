@@ -621,9 +621,12 @@ class TestGoldenOutputs:
             output_dir=str(gen / "reconcile"),
         )
 
-        # 逐文件比对（以入库快照为基准，确保每个提交产物都被覆盖）
+        # 逐文件比对（以入库快照为基准，确保每个提交产物都被覆盖）。
+        # 跳过本地临时/系统文件（.DS_Store、reconcile_state.json）——它们被
+        # gitignore，不会出现在 CI 的干净检出里，若当作基准会让本机测试假失败。
+        ignored_names = {".DS_Store", "reconcile_state.json"}
         for golden_file in sorted(golden.rglob("*")):
-            if not golden_file.is_file():
+            if not golden_file.is_file() or golden_file.name in ignored_names:
                 continue
             rel = golden_file.relative_to(golden)
             gen_file = gen / rel
