@@ -166,6 +166,21 @@ def _duplicate_yaml_keys(node: yaml.Node, prefix: str = "") -> list[str]:
     return dups
 
 
+def _reject_dup_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """json.loads 的 object_pairs_hook：JSON 行内重复键显式拒绝.
+
+    json.loads 对重复键静默 last-wins（Python dict 语义），与 YAML 侧的
+    ``_duplicate_yaml_keys`` 同源问题：重复键是配置/数据错误，静默覆盖
+    违反「拒绝静默回退」哲学。
+    """
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"重复键: {key}")
+        result[key] = value
+    return result
+
+
 def load_yaml(path: str | Path) -> dict:
     """加载 YAML 文件.
 
@@ -220,10 +235,15 @@ def _iter_jsonl(path: str | Path) -> list[tuple[int, dict]]:
                 if not line:
                     continue
                 try:
-                    record = json.loads(line)
+                    record = json.loads(line, object_pairs_hook=_reject_dup_keys)
                 except json.JSONDecodeError as e:
                     raise InputLoadError(
                         f"解析 JSONL 失败: {path}:{lineno}: {e.msg}"
+                    ) from e
+                except ValueError as e:
+                    # object_pairs_hook 抛出的重复键错误
+                    raise InputLoadError(
+                        f"解析 JSONL 失败: {path}:{lineno}: {e}"
                     ) from e
                 if not isinstance(record, dict):
                     raise InputLoadError(

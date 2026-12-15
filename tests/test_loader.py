@@ -92,6 +92,16 @@ class TestDirectoryInputRejected:
     用户会看到 ``IsADirectoryError`` traceback 而非友好的 Error 提示。
     """
 
+    def test_load_jsonl_duplicate_key_rejected(self, tmp_path):
+        """回归: JSONL 行内重复键不得静默 last-wins（与 YAML 重复键同源哲学）."""
+        p = tmp_path / "dup.jsonl"
+        p.write_text(
+            '{"timestamp": "2026-01-01T00:00:00Z", "output_tokens": 100, "output_tokens": 999}\n',
+            encoding="utf-8",
+        )
+        with pytest.raises(InputLoadError, match="重复键: output_tokens"):
+            load_jsonl(p)
+
     def test_load_yaml_directory_raises_input_load_error(self, tmp_path):
         with pytest.raises(InputLoadError, match="无法读取文件"):
             load_yaml(tmp_path)
