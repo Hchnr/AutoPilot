@@ -360,14 +360,15 @@ def _explain_larger_tp(
 
     if same_replicas:
         cost_note = ""
-        verdict = "性价比不足"
+        # 默认结论必须与实际比较依据一致：无成本依据（免费池）或更大 TP 并不更贵
+        # 时，输的是综合得分，不是性价比。
+        verdict = "综合得分更低"
         # 成本为 0（如免费池）时比值无意义，退化为只说明延迟未获益
         if recommended.estimated_hourly_cost > 0:
             ratio = best.estimated_hourly_cost / recommended.estimated_hourly_cost
             cost_note = f"其成本约为推荐的 {ratio:.1f} 倍，"
-            if ratio <= 1.0:
-                # 总卡数没有更多时不能断言「性价比不足」
-                verdict = "综合得分更低"
+            if ratio > 1.0:
+                verdict = "性价比不足"
         return (
             f"未选择更大 TP（如 TP={best.tensor_parallel}）：{cost_note}"
             f"{latency_note}，{verdict}"

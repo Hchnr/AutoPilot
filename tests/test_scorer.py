@@ -534,6 +534,9 @@ class TestLargerTpRationale:
         assert "inf" not in note
         assert "倍" not in note
         assert "P95 TTFT 仅改善约 51ms" in note
+        # 无成本依据时不得输出成本断言「性价比不足」
+        assert "性价比不足" not in note
+        assert "综合得分更低" in note
 
     def test_no_note_when_no_larger_tp(self, profiles, cluster, workload):
         from autopilot.planner.scorer import _explain_larger_tp
