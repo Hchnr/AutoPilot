@@ -146,14 +146,26 @@ def _parse_iso_epoch(timestamp: str) -> float:
     return dt.timestamp()
 
 
+def _walk_yaml_node(node: yaml.Node, prefix: str = "") -> list[str]:
+    """遍历映射与序列节点，收集其下所有映射的重复键.
+
+    序列（YAML 列表）节点必须显式下钻——如 backends.yaml ``gpu_pool:`` 下的
+    池映射经列表包一层，直接在映射递归里只会对 value_node 判断 MappingNode，
+    序列项内的嵌套映射会被漏检。
+    """
+    if isinstance(node, yaml.MappingNode):
+        return _duplicate_yaml_keys(node, prefix)
+    if isinstance(node, yaml.SequenceNode):
+        return [d for item in node.value for d in _walk_yaml_node(item, prefix)]
+    return []
+
+
 def _duplicate_yaml_keys(node: yaml.Node, prefix: str = "") -> list[str]:
     """递归收集 YAML 映射节点里的重复键（PyYAML safe_load 静默取最后一个值）.
 
     运维复制粘贴配置块时常见同文件重复键：静默 last-wins 会让第一个值被无提示
     地丢弃，与仓库「拒绝静默回退」哲学冲突，故在 safe_load 之前用节点树显式检测。
     """
-    if not isinstance(node, yaml.MappingNode):
-        return []
     seen: set[str] = set()
     dups: list[str] = []
     for key_node, value_node in node.value:
@@ -161,8 +173,9 @@ def _duplicate_yaml_keys(node: yaml.Node, prefix: str = "") -> list[str]:
         if key in seen:
             dups.append(f"{prefix}{key}")
         seen.add(key)
-        dups.extend(_duplicate_yaml_keys(key_node, f"{prefix}{key}."))
-        dups.extend(_duplicate_yaml_keys(value_node, f"{prefix}{key}."))
+        child_prefix = f"{prefix}{key}."
+        dups.extend(_walk_yaml_node(key_node, child_prefix))
+        dups.extend(_walk_yaml_node(value_node, child_prefix))
     return dups
 
 
@@ -212,7 +225,7 @@ def load_yaml(path: str | Path) -> dict:
         raise InputLoadError(
             f"YAML 顶层应为映射(dict): {path} (实际 {type(node).__name__})"
         )
-    dups = _duplicate_yaml_keys(node)
+    dups = _walk_yaml_node(node)
     if dups:
         shown = "、".join(dups[:3])
         extra = f"（共 {len(dups)} 处）" if len(dups) > 3 else ""

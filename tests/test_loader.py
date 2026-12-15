@@ -162,6 +162,13 @@ class TestDirectoryInputRejected:
         with pytest.raises(InputLoadError, match="params.max_model_len"):
             load_yaml(p)
 
+    def test_load_yaml_duplicate_key_inside_sequence_rejected(self, tmp_path):
+        """回归: 序列项内嵌套映射的重复键也须被检测（第 599 轮修复的补漏）."""
+        p = tmp_path / "seq_dup.yaml"
+        p.write_text("pool:\n  - name: A\n    name: B\n", encoding="utf-8")
+        with pytest.raises(InputLoadError, match="重复键"):
+            load_yaml(p)
+
     def test_load_yaml_unique_keys_still_load(self, tmp_path):
         p = tmp_path / "ok.yaml"
         p.write_text("gpu_pool: pool-a\nparams:\n  max_model_len: 16384\n", encoding="utf-8")
