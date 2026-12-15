@@ -186,6 +186,11 @@ reconcile 不做比较、也不臆造结论。
 3. 去除实际行为等价的重复候选（如 fp8 权重下 `kv_cache_dtype` auto≡fp8）
 4. 输出 top-1 为推荐方案，top-2/3 为备选
 
+   备选表的 Trade-off 列同时比较成本、TTFT、ITL 与容量余量：延迟概括词
+   （lower/higher latency）只在 TTFT 与 ITL 同向时使用；方向混合时拆开写
+   （如 `lower TTFT, higher ITL`——备选 batch 上限更大的典型形态），单侧有差异时
+   只写有证据的那一项，不用「latency」一笔带过。
+
 **无解时报出淘汰分布**: 生成器与评分器把各剪枝原因分别计数（`CandidateDiagnostics`，见
 `src/autopilot/planner/diagnostics.py`），当所有候选都被淘汰时，报错从「请检查约束条件」改为带上
 「共评估 N 个组合，a 个 TP×PP 超过池可用卡数，b 个显存放不下，c 个质量保持率低于下限，

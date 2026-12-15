@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 634 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 638 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -54,6 +54,7 @@ python -m mypy  # 类型检查门禁
 | KV 高位时禁止缩容 | test_reconciler | 缩容把同样并发压到更少副本，单副本 KV 按 `replicas/(replicas-1)` 放大（2→1 即翻倍）：副本 2、GPU 连续 6 窗 15%、KV 92%（dtype 已是最低占用）时，旧实现同时输出 `scale_replicas 2 → 1`（risk=low）与「KV 92% 请人工评估扩容」，照做单副本 KV 约 184%。现在缩容要求最近窗口与均值都不超过 KV 高水位，否则置 `low_util_blocked_by_kv` 并在报告写明投影占用；KV 有余量（50%）时缩容照常发生，副本数已为 1 时仍走 `low_util_unactionable` |
 | 突发流量的 SLO 判定 | test_workload_analyzer + test_scorer + test_reporter + test_e2e | 延迟/SLO 判定按峰值并发（`peak_concurrency = peak_rps × 同一 Little's law 系数`），与容量余量用的 `peak_rps` 同源：旧实现按平均并发算出 174ms、判「在 SLO 内」，而峰值并发 66.1 / 2 副本 = 33 > 批量上限 16，要排 3 轮、批内负载系数 1.6，实际约 835ms，超了 800ms 的 SLO（且比正确方案贵 60%）；报告在突发时同时写出平均并发与 `Peak concurrency`，`peak_concurrency` 缺省 0 时回退平均并发（旧产物/手工构造），任何流量下峰值并发都不得低于平均并发 |
 | PP>1 的估算口径披露 | test_reporter | runtime profile 的键是 `(gpu_type, backend, precision, tp)`，没有 `pp` 维度：只能走 PP=2 的 70B 方案曾拿到 P95 TTFT 433ms、容量余量 55.54% 和 `High confidence (1.00): Profile data available for this configuration`，读者会以为 PP=2 拓扑也被校准过。现在 `PP>1` 时 `## Estimated Latency` 追加 ⚠️（说明数字来自单段画像、流水线 bubble 未建模、容量余量是上界），置信度行补「该画像描述的是 TP 单段拓扑」，`Why this pp` 同步写明；`PP=1` 时不出现任何多余行 |
+| 备选表 Trade-off 不得只凭 TTFT 概括 latency | test_reporter | `_describe_tradeoff` 只比较 TTFT：备选 batch 上限更大的典型形态是「TTFT 更低（排队波次更少）但 ITL 更高（单批更大）」，旧实现照写 `lower latency`，与备选逐 token 更慢的事实相反。现在 TTFT/ITL 同向才用概括词，混合方向拆开写（`lower TTFT, higher ITL`），单侧差异只写有证据的那一项（ITL 持平时写 `higher TTFT` 而非 `higher latency`） |
 | 观测负载远超规划假设时不得报「可接受」 | test_reporter + test_cli + test_invariants | plan 的副本数/容量余量/延迟估算全部来自 `traffic.jsonl` 的速率。三个场景的 telemetry 峰值分别是 21/5.5/8.5 req/s，而 plan 是按 0.50/0.18/0.25 req/s 选型的（42×/30×/34×）：报告第一段已列出这条警告，末尾却照旧写 `No action needed. Current deployment is within acceptable parameters.`，CLI 更只打「无需调整：当前部署在可接受范围内」。现在报告在无动作时输出 `Plan input is out of date (N× the planned peak)` 并用它替代健康声明，CLI 同步输出「观测负载远超规划假设」并要求重跑 plan；错误率提示里「延迟与 SLO 正常」的前提也把 plan 时效性计入 |
 | KV 刚越过高水位（均值未达标）时不得声称健康 | test_reconciler + test_cli | 「持续偏高 → 换 fp8」看的是全程均值，而均值恰好会平均掉正在爬升的当下窗口：9 个窗口 KV 50%→92%（均值 70%）、延迟与 GPU 全程正常时，旧实现零操作零标记，报告一边印着 `KV max=92%`、一边写 `No action needed / within acceptable parameters`，CLI 更直接输出「无需调整：当前部署在可接受范围内」。现在最近窗口越线、均值未过线且本轮没有任何降 KV 手段时置 `kv_high_rising`（含 `latest_kv` / `avg_kv` / `windows_above_high`），报告与 CLI 都必须说明「已越线、尚未持续、本次不换 dtype、但不在可接受范围」；全程 92%（均值已越线）走 `kv_high_unactionable` 不重复标记；本轮已建议降批量时不加该标记 |
 | 报告生成 | test_reporter | plan 报告各分支、reconcile 报告（含无数据时区分「数据不足」与「无需调整」、冷却压制时区分「被压制」与「健康」、错误率偏高时区分「异常」与「健康」、产出动作时错误率偏高改由 `## Unresolved Signals` 段落输出且不再写「延迟与 SLO 正常」、无动作但另有延迟/容量信号时同样不写「延迟与 SLO 正常」，仅错误率单独成立时才保留该判断） |

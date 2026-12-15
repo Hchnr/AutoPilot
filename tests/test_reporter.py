@@ -509,19 +509,75 @@ class TestPlanReporter:
         assert "auto(→int4)" in report
 
     def test_describe_tradeoff_variants(self):
-        rec = _plan(replicas=2, estimated_p95_ttft_ms=300.0)
+        rec = _plan(
+            replicas=2, estimated_p95_ttft_ms=300.0, estimated_p95_itl_ms=30.0
+        )
         higher = _plan(
-            replicas=2, estimated_hourly_cost=28.0, estimated_p95_ttft_ms=400.0
+            replicas=2,
+            estimated_hourly_cost=28.0,
+            estimated_p95_ttft_ms=400.0,
+            estimated_p95_itl_ms=45.0,
         )
         assert _describe_tradeoff(rec, higher) == "higher cost, higher latency"
-        same = _plan(replicas=2)
+        same = _plan(replicas=2, estimated_p95_itl_ms=30.0)
         assert _describe_tradeoff(rec, same) == "similar profile"
+
+    def test_describe_tradeoff_ttft_only_differs_is_not_latency_claim(self):
+        """回归: 只有 TTFT 有差异、ITL 相同时不得概括成 higher/lower latency.
+
+        「latency」这个词让读者以为端到端解码也更快/更慢，而证据只有首 token
+        一项。ITL 持平时必须只写 higher/lower TTFT。
+        """
+        rec = _plan(replicas=2, estimated_p95_ttft_ms=300.0, estimated_p95_itl_ms=20.0)
+        higher_ttft = _plan(
+            replicas=2,
+            estimated_hourly_cost=28.0,
+            estimated_p95_ttft_ms=400.0,
+            estimated_p95_itl_ms=20.0,
+        )
+        assert (
+            _describe_tradeoff(rec, higher_ttft) == "higher cost, higher TTFT"
+        )
 
     def test_describe_tradeoff_less_headroom(self):
         """回归: 备选 headroom 更低且成本/延迟持平时不得误写 similar profile。"""
         rec = _plan(replicas=2, estimated_capacity_headroom=0.4)
         worse = _plan(replicas=2, estimated_capacity_headroom=0.2)
         assert _describe_tradeoff(rec, worse) == "less headroom"
+
+    def test_describe_tradeoff_mixed_latency_directions(self):
+        """回归: TTFT 更低但 ITL 更高时不得一笔带过写成 lower latency.
+
+        备选 batch 上限更大的典型形态就是「TTFT 更低（排队波次更少）但 ITL 更高
+        （单批更大）」：旧实现只比较 TTFT，备选表会写 lower latency，与备选逐
+        token 更慢的事实相反——读者按这句话选型会直接损害解码 SLO。
+        """
+        rec = _plan(
+            replicas=2, estimated_p95_ttft_ms=400.0, estimated_p95_itl_ms=15.0
+        )
+        mixed = _plan(
+            replicas=2,
+            estimated_p95_ttft_ms=300.0,
+            estimated_p95_itl_ms=45.0,
+        )
+        assert _describe_tradeoff(rec, mixed) == "lower TTFT, higher ITL"
+        assert _describe_tradeoff(mixed, rec) == "higher TTFT, lower ITL"
+
+    def test_describe_tradeoff_itl_only_direction(self):
+        """对照: TTFT 相同、ITL 单独更差时也要写 higher ITL，而非沉默。"""
+        rec = _plan(replicas=2, estimated_p95_itl_ms=15.0)
+        worse_itl = _plan(replicas=2, estimated_p95_itl_ms=45.0)
+        assert _describe_tradeoff(rec, worse_itl) == "higher ITL"
+
+    def test_describe_tradeoff_same_direction_latency(self):
+        """对照: TTFT 与 ITL 同向时仍用概括词 lower/higher latency。"""
+        rec = _plan(
+            replicas=2, estimated_p95_ttft_ms=400.0, estimated_p95_itl_ms=30.0
+        )
+        better = _plan(
+            replicas=2, estimated_p95_ttft_ms=300.0, estimated_p95_itl_ms=15.0
+        )
+        assert _describe_tradeoff(rec, better) == "lower latency"
 
 
 class TestReconcileReporter:

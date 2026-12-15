@@ -494,17 +494,37 @@ def generate_plan_report(
 
 
 def _describe_tradeoff(recommended: DeploymentPlan, alternative: DeploymentPlan) -> str:
-    """描述备选方案相对于推荐方案的权衡."""
+    """描述备选方案相对于推荐方案的权衡.
+
+    延迟必须同时看 TTFT 和 ITL：备选的 batch 上限更大时典型表现为「TTFT 更低
+    （排队波次更少）但 ITL 更高（单批更大）」，只拿 TTFT 当作「lower latency」
+    会在同一张表里既说它延迟更低、又（在推荐方案上下文里）回避它逐 token 更慢
+    的事实。两项同向时仍可用概括词；混合时必须拆开写。
+    """
     parts = []
     if alternative.estimated_hourly_cost > recommended.estimated_hourly_cost:
         parts.append("higher cost")
     elif alternative.estimated_hourly_cost < recommended.estimated_hourly_cost:
         parts.append("lower cost")
 
-    if alternative.estimated_p95_ttft_ms < recommended.estimated_p95_ttft_ms:
+    ttft_lower = alternative.estimated_p95_ttft_ms < recommended.estimated_p95_ttft_ms
+    ttft_higher = alternative.estimated_p95_ttft_ms > recommended.estimated_p95_ttft_ms
+    itl_lower = alternative.estimated_p95_itl_ms < recommended.estimated_p95_itl_ms
+    itl_higher = alternative.estimated_p95_itl_ms > recommended.estimated_p95_itl_ms
+    if ttft_lower and itl_lower:
         parts.append("lower latency")
-    elif alternative.estimated_p95_ttft_ms > recommended.estimated_p95_ttft_ms:
+    elif ttft_higher and itl_higher:
         parts.append("higher latency")
+    elif ttft_lower or ttft_higher or itl_lower or itl_higher:
+        # 方向混合或只有单侧差异：逐项写，不用「latency」一笔带过
+        if ttft_lower:
+            parts.append("lower TTFT")
+        elif ttft_higher:
+            parts.append("higher TTFT")
+        if itl_lower:
+            parts.append("lower ITL")
+        elif itl_higher:
+            parts.append("higher ITL")
 
     if (
         alternative.estimated_capacity_headroom
