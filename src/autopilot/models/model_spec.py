@@ -25,7 +25,13 @@ def _parse_param_count_billion(value: str) -> float:
         raise ValueError(
             f"无法解析参数量: {value!r}（应形如 '32B'、'0.5B' 或 '32'）"
         )
-    return float(m.group(1))
+    billion = float(m.group(1))
+    if billion <= 0:
+        raise ValueError(
+            f"参数量必须为正数: {value!r}（0 参数模型物理不存在，"
+            "按 0 估算会让所有候选显存虚宽、置信度虚高）"
+        )
+    return billion
 
 
 class ModelSpec(BaseModel):

@@ -674,6 +674,12 @@ class TestModelSpecParameterCount:
         with pytest.raises(ValidationError):
             self._make(parameter_count=bad)
 
+    @pytest.mark.parametrize("bad", ["0B", "0", "0.0B"])
+    def test_zero_param_count_rejected(self, bad):
+        """回归: 0 参数模型物理不存在，按 0 估算会让所有候选显存虚宽."""
+        with pytest.raises(ValidationError):
+            self._make(parameter_count=bad)
+
     def test_unknown_field_rejected(self):
         """回归: 字段名拼写偏差（num_layer）会被静默忽略并回退默认，应加载期拒绝."""
         with pytest.raises(ValidationError):
