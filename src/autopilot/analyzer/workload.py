@@ -127,10 +127,17 @@ def _compute_time_pattern(
         }
 
     window_s = window_ms / 1000.0
-    # 仅使用被 [min_ts, max_ts] 完整覆盖的桶，避免首/末部分桶被低估为“谷值”
+    # 仅使用被 [min_ts, max_ts] 完整覆盖的桶，避免首/末部分桶被低估为“谷值”。
+    # 必须枚举区间内**全部**桶 id（defaultdict 只物化非空桶），中间完全空闲的
+    # 窗口（0 请求）是真实观测值（0 RPS），不是缺失数据——漏掉它会把含停机
+    # 空洞的流量误判为「样本不足、无时间模式」。
+    counts: defaultdict[int, int] = defaultdict(int)
+    for ts in timestamps:
+        counts[ts // window_ms] += 1
+
     rps_values = [
-        count / window_s
-        for bucket_id, count in buckets.items()
+        counts.get(bucket_id, 0) / window_s
+        for bucket_id in range(min_ts // window_ms, max_ts // window_ms + 1)
         if bucket_id * window_ms >= min_ts
         and (bucket_id + 1) * window_ms <= max_ts
     ]

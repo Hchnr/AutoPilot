@@ -188,6 +188,35 @@ class TestWorkloadAnalyzer:
         assert result.has_time_pattern is True
         assert result.peak_window_rps > result.valley_window_rps
 
+    def test_time_pattern_empty_middle_bucket_detected(self):
+        """回归: 中间完全空闲的窗口（0 请求）是真实观测值，不是缺失数据.
+
+        defaultdict 只物化非空桶，早期实现按 ``buckets.items()`` 遍历，会把
+        完整覆盖区间内计数为 0 的中间桶整桶丢掉，使含停机空洞的流量被误判为
+        「样本不足、无时间模式」。
+        """
+        W = 300_000
+        base = (1_700_000_000_000 // W) * W  # 桶对齐起点
+        records = []
+        for bucket, n in enumerate((10, 0, 10)):
+            for i in range(n):
+                records.append(
+                    TrafficRecord(
+                        timestamp_ms=base + bucket * W + i * 1000,
+                        input_tokens=100,
+                        output_tokens=50,
+                    )
+                )
+        # 末尾补一条开启下一桶，使第 2 个桶被判定为完整覆盖
+        records.append(
+            TrafficRecord(
+                timestamp_ms=base + 3 * W, input_tokens=100, output_tokens=50
+            )
+        )
+        result = _compute_time_pattern(records)
+        assert result["has_time_pattern"] is True
+        assert result["valley_window_rps"] == 0.0
+
     def test_time_pattern_partial_bucket_not_valley(self):
         """验证: 首/末部分桶不被误判为谷值（改用绝对对齐 + 固定窗口时长后）.
 
