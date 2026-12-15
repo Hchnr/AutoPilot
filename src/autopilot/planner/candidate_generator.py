@@ -283,6 +283,18 @@ def generate_candidates(
                                 )
                             )
 
+                            # 流量 token 全为零（或 99%+ 请求 token 为 0 使 P99 退化为
+                            # 0）时上下文长度为 0：KV cache、显存峰值与并发上限全部
+                            # 失去意义（按 0 token 会「装下」无穷并发），且
+                            # kv_sizing_context_tokens 的 ge=1 校验会以裸 pydantic
+                            # 错误崩溃，用户看不出根因在 traffic。在计算处直接拒绝。
+                            if context_len < 1:
+                                raise ValueError(
+                                    "流量的 P99 上下文长度为 0（input_tokens/output_tokens"
+                                    " 全为零或几乎全为零），无法估算 KV cache 与并发上限；"
+                                    "请检查 traffic.jsonl 的 token 字段是否真实"
+                                )
+
                             # 并发上限按显存收敛：放不下就压低 max_num_seqs，
                             # 而不是把整个组合丢掉（否则会误报「无可行方案」）
                             fitted = _fit_max_num_seqs(

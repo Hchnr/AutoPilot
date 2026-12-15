@@ -1239,6 +1239,28 @@ class TestCliErrors:
         assert "supported_precisions" in result.output
         assert "Traceback" not in result.output
 
+    def test_zero_token_traffic_reports_clear_error(self, tmp_path):
+        """回归: 流量 token 全为零时报清晰中文诊断，而非裸 pydantic 校验错误.
+
+        input_tokens/output_tokens 的合法域含 0，全零流量能把 P99 上下文压到 0，
+        kv_sizing_context_tokens 的 ge=1 校验此前会以「1 validation error for
+        DeploymentPlan」崩溃，运维看不出根因在 traffic 的 token 字段。
+        """
+        traffic_path = tmp_path / "traffic.jsonl"
+        traffic_path.write_text(
+            '{"timestamp_ms": 1735732800000, "input_tokens": 0, "output_tokens": 0}\n'
+            '{"timestamp_ms": 1735732860000, "input_tokens": 0, "output_tokens": 0}\n'
+        )
+
+        args = _plan_args(str(tmp_path / "plan"))
+        args[args.index("--traffic") + 1] = str(traffic_path)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code != 0
+        assert "P99 上下文长度为 0" in result.output
+        assert "traffic.jsonl" in result.output
+        assert "Traceback" not in result.output
+        assert "validation error" not in result.output
+
     def test_unmatched_profiles_points_at_missing_calibration(self, tmp_path):
         """回归: 画像一条都匹配不上时，无解报错要指出结论建立在默认画像上."""
         profiles_path = tmp_path / "profiles.yaml"
