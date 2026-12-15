@@ -1,6 +1,8 @@
 """Reconciler 决策引擎测试."""
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -29,6 +31,8 @@ from autopilot.reconciler.state import (
     window_index,
 )
 from autopilot.reporter.reconcile_reporter import generate_reconcile_report
+
+SRC_DIR = str(Path(__file__).resolve().parent.parent / "src")
 
 
 @pytest.fixture
@@ -1418,6 +1422,34 @@ class TestReconcileStateLoading:
         """
         (tmp_path / "reconcile_state.json").write_bytes(b"\xff\xfe\x00\x01")
         assert load_last_action_window(tmp_path) is None
+
+    def test_concurrent_writers_do_not_steal_shared_tmp(self, tmp_path):
+        """回归: 并发写同一目录时唯一临时文件名应消除 replace 竞态.
+
+        此前临时文件固定为 reconcile_state.json.tmp：进程 A 的 replace 会把
+        进程 B 正在写的临时文件移走，B 随即报 ENOENT 写入失败。改为带进程号
+        的唯一文件名后，多进程并发写全部成功且最终文件始终是有效 JSON。
+        """
+        script = (
+            "import sys; sys.path.insert(0, %r); "
+            "from autopilot.reconciler.state import save_last_action_window; "
+            "save_last_action_window(%r, 1, '2026-06-20T10:00:00Z')"
+        )
+        procs = [
+            subprocess.Popen(
+                [sys.executable, "-c", script % (str(SRC_DIR), str(tmp_path))],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for _ in range(8)
+        ]
+        for p in procs:
+            _, err = p.communicate()
+            assert p.returncode == 0, err
+        snapshot = load_state(tmp_path)
+        assert snapshot == StateSnapshot(last_action_window=1)
+        assert [f.name for f in tmp_path.iterdir()] == ["reconcile_state.json"]
 
     def test_state_path_is_directory_raises_value_error(self, tmp_path):
         """回归: 状态文件路径被外部创建为目录时，写入应抛 ValueError 而非

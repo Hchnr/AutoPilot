@@ -8,6 +8,7 @@
 """
 
 import json
+import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -89,16 +90,20 @@ def save_last_action_window(
     外部创建为目录（或目录不可写），``replace`` 会抛 ``IsADirectoryError``/
     ``PermissionError`` 裸 traceback 而非友好提示。此处与 orchestrator 的
     原子写入保持一致的错误处理口径。
+    临时文件名带上进程号：若多个 reconcile 进程写同一目录，共享的固定
+    ``.tmp`` 路径会让先完成的 ``replace`` 把另一进程的临时文件移走，
+    后者随即报 ENOENT 写入失败；唯一文件名从根上消除这一竞态。
     """
     path = Path(output_dir) / STATE_FILENAME
     payload = {
         "last_action_window": last_action_window,
         "last_action_timestamp": timestamp,
     }
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(path)
     except OSError as e:
+        tmp.unlink(missing_ok=True)
         raise ValueError(f"写入跨周期状态文件失败: {path}: {e}") from e
