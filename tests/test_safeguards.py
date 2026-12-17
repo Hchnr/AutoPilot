@@ -46,6 +46,30 @@ class TestSafeguards:
         assert engine.is_allowed(_make_action()) is False
         assert engine.blocked_by_cooldown is True
 
+    def test_cooldown_records_blocked_action(self):
+        """回归: 被冷却压制的候选动作须被记录，供报告披露压的是什么.
+
+        只置布尔位的话，报告只能说「有信号被压制」——运维不知道被压的是扩容
+        还是降并发、幅度多少，无法判断是否需要人工提前执行同样的变更。
+        """
+        engine = SafeguardEngine(
+            cooldown_windows=3, last_action_window=8, current_window=10
+        )
+        action = _make_action()
+        assert engine.is_allowed(action) is False
+        assert engine.blocked_action is action
+
+    def test_cooldown_blocked_action_keeps_first_candidate(self):
+        """回归: 多个候选被压制时记录第一个（优先级最高的）."""
+        engine = SafeguardEngine(
+            cooldown_windows=3, last_action_window=8, current_window=10
+        )
+        first = _make_action()
+        second = _make_action()
+        assert engine.is_allowed(first) is False
+        assert engine.is_allowed(second) is False
+        assert engine.blocked_action is first
+
     def test_cooldown_flag_not_set_when_allowed(self):
         """对照: 冷却期满、操作被允许时不得置位 blocked_by_cooldown."""
         engine = SafeguardEngine(

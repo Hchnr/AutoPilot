@@ -343,11 +343,20 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
     if analysis.get("cooldown_blocked"):
         # 有信号触发但被冷却期压制：不能声称「在可接受范围内」，
         # 否则同一条违反 SLO 的 telemetry 第二次会被误报为部署健康。
+        # 被压制的建议一并披露：运维需要知道压的是什么才能决定是否人工执行。
+        blocked = analysis.get("cooldown_blocked_action")
+        detail = ""
+        if isinstance(blocked, dict) and blocked.get("action"):
+            detail = (
+                f" Suppressed suggestion: `{blocked['action']}` "
+                f"({blocked.get('field')} {blocked.get('from_value')} -> "
+                f"{blocked.get('to_value')})."
+            )
         notes.append(
             "**Action suppressed by cooldown.** A signal triggered a change, "
             "but it falls within the post-action cooldown window; the "
             "suggested action will be reconsidered in a later cycle. This is "
-            "not a statement that the deployment is healthy.\n"
+            "not a statement that the deployment is healthy." + detail + "\n"
         )
     if analysis.get("error_rate_elevated"):
         # 高错误率多为应用层/上游问题，没有安全的自动配置操作，但绝不能静默：

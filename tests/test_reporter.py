@@ -895,6 +895,31 @@ class TestReconcileReporter:
         assert "No action needed" not in report
         assert "suppressed by cooldown" in report
 
+    def test_cooldown_discloses_suppressed_action_detail(self):
+        """回归: 冷却披露须包含被压制建议的内容（动作与参数变化）.
+
+        只说「有信号被压制」不说压的是什么，运维无法判断是否需要人工提前
+        执行同样的变更。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 6,
+                "cooldown_blocked": True,
+                "cooldown_blocked_action": {
+                    "action": "scale_replicas",
+                    "field": "replicas",
+                    "from_value": 1,
+                    "to_value": 2,
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "suppressed by cooldown" in report
+        assert "scale_replicas" in report
+        assert "replicas 1 -> 2" in report
+
     def test_elevated_error_rate_not_reported_as_healthy(self):
         """回归: 延迟正常但错误率偏高时，不得声称「在可接受范围内」.
 

@@ -371,6 +371,17 @@ def reconcile_workflow(
     # 否则同一条 SLO 违反的 telemetry 第二次 reconcile 会被误报为部署健康。
     if not actions and safeguard.blocked_by_cooldown:
         analysis["cooldown_blocked"] = True
+        # 被压制的建议动作一并写入摘要供报告披露：只说「有信号被压制」而不说
+        # 压的是什么（扩容还是降并发、幅度多少），运维无法判断是否需要人工
+        # 提前执行同样的变更。
+        blocked = safeguard.blocked_action
+        if blocked is not None:
+            analysis["cooldown_blocked_action"] = {
+                "action": blocked.action,
+                "field": blocked.field,
+                "from_value": blocked.from_value,
+                "to_value": blocked.to_value,
+            }
     # 错误率异常（即使延迟/SLO 正常）：延迟指标健康不代表服务健康，37% 请求
     # 失败却被报「在可接受范围内」会误导运维。不自动产出配置操作，仅标记供
     # 输出层如实提示需人工排查（高错误率多源于应用层/上游故障）。
