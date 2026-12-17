@@ -314,6 +314,7 @@ UNRESOLVED_SIGNAL_KEYS: tuple[str, ...] = (
     "cooldown_blocked",
     "kv_high_unactionable",
     "kv_high_rising",
+    "kv_dtype_quality_blocked",
     "low_util_unactionable",
     "low_util_blocked_by_kv",
     "pending_ttft_violations",
@@ -404,6 +405,23 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             "memory pressure. Watch capacity headroom; consider scaling out "
             "or moving to a larger-memory pool manually. This is not a "
             "statement that the deployment is healthy.\n"
+        )
+    blocked_quality = analysis.get("kv_dtype_quality_blocked")
+    if blocked_quality:
+        # KV 偏高本可切 fp8 缓解，但用户在 slo.yaml 声明的 minimum_quality_retention
+        # 高于 fp8 的质量保持率：plan 侧不会推荐 fp8 方案，reconcile 也不应替用户
+        # 接受他已显式拒绝的质量损失。静默跳过会让「KV 已 92%」被误报为健康，
+        # 所以这里如实披露被约束拦下的事实与两个数值，供人工权衡。
+        notes.append(
+            f"**KV cache utilization high, but switching to fp8 is blocked by the "
+            f"quality constraint.** The declared `minimum_quality_retention` "
+            f"({blocked_quality.get('minimum_quality_retention', 0)}) is stricter "
+            f"than fp8 KV cache quality retention "
+            f"({blocked_quality.get('fp8_quality_retention', 0)}), so no dtype "
+            "change is applied. Watch capacity headroom; if memory pressure "
+            "matters more than the extra quality, relax the constraint or move "
+            "to a larger-memory pool manually. This is not a statement that the "
+            "deployment is healthy.\n"
         )
     if analysis.get("low_util_unactionable"):
         # 低利用但副本数已为 1：无法缩容，不能声称部署健康（成本信号仍在）。

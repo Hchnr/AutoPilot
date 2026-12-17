@@ -717,9 +717,29 @@ class TestCli:
         assert "cooldown_blocked" in UNRESOLVED_SIGNAL_KEYS
         assert "kv_high_unactionable" in UNRESOLVED_SIGNAL_KEYS
         assert "load_beyond_plan" in UNRESOLVED_SIGNAL_KEYS
+        assert "kv_dtype_quality_blocked" in UNRESOLVED_SIGNAL_KEYS
         # 与 reporter 侧函数等价：任一键命中时两者同判 True
         summary = {k: {"x": 1} for k in UNRESOLVED_SIGNAL_KEYS}
         assert _has_unresolved_non_error_signal(summary) is True
+
+    def test_quality_blocked_kv_notice(self, capsys):
+        """回归: 切 fp8 被质量约束拦下时，CLI 须披露而非说「无需调整」.
+
+        plan 侧 0.999 约束下永远不推荐 fp8 方案，reconcile 被同一约束拦下切换后
+        零操作：CLI 此前照打「无需调整：当前部署在可接受范围内」，KV 偏高的容量
+        信号被误报为健康。
+        """
+        summary = {
+            "kv_dtype_quality_blocked": {
+                "minimum_quality_retention": 0.999,
+                "fp8_quality_retention": 0.998,
+            },
+        }
+        assert _echo_unresolved_signals(summary, has_actions=False) is True
+        out = capsys.readouterr().out
+        assert "质量约束" in out
+        assert "0.999" in out
+        assert "无需调整" not in out
 
     def test_reconcile_error_rate_does_not_mask_kv_risk(self, tmp_path):
         """回归: 错误率偏高时不得吞掉「KV 偏高且无自动缓解手段」的容量风险.

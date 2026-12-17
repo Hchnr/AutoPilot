@@ -417,6 +417,19 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
             "必要时人工评估扩容或更换更大显存的 GPU 池。"
         )
         noticed = True
+    quality_blocked = summary.get("kv_dtype_quality_blocked")
+    if quality_blocked:
+        # plan 侧被质量约束淘汰的 fp8，reconcile 同样不切：披露被拦下的事实，
+        # 否则 KV 偏高却无任何提示，会被误读为部署健康。
+        click.echo(
+            f"⚠️ KV cache 利用率持续偏高，但切 fp8 被 slo.yaml 的质量约束拦下："
+            f"声明的 minimum_quality_retention "
+            f"（{quality_blocked.get('minimum_quality_retention', 0)}）高于 fp8 KV "
+            f"的质量保持率（{quality_blocked.get('fp8_quality_retention', 0)}），"
+            "本次未切换 dtype：请关注容量风险；若显存压力比这点质量损失更重要，"
+            "可放宽约束或人工换更大显存的 GPU 池。"
+        )
+        noticed = True
     rising = summary.get("kv_high_rising")
     if rising:
         # 最近窗口越线、均值未达标：不做 dtype 切换，但也绝不能说「可接受」。

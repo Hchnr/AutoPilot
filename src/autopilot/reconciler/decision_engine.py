@@ -12,7 +12,10 @@ from autopilot.models.slo import (
     SloConstraints,
 )
 from autopilot.models.telemetry import TelemetryRecord
-from autopilot.planner.candidate_generator import MIN_MAX_NUM_SEQS
+from autopilot.planner.candidate_generator import (
+    KV_DTYPE_QUALITY_RETENTION,
+    MIN_MAX_NUM_SEQS,
+)
 from autopilot.reconciler.safeguards import SafeguardEngine
 from autopilot.reconciler.state import window_index
 
@@ -282,16 +285,33 @@ def decide_actions(
     current_kv_bytes = KV_DTYPE_BYTES.get(_effective_kv_dtype(plan), 2.0)
     if avg_kv > KV_CACHE_HIGH_THRESHOLD:
         if current_kv_bytes > _FP8_KV_BYTES:
-            candidates.append(
-                ReconcileAction(
-                    action="change_kv_cache_dtype",
-                    field="kv_cache_dtype",
-                    from_value=plan.kv_cache_dtype,
-                    to_value="fp8",
-                    reason=f"KV cache utilization high ({avg_kv:.0%}), switching to fp8 KV cache to save memory",
-                    confidence=0.75,
-                )
+            # 质量约束一致性：plan 侧候选生成会按 minimum_quality_retention 过滤
+            # fp8 KV 候选（KV_DTYPE_QUALITY_RETENTION），用户声明 0.999 时 planner
+            # 永远不会推荐 fp8 方案；若 reconcile 在 KV 偏高时无视同一约束把
+            # dtype 切到 fp8，就等于替用户接受了一个他已显式拒绝的质量损失。
+            # 此处与 planner 用同一系数表判定，被约束拦下时显式披露而非静默跳过。
+            fp8_retention = KV_DTYPE_QUALITY_RETENTION["fp8"]
+            min_quality = (
+                constraints.minimum_quality_retention
+                if constraints is not None
+                else None
             )
+            if min_quality is not None and min_quality > fp8_retention:
+                analysis["kv_dtype_quality_blocked"] = {
+                    "minimum_quality_retention": min_quality,
+                    "fp8_quality_retention": fp8_retention,
+                }
+            else:
+                candidates.append(
+                    ReconcileAction(
+                        action="change_kv_cache_dtype",
+                        field="kv_cache_dtype",
+                        from_value=plan.kv_cache_dtype,
+                        to_value="fp8",
+                        reason=f"KV cache utilization high ({avg_kv:.0%}), switching to fp8 KV cache to save memory",
+                        confidence=0.75,
+                    )
+                )
         else:
             # 生效 KV dtype 已是最低占用（见上方判定），本轮无法再切 dtype。
             # 「无自动缓解手段」的结论要等候选列表成型后再下（见下方统一置位），

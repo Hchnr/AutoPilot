@@ -1138,6 +1138,41 @@ class TestDecisionPriority:
         assert actions[0].action == "change_kv_cache_dtype"
         assert actions[0].to_value == "fp8"
 
+    def test_quality_constraint_blocks_kv_fp8_switch(self):
+        """回归: minimum_quality_retention 高于 fp8 保持率时不得切 KV dtype.
+
+        plan 侧候选生成按 minimum_quality_retention 过滤 fp8 KV 候选，用户声明
+        0.999 时 planner 永远不会推荐 fp8 方案；reconcile 此前却无视同一约束把
+        KV dtype 切到 fp8——替用户接受他已显式拒绝的质量损失。修复后与 planner
+        用同一系数表判定：被拦下时置 kv_dtype_quality_blocked 供输出层披露。
+        """
+        plan = _build_plan(precision="bf16", kv_cache_dtype="bf16")
+        telemetry = _make_telemetry(count=1, kv_util=0.92)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(minimum_quality_retention=0.999)
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert all(a.action != "change_kv_cache_dtype" for a in actions)
+        assert analysis["kv_dtype_quality_blocked"]["minimum_quality_retention"] == 0.999
+        assert analysis["kv_dtype_quality_blocked"]["fp8_quality_retention"] == 0.998
+        # KV 偏高且切 dtype 被拦后无其他缓解手段 → 协同置位不可执行标记
+        assert analysis.get("kv_high_unactionable") is True
+
+    def test_quality_constraint_below_fp8_retention_allows_switch(self):
+        """验证: minimum_quality_retention ≤ fp8 保持率时切换照常放行.
+
+        边界对齐：约束 0.996 低于 fp8 的 0.998 → 不拦截；0.998 等值 → 也不拦截
+        （约束只拒绝「比 fp8 更严格」的声明）。
+        """
+        plan = _build_plan(precision="bf16", kv_cache_dtype="bf16")
+        for q in (0.996, 0.998):
+            telemetry = _make_telemetry(count=1, kv_util=0.92)
+            analysis = analyze_telemetry(telemetry)
+            constraints = SloConstraints(minimum_quality_retention=q)
+            actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+            assert len(actions) == 1, q
+            assert actions[0].action == "change_kv_cache_dtype", q
+            assert "kv_dtype_quality_blocked" not in analysis, q
+
 
 class TestErrorRateHealth:
     """错误率健康判定：延迟正常但错误率高时不得声称部署健康."""

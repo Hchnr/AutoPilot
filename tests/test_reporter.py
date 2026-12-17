@@ -1004,6 +1004,30 @@ class TestReconcileReporter:
         assert "No action needed" not in report
         assert "single replica" in report
 
+    def test_kv_dtype_quality_blocked_not_reported_as_healthy(self):
+        """回归: 切 fp8 被质量约束拦下时，decision_log 必须披露而非保持沉默.
+
+        reconcile 被约束拦下切换后零操作，输出层此前照写「No action needed /
+        within acceptable parameters」——KV 偏高的活跃容量信号被误报为健康。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 5,
+                "kv_dtype_quality_blocked": {
+                    "minimum_quality_retention": 0.999,
+                    "fp8_quality_retention": 0.998,
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "within acceptable parameters" not in report
+        assert "No action needed" not in report
+        assert "blocked by the quality constraint" in report
+        assert "minimum_quality_retention" in report
+        assert "0.999" in report
+
     def test_both_unactionable_flags_both_reported(self):
         """回归: 两个 unactionable 标记同时置位时，两条提示都必须输出.
 
