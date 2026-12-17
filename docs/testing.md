@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 663 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 664 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -374,6 +374,7 @@ python -m mypy  # 类型检查门禁
 | `test_concurrency_line_states_serving_time_assumption` / `test_unverified_assumptions_disclose_per_token_serving_time`（test_reporter） | 并发数字旁必须写明「按 20ms decode + 0.5ms prefill 假设推得」，`## Unverified Assumptions` 必须说明该假设同时决定 `max_num_seqs`（并发 × 1.5）以及真实延迟更高时批量与并发都会更大 |
 | `test_kv_critical_batch_reduction_is_not_labelled_unactionable`（test_reconciler） | KV 96% + fp8 权重（auto ≡ fp8，已是最低占用）时产出 `max_num_seqs 128 → 96`，该建议本身降 KV 占用，因此不得置 `kv_high_unactionable`、`decision_log.md` 也不得出现 `no automated relief available`（此前两者同屏自相矛盾） |
 | `test_oom_reduction_never_goes_below_planner_floor`（test_reconciler）+ `test_invariants` 中的 `adjust_max_num_seqs` 断言 | 降批量建议不得低于 `MIN_MAX_NUM_SEQS`（=16，与规划器同源）：OOM 分支曾硬编码下限 8，把 `max_num_seqs=16` 降到 9，而规划器不会产出 <16 的配置，下一轮 plan 又抬回去 → OOM→9→16→OOM 震荡；已在下限时应升级为降 KV 精度/换池（与 KV 临界分支一致） |
+| `test_quality_constraint_reroutes_floor_relief_to_pool_switch`（test_reconciler） | OOM / KV 临界 + 并发在下限的显存兜底链（切 fp8 → 换池）同样受 `minimum_quality_retention` 约束：plan 侧 0.999 约束下永远不会推荐 fp8 方案，`_memory_relief_action` 此前却无视同一约束切 fp8。修复后约束更严时跳过 dtype 切换直接落到换池兜底（缓解手段换一档，兜底链不断），reason 披露被拦；约束 ≤0.998 照常切 dtype |
 | `test_quality_constraint_blocks_kv_fp8_switch` / `test_quality_constraint_below_fp8_retention_allows_switch`（test_reconciler）+ `test_kv_dtype_quality_blocked_not_reported_as_healthy`（test_reporter）+ `test_quality_blocked_kv_notice`（test_cli） | reconcile 切 fp8 KV 须与 plan 侧候选过滤同判 `minimum_quality_retention`：plan 侧 0.999 约束下永远不会推荐 fp8 方案，reconcile 此前却无视同一约束把 KV dtype 切到 fp8——替用户接受他已显式拒绝的质量损失。修复后约束更严（>0.998）时拦下切换、置 `kv_dtype_quality_blocked` 披露两个数值并进未解决信号键集（CLI 与 decision_log 同口径，不再说「无需调整/可接受范围」）；约束 ≤0.998（含等值）照常放行 |
 | `test_model_yaml_quality_retention_is_rejected_loudly`（test_loader） | `minimum_quality_retention` 只能配在 `slo.yaml` 的 `constraints` 下：`ModelSpec` 曾保留一个同名但无人读取的字段（三个示例 model.yaml 也写着它），用户在 model.yaml 改值完全不生效，真正生效的是 slo.yaml（scenario_3 是 0.98）。字段已删除，写进 model.yaml 会在加载期报「不支持的字段」 |
 | `test_backends_yaml_default_args_is_rejected_loudly`（test_loader） | `BackendSpec.default_args` 曾自称「后端默认启动参数」，三个示例 backends.yaml 与 docs 示例都写着 `disable-log-requests: true` 之类的真实 flag，但 `src` 中无任何读取点：AutoPilot 不生成启动命令，用户设的值既不生效、也不在产物留痕、更无告警。字段已删除，写进 backends.yaml 会在加载期报「不支持的字段」 |

@@ -692,6 +692,54 @@ class TestDecisionPriority:
         assert actions[0].action == "change_kv_cache_dtype"
         assert actions[0].to_value == "fp8"
 
+    def test_quality_constraint_reroutes_floor_relief_to_pool_switch(self):
+        """回归: 质量约束拒绝 fp8 时，并发下限的显存兜底须降级为换池而非切 dtype.
+
+        OOM / KV 临界 + 并发在下限时，兜底链依次是切 fp8 → 换池。plan 侧 0.999
+        约束下永远不会推荐 fp8 方案；此前 _memory_relief_action 无视同一约束把
+        dtype 切到 fp8——替用户接受他已显式拒绝的质量损失。修复后跳过 dtype 切换
+        直接落到换池兜底（缓解手段换一档，兜底链不断），reason 披露被约束拦下。
+        """
+        plan = DeploymentPlan(
+            gpu_pool="h800",
+            gpu_type="H800-80GB",
+            backend="vllm",
+            replicas=1,
+            tensor_parallel=4,
+            pipeline_parallel=1,
+            precision="bf16",  # auto KV → bf16 (2B)，本可切 fp8
+            kv_cache_dtype="auto",
+            max_num_seqs=MIN_MAX_NUM_SEQS,
+            max_num_batched_tokens=8192,
+            enable_prefix_cache=True,
+            enable_chunked_prefill=True,
+        )
+        constraints = SloConstraints(minimum_quality_retention=0.999)
+        # KV 临界触发路径
+        telemetry = _make_telemetry(count=1, kv_util=0.97)
+        actions = decide_actions(
+            plan, telemetry, analyze_telemetry(telemetry), constraints=constraints
+        )
+        assert len(actions) == 1
+        assert actions[0].action == "change_gpu_pool"
+        assert actions[0].to_value == ""
+        assert "minimum_quality_retention" in actions[0].reason
+        assert "blocked by the declared minimum_quality_retention" in actions[0].reason
+        # OOM 触发路径同样降级
+        telemetry_oom = _make_telemetry(count=3, oom=2)
+        actions_oom = decide_actions(
+            plan, telemetry_oom, analyze_telemetry(telemetry_oom), constraints=constraints
+        )
+        assert len(actions_oom) == 1
+        assert actions_oom[0].action == "change_gpu_pool"
+        assert "minimum_quality_retention" in actions_oom[0].reason
+        # 约束不高于 fp8 保持率时照常切 dtype（放行边界不受影响）
+        relaxed = SloConstraints(minimum_quality_retention=0.99)
+        actions_ok = decide_actions(
+            plan, telemetry, analyze_telemetry(telemetry), constraints=relaxed
+        )
+        assert actions_ok[0].action == "change_kv_cache_dtype"
+
     def test_oom_reduction_never_goes_below_planner_floor(self):
         """回归: OOM 降批量不得低于规划器下限 MIN_MAX_NUM_SEQS.
 

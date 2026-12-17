@@ -179,6 +179,7 @@ def decide_actions(
                 _memory_relief_action(
                     plan,
                     reason=f"OOM detected ({total_oom} events)",
+                    constraints=constraints,
                 )
             )
 
@@ -204,7 +205,7 @@ def decide_actions(
             )
         else:
             candidates.append(
-                _memory_relief_action(plan, reason=critical_reason)
+                _memory_relief_action(plan, reason=critical_reason, constraints=constraints)
             )
 
     # 3. SLO 违反（用户可感知影响）
@@ -482,7 +483,11 @@ def _relieves_kv_pressure(action: ReconcileAction) -> bool:
     return action.action in ("change_kv_cache_dtype", "change_gpu_pool")
 
 
-def _memory_relief_action(plan: DeploymentPlan, reason: str) -> ReconcileAction:
+def _memory_relief_action(
+    plan: DeploymentPlan,
+    reason: str,
+    constraints: SloConstraints | None = None,
+) -> ReconcileAction:
     """并发已达下限时的显存缓解建议（降并发不可行时的兜底）.
 
     OOM / KV 临界本应通过降低 max_num_seqs 缓解，但并发已在下限无法再降。
@@ -490,10 +495,22 @@ def _memory_relief_action(plan: DeploymentPlan, reason: str) -> ReconcileAction:
     依次尝试更廉价的缓解手段：
     - 生效 KV dtype 每元素占用比 fp8 更多 → 切 fp8（中风险，重启短暂）
     - 否则升级为更换 GPU 池建议（高风险，需人工选定目标池）
+
+    切 fp8 同样受 ``minimum_quality_retention`` 约束（与 KV 偏高优化分支、
+    plan 侧候选过滤同判）：用户声明的质量约束高于 fp8 保持率时，跳过 dtype
+    切换直接落到换池兜底——缓解手段换一档，而不是替用户接受他已显式拒绝的
+    质量损失，兜底链也不会断。
     """
     effective_kv = _effective_kv_dtype(plan)
     current_kv_bytes = KV_DTYPE_BYTES.get(effective_kv, 2.0)
-    if current_kv_bytes > _FP8_KV_BYTES:
+    min_quality = (
+        constraints.minimum_quality_retention if constraints is not None else None
+    )
+    quality_allows_fp8 = (
+        min_quality is None
+        or min_quality <= KV_DTYPE_QUALITY_RETENTION["fp8"]
+    )
+    if current_kv_bytes > _FP8_KV_BYTES and quality_allows_fp8:
         return ReconcileAction(
             action="change_kv_cache_dtype",
             field="kv_cache_dtype",
@@ -505,19 +522,28 @@ def _memory_relief_action(plan: DeploymentPlan, reason: str) -> ReconcileAction:
             ),
             confidence=0.75,
         )
+    if current_kv_bytes > _FP8_KV_BYTES:
+        dtype_reason = (
+            f"{reason}; max_num_seqs already at floor, and switching to fp8 KV "
+            f"cache is blocked by the declared minimum_quality_retention "
+            f"({min_quality} > {KV_DTYPE_QUALITY_RETENTION['fp8']}), so a "
+            "larger-memory GPU pool is suggested instead"
+        )
+    else:
+        # 文案必须引用**生效** KV dtype：走到这里的原因是「每元素占用不高于 fp8」，
+        # 可能是 fp8、int8(1B) 或 int4(0.5B)。此前硬编码「already fp8」，在 int4/int8
+        # 场景会把当前 dtype 说错，误导人工判断部署真实状态。
+        dtype_reason = (
+            f"{reason}; max_num_seqs already at floor and KV cache dtype "
+            f"({effective_kv}) already at its lowest-overhead option, "
+            "suggesting a larger-memory GPU pool instead"
+        )
     return ReconcileAction(
         action="change_gpu_pool",
         field="gpu_pool",
         from_value=plan.gpu_pool,
         to_value="",
-        # 文案必须引用**生效** KV dtype：走到这里的原因是「每元素占用不高于 fp8」，
-        # 可能是 fp8、int8(1B) 或 int4(0.5B)。此前硬编码「already fp8」，在 int4/int8
-        # 场景会把当前 dtype 说错，误导人工判断部署真实状态。
-        reason=(
-            f"{reason}; max_num_seqs already at floor and KV cache dtype "
-            f"({effective_kv}) already at its lowest-overhead option, "
-            "suggesting a larger-memory GPU pool instead"
-        ),
+        reason=dtype_reason,
         confidence=0.60,
     )
 
