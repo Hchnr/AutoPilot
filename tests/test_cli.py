@@ -675,6 +675,36 @@ class TestCli:
         assert "184%" in out
         assert "延迟指标正常" not in out
 
+    def test_cooldown_notice_discloses_suppressed_action(self, capsys):
+        """回归: CLI 冷却提示须与 decision_log 一致，写明被压制的建议.
+
+        decision_log 已补「Suppressed suggestion: ...」披露，但 CLI 的中文
+        提示漏了同步：运维在终端只看到「检测到需调整的信号」，不知道被压的是
+        扩容还是降并发、幅度多少。
+        """
+        summary = {
+            "cooldown_blocked": True,
+            "cooldown_blocked_action": {
+                "action": "scale_replicas",
+                "field": "replicas",
+                "from_value": 1,
+                "to_value": 2,
+            },
+        }
+        assert _echo_unresolved_signals(summary, has_actions=False) is True
+        out = capsys.readouterr().out
+        assert "冷却期内" in out
+        assert "scale_replicas" in out
+        assert "replicas 1 -> 2" in out
+
+    def test_cooldown_notice_without_action_detail(self, capsys):
+        """对照: 旧产物摘要缺 cooldown_blocked_action 时提示不缺省报错."""
+        summary = {"cooldown_blocked": True}
+        assert _echo_unresolved_signals(summary, has_actions=False) is True
+        out = capsys.readouterr().out
+        assert "冷却期内" in out
+        assert "被压制建议" not in out
+
     def test_reconcile_error_rate_does_not_mask_kv_risk(self, tmp_path):
         """回归: 错误率偏高时不得吞掉「KV 偏高且无自动缓解手段」的容量风险.
 

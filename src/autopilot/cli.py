@@ -382,8 +382,19 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
     """
     noticed = False
     if summary.get("cooldown_blocked"):
+        # 与 decision_log 的披露口径一致：写明被压制的建议是什么，运维才能
+        # 判断是否需要人工提前执行同样的变更。
+        blocked = summary.get("cooldown_blocked_action")
+        detail = ""
+        if isinstance(blocked, dict) and blocked.get("action"):
+            detail = (
+                f"（被压制建议：{blocked['action']}，"
+                f"{blocked.get('field')} {blocked.get('from_value')} -> "
+                f"{blocked.get('to_value')}）"
+            )
         click.echo(
-            "检测到需调整的信号，但处于上次操作的冷却期内：本次不操作，后续周期重试。"
+            "检测到需调整的信号，但处于上次操作的冷却期内：本次不操作，"
+            f"后续周期重试。{detail}"
         )
         noticed = True
     if summary.get("error_rate_elevated"):
