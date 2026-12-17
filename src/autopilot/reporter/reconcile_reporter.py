@@ -308,6 +308,21 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
     return "\n".join(lines)
 
 
+#: 未解决的延迟 / 容量类信号键集（单一来源）：CLI 摘要与 decision_log 的
+#: 「延迟与 SLO 正常」前提判断共用这份清单，新增信号键只改这里。
+UNRESOLVED_SIGNAL_KEYS: tuple[str, ...] = (
+    "cooldown_blocked",
+    "kv_high_unactionable",
+    "kv_high_rising",
+    "low_util_unactionable",
+    "low_util_blocked_by_kv",
+    "pending_ttft_violations",
+    "pending_itl_violations",
+    "pending_low_util_windows",
+    "load_beyond_plan",
+)
+
+
 def _has_unresolved_non_error_signal(analysis: dict) -> bool:
     """除错误率外，是否还存在未解决的延迟 / 容量类信号.
 
@@ -316,17 +331,7 @@ def _has_unresolved_non_error_signal(analysis: dict) -> bool:
     3 窗确认阈值，因此不产出动作），此时若照旧写「延迟指标正常」，报告会与紧接
     着的「TTFT 违反 2 个窗口」自相矛盾。
     """
-    return bool(
-        analysis.get("cooldown_blocked")
-        or analysis.get("kv_high_unactionable")
-        or analysis.get("kv_high_rising")
-        or analysis.get("low_util_unactionable")
-        or analysis.get("low_util_blocked_by_kv")
-        or analysis.get("pending_ttft_violations")
-        or analysis.get("pending_itl_violations")
-        or analysis.get("pending_low_util_windows")
-        or analysis.get("load_beyond_plan")
-    )
+    return bool(any(analysis.get(k) for k in UNRESOLVED_SIGNAL_KEYS))
 
 
 def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:

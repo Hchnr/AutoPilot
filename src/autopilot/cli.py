@@ -13,6 +13,7 @@ from autopilot.reconciler.decision_engine import (
     CONSECUTIVE_WINDOWS_SCALE_UP,
 )
 from autopilot.reporter.plan_reporter import assumed_constraints, confidence_level
+from autopilot.reporter.reconcile_reporter import UNRESOLVED_SIGNAL_KEYS
 
 #: 置信度档位 → 终端摘要里的画像来源说明（与报告 Confidence 一节同口径）
 _CONFIDENCE_NOTES = {
@@ -359,18 +360,9 @@ def _has_unresolved_non_error_signal(summary: dict) -> bool:
 
     与 ``reconcile_reporter._has_unresolved_non_error_signal`` 口径必须一致：
     「延迟指标正常」是一句前提判断，只有其他信号都不成立时才为真。
+    键集从 reporter 导入共享常量，避免两份清单漏同步。
     """
-    return bool(
-        summary.get("cooldown_blocked")
-        or summary.get("kv_high_unactionable")
-        or summary.get("kv_high_rising")
-        or summary.get("low_util_unactionable")
-        or summary.get("low_util_blocked_by_kv")
-        or summary.get("pending_ttft_violations")
-        or summary.get("pending_itl_violations")
-        or summary.get("pending_low_util_windows")
-        or summary.get("load_beyond_plan")
-    )
+    return bool(any(summary.get(k) for k in UNRESOLVED_SIGNAL_KEYS))
 
 
 def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:

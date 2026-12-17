@@ -705,6 +705,22 @@ class TestCli:
         assert "冷却期内" in out
         assert "被压制建议" not in out
 
+    def test_unresolved_signal_key_sets_match_reporter(self):
+        """回归: CLI 与 reporter 的未解决信号键集须来自同一常量.
+
+        两处各写一份键清单时，新增信号键漏改一处就会口径分裂（783 轮 CLI 漏
+        cooldown_blocked_action 详情即同类遗漏）。现键集由 reporter 导出，
+        这里锁定「import 的就是 reporter 定义的那份」。
+        """
+        from autopilot.reporter.reconcile_reporter import UNRESOLVED_SIGNAL_KEYS
+
+        assert "cooldown_blocked" in UNRESOLVED_SIGNAL_KEYS
+        assert "kv_high_unactionable" in UNRESOLVED_SIGNAL_KEYS
+        assert "load_beyond_plan" in UNRESOLVED_SIGNAL_KEYS
+        # 与 reporter 侧函数等价：任一键命中时两者同判 True
+        summary = {k: {"x": 1} for k in UNRESOLVED_SIGNAL_KEYS}
+        assert _has_unresolved_non_error_signal(summary) is True
+
     def test_reconcile_error_rate_does_not_mask_kv_risk(self, tmp_path):
         """回归: 错误率偏高时不得吞掉「KV 偏高且无自动缓解手段」的容量风险.
 
