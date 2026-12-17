@@ -1,6 +1,7 @@
 """决策引擎 - 基于 Telemetry 分析生成调整操作."""
 
 import logging
+import math
 from collections.abc import Callable
 
 from autopilot.estimator.memory import KV_DTYPE_BYTES
@@ -43,8 +44,18 @@ LOAD_BEYOND_PLAN_FACTOR = 2.0
 
 
 def is_error_rate_elevated(analysis: dict) -> bool:
-    """分析摘要中的平均错误率是否已高到不应声称「部署健康」."""
+    """分析摘要中的平均错误率是否已高到不应声称「部署健康」.
+
+    均值经浮点求和/除法后可能与阈值相差 ~1e-17（例如 3 个精确 0.05 的窗口
+    平均出 0.05000000000000001），若直接用严格 > 比较，恰在阈值的错误率会被
+    伪触发为「Elevated error rate (5.0%)」——报告里的百分比与阈值相同，自相
+    矛盾。因此等值（在浮点误差内）视为未超过。
+    """
     avg_error_rate = float(analysis.get("errors", {}).get("avg_error_rate", 0.0))
+    if math.isclose(
+        avg_error_rate, ERROR_RATE_HEALTH_THRESHOLD, rel_tol=1e-12, abs_tol=1e-15
+    ):
+        return False
     return avg_error_rate > ERROR_RATE_HEALTH_THRESHOLD
 
 

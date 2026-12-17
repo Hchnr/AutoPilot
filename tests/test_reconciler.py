@@ -1146,6 +1146,30 @@ class TestErrorRateHealth:
         analysis = {"errors": {"avg_error_rate": 0.05}}
         assert is_error_rate_elevated(analysis) is False
 
+    def test_threshold_boundary_mean_float_error_not_flagged(self):
+        """回归: 均值浮点误差不得把恰在阈值的错误率伪触发为异常.
+
+        3 个精确 0.05 的窗口求平均得到 0.05000000000000001（比 0.05 大约
+        1.4e-17），直接用严格 > 比较会误报「Elevated error rate (5.0%)」，
+        与阈值数字自相矛盾。
+        """
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                p95_ttft_ms=200,
+                p95_itl_ms=20,
+                gpu_utilization=0.5,
+                kv_cache_utilization=0.5,
+                queue_depth=2,
+                request_rate=10.0,
+                error_rate=0.05,
+            )
+            for i in range(3)
+        ]
+        analysis = analyze_telemetry(telemetry)
+        assert analysis["errors"]["avg_error_rate"] > 0.05  # 浮点误差确实存在
+        assert is_error_rate_elevated(analysis) is False
+
     def test_high_error_rate_produces_no_config_action(self, current_plan):
         """高错误率不应产出自动配置操作（多为应用层/上游故障，改配置可能加重）."""
         telemetry = [
