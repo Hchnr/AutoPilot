@@ -408,12 +408,14 @@ def decide_actions(
 
     # 走到这里说明本次没有任何操作（含被守卫压制的情况）。若信号已出现但连续
     # 窗口数未达确认阈值，必须如实标记「确认中」：把 2 个连续违反窗口报成「部署
-    # 在可接受范围内」，等于用未确认的风险冒充健康。
-    if 0 < ttft_violations < CONSECUTIVE_WINDOWS_SCALE_UP:
+    # 在可接受范围内」，等于用未确认的风险冒充健康。已达阈值但动作被冷却/错误率
+    # 门禁压制的轮次同样写入——否则 streak 数只存在于被丢弃的 action.reason 里，
+    # 读者反而看不到违规已持续多久（与 1-2 窗场景的披露不对称）。
+    if ttft_violations > 0:
         analysis["pending_ttft_violations"] = ttft_violations
-    if 0 < itl_violations < CONSECUTIVE_WINDOWS_SCALE_UP:
+    if itl_violations > 0:
         analysis["pending_itl_violations"] = itl_violations
-    if 0 < consecutive_low < CONSECUTIVE_WINDOWS_SCALE_DOWN:
+    if consecutive_low > 0:
         analysis["pending_low_util_windows"] = consecutive_low
 
     return []

@@ -1743,6 +1743,73 @@ class TestWindowGranularity:
         assert "below the 3-window confirmation threshold" in report
         assert "No action needed" not in report
 
+    def test_confirmed_streak_survives_cooldown_suppression(self, current_plan):
+        """回归: 已达确认阈值但被冷却压制的轮次必须披露 streak 数.
+
+        达阈值时 streak 只存在于 action.reason 里；动作被冷却丢弃后若不补写
+        pending 键，读者反而看不到违规已持续多久（与 1-2 窗场景披露不对称）。
+        """
+        telemetry = self._records(
+            [
+                "2026-06-20T13:00:00Z",
+                "2026-06-20T13:05:00Z",
+                "2026-06-20T13:10:00Z",
+            ]
+        )
+        analysis = analyze_telemetry(telemetry)
+        window = window_index("2026-06-20T13:10:00Z")
+        guard = SafeguardEngine(
+            cooldown_windows=3, last_action_window=window, current_window=window
+        )
+        actions = decide_actions(
+            current_plan, telemetry, analysis, safeguard=guard
+        )
+        assert actions == []
+        assert analysis["pending_ttft_violations"] == 3
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=[],
+                analysis_summary=analysis,
+                current_plan=current_plan.model_dump(),
+            )
+        )
+        assert "TTFT SLO violated for 3 consecutive window(s)" in report
+        assert "no action was made this cycle" in report
+        assert "No action needed" not in report
+
+    def test_confirmed_low_util_streak_survives_suppression(self, current_plan):
+        """回归: 达缩容阈值但被冷却压制的轮次同样披露 streak 数."""
+        plan = current_plan
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T13:{5 * i:02d}:00Z",
+                request_rate=10.0,
+                queue_depth=0,
+                p95_ttft_ms=100,
+                p95_itl_ms=30,
+                gpu_utilization=0.10,
+                kv_cache_utilization=0.20,
+            )
+            for i in range(5)
+        ]
+        analysis = analyze_telemetry(telemetry)
+        window = window_index("2026-06-20T13:20:00Z")
+        guard = SafeguardEngine(
+            cooldown_windows=3, last_action_window=window, current_window=window
+        )
+        actions = decide_actions(plan, telemetry, analysis, safeguard=guard)
+        assert actions == []
+        assert analysis["pending_low_util_windows"] == 5
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=[],
+                analysis_summary=analysis,
+                current_plan=plan.model_dump(),
+            )
+        )
+        assert "GPU utilization low for 5 consecutive window(s)" in report
+        assert "no scale-down was made this cycle" in report
+
     def test_observed_load_far_above_plan_is_flagged(self, current_plan):
         """回归: 观测速率远超规划速率时必须声明「方案已过期」.
 

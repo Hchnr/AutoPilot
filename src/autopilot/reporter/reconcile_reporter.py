@@ -482,13 +482,24 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             "max_num_seqs or move to a larger-memory pool. This is not a statement "
             "that the deployment is healthy.\n"
         )
-    # 信号已出现但连续窗口数未达确认阈值：未确认 ≠ 健康。
+    # 信号已出现但没有对应动作：未达确认阈值（观察继续）与已达阈值但被压制
+    # （冷却/错误率门禁）都要如实披露——后者的 streak 数只存在于被丢弃的
+    # action.reason 里，若不在此处补披露，读者反而看不到违规已持续多久。
     for key, metric, need in (
         ("pending_ttft_violations", "TTFT", 3),
         ("pending_itl_violations", "ITL", 3),
     ):
         windows_seen = analysis.get(key, 0)
-        if windows_seen:
+        if not windows_seen:
+            continue
+        if windows_seen >= need:
+            notes.append(
+                f"**{metric} SLO violated for {windows_seen} consecutive "
+                f"window(s) (at or above the {need}-window confirmation "
+                "threshold), but no action was made this cycle.** This is not "
+                "a statement that the deployment is healthy.\n"
+            )
+        else:
             notes.append(
                 f"**{metric} SLO violated for {windows_seen} consecutive "
                 f"window(s), below the {need}-window confirmation threshold.** "
@@ -496,7 +507,14 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                 "statement that the deployment is healthy.\n"
             )
     pending_low = analysis.get("pending_low_util_windows", 0)
-    if pending_low:
+    if pending_low >= 5:
+        notes.append(
+            f"**GPU utilization low for {pending_low} consecutive window(s) "
+            f"(at or above the 5-window confirmation threshold), but no "
+            "scale-down was made this cycle.** This is not a statement that "
+            "the deployment is healthy.\n"
+        )
+    elif pending_low:
         notes.append(
             f"**GPU utilization low for {pending_low} consecutive window(s), "
             "below the 5-window confirmation threshold.** No scale-down this "

@@ -475,20 +475,36 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
             "请先降低 max_num_seqs 或换更大显存的池。"
         )
         noticed = True
-    # 信号已出现但连续窗口数未达确认阈值：既不能操作，也不能声称健康。
+    # 信号已出现但没有对应动作：未达确认阈值与已达阈值但被压制都要如实披露。
     for key, metric, need in (
         ("pending_ttft_violations", "TTFT", CONSECUTIVE_WINDOWS_SCALE_UP),
         ("pending_itl_violations", "ITL", CONSECUTIVE_WINDOWS_SCALE_UP),
     ):
         windows_seen = summary.get(key, 0)
-        if windows_seen:
+        if not windows_seen:
+            continue
+        if windows_seen >= need:
+            click.echo(
+                f"⚠️ 已连续 {windows_seen} 个窗口违反 {metric} SLO（已达 "
+                f"{need} 窗口确认阈值），但本次未执行任何操作"
+                "（可能被冷却期或错误率门禁压制）：请核对原因后再决定是否人工介入。"
+            )
+            noticed = True
+        else:
             click.echo(
                 f"⚠️ 已连续 {windows_seen} 个窗口违反 {metric} SLO，"
                 f"未达 {need} 窗口确认阈值：本次不操作，继续观察。"
             )
             noticed = True
     pending_low = summary.get("pending_low_util_windows", 0)
-    if pending_low:
+    if pending_low >= CONSECUTIVE_WINDOWS_SCALE_DOWN:
+        click.echo(
+            f"⚠️ 已连续 {pending_low} 个窗口 GPU 利用率偏低（已达 "
+            f"{CONSECUTIVE_WINDOWS_SCALE_DOWN} 窗口确认阈值），但本次未缩容"
+            "（可能被冷却期、错误率门禁或 KV 投影约束拦下）：请核对原因后再决定是否人工介入。"
+        )
+        noticed = True
+    elif pending_low:
         click.echo(
             f"已连续 {pending_low} 个窗口 GPU 利用率偏低，"
             f"未达 {CONSECUTIVE_WINDOWS_SCALE_DOWN} 窗口确认阈值：本次不缩容，继续观察。"
