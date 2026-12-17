@@ -1,5 +1,7 @@
 """Telemetry 分析器 - 分析线上指标趋势."""
 
+import math
+
 from autopilot.models.telemetry import TelemetryRecord
 
 # 趋势用前后两段均值比较，样本太少时比较没有意义（1 个窗口连前后段都切不出来，
@@ -88,8 +90,12 @@ def _trend(values: list[float]) -> str:
     if first_half <= 0:
         return "increasing" if second_half > 0 else "stable"
     ratio = second_half / first_half
-    if ratio > 1.15:
+    # 前后半段均值各经浮点求和/除法，比值可能与阈值相差 ~1e-16（例如前半均值
+    # 2.0、后半 2.3，数学精确比 1.15，浮点算出 1.1500000000000001）。直接用
+    # 严格比较会把「恰好等于阈值」伪判为趋势变化，而 trend 会被决策引擎消费
+    # （队列递增会改变扩容出口），故等值（浮点误差内）视为 stable。
+    if ratio > 1.15 and not math.isclose(ratio, 1.15, rel_tol=1e-12, abs_tol=1e-15):
         return "increasing"
-    elif ratio < 0.85:
+    elif ratio < 0.85 and not math.isclose(ratio, 0.85, rel_tol=1e-12, abs_tol=1e-15):
         return "decreasing"
     return "stable"

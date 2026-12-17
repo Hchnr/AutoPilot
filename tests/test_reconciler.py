@@ -469,6 +469,21 @@ class TestQueueDepthTrend:
         assert _trend([100.0, 200.0]) == "unknown"
         assert _trend([100.0, 200.0, 300.0]) == "increasing"
 
+    def test_trend_boundary_ratio_float_error_is_stable(self):
+        """回归: 前后半段均值比的浮点误差不得把恰在阈值的比例伪判为趋势.
+
+        n=5 时前半取 [1.0, 3.0]（均值 2.0），后半为 [0.9, 1.0, 5.0]（均值
+        2.3），数学精确比 23/20 = 1.15（严格 > 不触发），但浮点求和/除法算出
+        1.1500000000000001，直接比较会伪判 increasing——而 trend 会被决策
+        引擎消费（队列递增会改变扩容出口）。0.85 侧当前无伪触发实例，同测
+        锁定等值 stable 语义。
+        """
+        from autopilot.reconciler.analyzer import _trend
+
+        increasing_ratio = [1.0, 3.0, 0.9, 1.0, 5.0]
+        assert _trend(increasing_ratio) == "stable"
+        assert _trend([20.0, 20.0, 17.0, 17.0, 17.0]) == "stable"
+
     def test_analysis_marks_trend_unknown_when_windows_insufficient(self):
         """回归: 1-2 个窗口的分析结果里趋势字段不应出现 stable."""
         telemetry = _make_telemetry(count=2, ttft=900)
