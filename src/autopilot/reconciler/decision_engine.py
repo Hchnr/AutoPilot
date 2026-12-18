@@ -445,8 +445,16 @@ def decide_actions(
     # 自动手段能降低显存压力」就是假话。此前该标记在候选生成阶段无条件置位，
     # decision_log.md 会一边建议 max_num_seqs 128 → 96（降低 KV 占用），一边在
     # Unresolved Signals 声称 no automated relief available、建议人工扩容。
-    if avg_kv > KV_CACHE_HIGH_THRESHOLD and not any(
-        _relieves_kv_pressure(a) for a in candidates
+    if (
+        avg_kv > KV_CACHE_HIGH_THRESHOLD
+        and not any(_relieves_kv_pressure(a) for a in candidates)
+        # dtype 切换被质量约束拦下时，「生效 dtype 已是最低占用」这句话是假的：
+        # 实测 bf16 权重 + minimum_quality_retention 0.999 时终端连着印两行——
+        # 先写「生效的 KV dtype 已是最低占用，无自动可执行的缓解手段：请人工评估
+        # 扩容或换更大显存的池」，紧接着又写「切 fp8 被质量约束拦下」。真实原因
+        # 是那条约束（放宽即可减半 KV），而不是 dtype 没有更省的选项；前一句还会
+        # 把运维推向买卡。质量拦截已有专属披露键，不再重复置位本标记。
+        and "kv_dtype_quality_blocked" not in analysis
     ):
         # 有风险信号但确实无自动可执行的缓解手段：不能静默吞掉，否则输出层会把
         # 「KV 已 92%」误报为部署健康。

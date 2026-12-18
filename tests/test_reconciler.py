@@ -1202,8 +1202,10 @@ class TestDecisionPriority:
         assert all(a.action != "change_kv_cache_dtype" for a in actions)
         assert analysis["kv_dtype_quality_blocked"]["minimum_quality_retention"] == 0.999
         assert analysis["kv_dtype_quality_blocked"]["fp8_quality_retention"] == 0.998
-        # KV 偏高且切 dtype 被拦后无其他缓解手段 → 协同置位不可执行标记
-        assert analysis.get("kv_high_unactionable") is True
+        # 拦截由专属披露键覆盖；不得再置「生效 dtype 已是最低占用」的标记——
+        # 此时 dtype 是 bf16（2 字节），「已是最低占用」是假话，且与
+        # 「切 fp8 被质量约束拦下」并列时会同时建议「放宽约束」与「去扩容」
+        assert "kv_high_unactionable" not in analysis
 
     def test_quality_constraint_below_fp8_retention_allows_switch(self):
         """验证: minimum_quality_retention ≤ fp8 保持率时切换照常放行.

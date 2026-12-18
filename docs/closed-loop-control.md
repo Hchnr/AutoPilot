@@ -184,6 +184,17 @@ OOM        → 激进降低 max_num_seqs（× 0.6，下限与规划器一致：M
 > dtype、换更大显存池算缓解；缩容、减半 TP 会抬高单卡占用，不算），被冷却期压制的
 > 缓解手段也不会被说成「不存在」。
 >
+> **「dtype 已是最低占用」只在 dtype 真的最低时才能说。** 该标记的文案断言「生效的
+> KV dtype 已是最低占用」，所以只应在每 token 占用已不高于 fp8（1 字节）时置位。
+> 实测 `minimum_quality_retention: 0.999` → planner 只能给 bf16 权重（2 字节/token），
+> KV 持续 92% 时切 fp8 被质量约束拦下、候选为空，旧实现于是同时置位
+> `kv_dtype_quality_blocked` 与 `kv_high_unactionable`：终端连着印两行——先写
+> 「生效的 KV dtype 已是最低占用，无自动可执行的缓解手段：请人工评估扩容或更换更大
+> 显存的 GPU 池」，紧接着写「切 fp8 被质量约束拦下」，`decision_log.md` 的两条 note
+> 同样并列。前一句既不是事实（放宽这一条约束就能把 KV 减半），又把运维直接推向买卡。
+> 现在质量拦截发生时只保留 `kv_dtype_quality_blocked` 这一条专属披露（该键本身已在
+> `UNRESOLVED_SIGNAL_KEYS` 里，不会退回「可接受范围」）。
+>
 > **降批量的下限必须与规划器同源。** OOM 分支曾把下限硬编码成 8，而规划器的
 > `MIN_MAX_NUM_SEQS = 16`（低于它就「不如换 TP/PP 或加卡」）：plan 的
 > `max_num_seqs=16` 时会给出 `16 → 9`。但规划器永远不会产出 <16 的配置，下一轮

@@ -1370,6 +1370,67 @@ class TestCli:
         assert "KV cache 利用率持续偏高" in result.output
         assert "可接受范围" not in result.output
 
+    def test_reconcile_quality_blocked_kv_does_not_claim_dtype_is_lowest(
+        self, tmp_path
+    ):
+        """回归: 切 fp8 被质量约束拦下时，不得同时声称「生效 dtype 已是最低占用」.
+
+        实测 minimum_quality_retention=0.999 → planner 只能给 bf16 权重（2 字节/
+        token）；KV 持续 92% 时 reconcile 一边印
+        「生效的 KV dtype 已是最低占用，无自动可执行的缓解手段：请人工评估扩容或
+        更换更大显存的 GPU 池」，紧接着又印「切 fp8 被质量约束拦下」。前一句是假
+        话（bf16 并非最低占用，放宽这一条约束就能减半 KV），还会把运维直接推向
+        买卡；decision_log 同样两条并列。
+        """
+        slo = tmp_path / "slo.yaml"
+        slo.write_text(
+            (EXAMPLES / "slo.yaml")
+            .read_text()
+            .replace(
+                "minimum_quality_retention: 0.99",
+                "minimum_quality_retention: 0.999",
+            )
+        )
+        plan_out = tmp_path / "plan"
+        plan_args = _plan_args(str(plan_out))
+        plan_args[plan_args.index("--slo") + 1] = str(slo)
+        assert CliRunner().invoke(main, plan_args).exit_code == 0
+        # 0.999 拒绝 fp8 的质量损失 → 只能推荐 bf16（KV 2 字节/token）
+        assert "precision: bf16" in (plan_out / "deployment_plan.yaml").read_text()
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 0.14, "queue_depth": 1, '
+                '"p95_ttft_ms": 300, "p95_itl_ms": 18, '
+                '"gpu_utilization": 0.70, "kv_cache_utilization": 0.92, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i in range(5)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "质量约束拦下" in result.output
+        assert "已是最低占用" not in result.output
+        assert "可接受范围" not in result.output
+        log = (tmp_path / "recon" / "decision_log.md").read_text()
+        assert "blocked by the quality constraint" in log
+        assert "already the lowest-overhead option" not in log
+
     def test_reconcile_kv_rising_into_high_band_reports_not_healthy(self, tmp_path):
         """回归: KV 只在最近窗口越过高水位时，CLI 也不得报「可接受范围」.
 
