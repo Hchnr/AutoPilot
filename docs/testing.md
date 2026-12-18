@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 697 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 700 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -274,6 +274,9 @@ python -m mypy  # 类型检查门禁
 | `test_unaddressed_latency_notice_after_action`（test_cli）| 回归：CLI 在有动作的轮次仍打印「已连续 6 个窗口违反 TTFT SLO（1600ms > 阈值 800ms）…并不处置这条延迟违反」 |
 | `test_unaddressed_latency_key_in_unresolved_key_set`（test_cli）| 新键进 `UNRESOLVED_SIGNAL_KEYS`，避免「延迟与 SLO 正常」前提判断漏掉它 |
 | `test_reconcile_discloses_latency_breach_beside_memory_action`（test_cli）| 端到端：OOM + 延迟连续违反的轮次，CLI 与 decision_log 同时给出动作与未处置的延迟违反 |
+| `test_batch_reduction_for_kv_still_discloses_latency_breach` | 回归：KV 临界只能降批量时，2 倍 TTFT 越线仍披露，且措辞是「按其他信号选的档」（`mitigating: true`）而非「不处置」 |
+| `test_latency_selected_action_does_not_repeat_its_own_streak` | 对照：动作本身就是为延迟选的档时不重复披露，避免同一件事写两遍 |
+| `test_unaddressed_latency_notice_when_action_mitigates_queueing`（test_cli）| CLI 的「按其他信号选的档」措辞与「并不处置」措辞互斥，两档文案各归其位 |
 
 **验证思路**: 在精确边界上测试（N-1 不触发、N 触发），确认连续性检查正确。
 

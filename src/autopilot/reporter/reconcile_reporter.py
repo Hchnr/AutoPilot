@@ -601,16 +601,30 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         unaddressed = analysis.get(key)
         if not unaddressed:
             continue
-        notes.append(
+        head = (
             f"**{metric} SLO violated for {unaddressed.get('windows', 0)} "
             f"consecutive window(s) (latest {unaddressed.get('latest_ms', 0):.0f}ms "
             f"vs the {unaddressed.get('threshold_ms', 0):.0f}ms limit), and this "
-            f"cycle's action (`{unaddressed.get('action', '')}`) does not address "
-            "it.** The action above relieves memory pressure / cost rather than the "
-            "queueing delay behind this violation, so the latency breach is still "
-            "open: re-check the metric after the action lands and plan the capacity "
-            "change it needs. This is not a statement that the deployment is "
-            "healthy.\n"
+            f"cycle's action (`{unaddressed.get('action', '')}`) "
+        )
+        if unaddressed.get("mitigating"):
+            # 动作顺带降排队（降批量 / 扩副本），但档位是别的信号选的：
+            # 64→48 是对着 KV 水位算的，与 1600ms→800ms 的目标没有关系。
+            notes.append(
+                head
+                + "was selected for a different signal.** It does reduce queueing, "
+                "but it was not sized against this SLO, so the breach cannot be "
+                "considered handled: re-check the metric after the action lands and "
+                "keep the capacity change on the table.\n"
+            )
+            continue
+        notes.append(
+            head
+            + "does not address it.** The action above relieves memory pressure / "
+            "cost rather than the queueing delay behind this violation, so the "
+            "latency breach is still open: re-check the metric after the action "
+            "lands and plan the capacity change it needs. This is not a statement "
+            "that the deployment is healthy.\n"
         )
     # 信号已出现但没有对应动作：未达确认阈值（观察继续）与已达阈值但被压制
     # （冷却/错误率门禁）都要如实披露——后者的 streak 数只存在于被丢弃的

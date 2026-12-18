@@ -185,6 +185,14 @@ def decide_actions(
 
     # --- 按优先级生成候选操作（文档约定的优先级顺序）---
     candidates: list[ReconcileAction] = []
+    # 每个候选是哪条信号产出的：最终只输出 candidates[0]，若它是 OOM/KV/成本信号
+    # 选出来的，本轮就没有任何一处为准入的延迟违反选档（见 _record_latency_breach）。
+    origins: list[str] = []
+
+    def _tag(origin: str) -> None:
+        """把自上次标记以来新追加的候选归到 origin 名下."""
+        origins.extend([origin] * (len(candidates) - len(origins)))
+
     logger.debug(
         "信号: oom=%d kv=%.2f ttft_viol=%d itl_viol=%d gpu_low=%d",
         total_oom,
@@ -229,6 +237,8 @@ def decide_actions(
                 )
             )
 
+    _tag("oom")
+
     # 2. KV Cache 临界（预防 OOM）
     current_kv = kv_utils[-1]
     critical_reason = (
@@ -253,6 +263,8 @@ def decide_actions(
             candidates.append(
                 _memory_relief_action(plan, reason=critical_reason, constraints=constraints)
             )
+
+    _tag("kv_critical")
 
     # 3. SLO 违反（用户可感知影响）
     if ttft_violations >= CONSECUTIVE_WINDOWS_SCALE_UP:
@@ -324,6 +336,8 @@ def decide_actions(
                 kv_utilization=avg_kv,
             )
 
+    _tag("latency")
+
     # 4. KV Cache 偏高（优化，切换 FP8）
     # 仅当现有 KV dtype 每元素占用比 fp8 更多时才切换：
     # - auto 跟随权重精度，fp8 权重下 auto≡fp8（空操作）
@@ -364,6 +378,8 @@ def decide_actions(
             # 「无自动缓解手段」的结论要等候选列表成型后再下（见下方统一置位），
             # 因为降批量/扩容/换池同样是缓解手段。
             pass
+
+    _tag("kv_high")
 
     # 5. GPU 低利用率（成本节省，最保守）
     if consecutive_low >= CONSECUTIVE_WINDOWS_SCALE_DOWN:
@@ -418,6 +434,8 @@ def decide_actions(
             )
             if not scaling_up:
                 analysis["low_util_unactionable"] = True
+
+    _tag("low_util")
 
     # 「KV 偏高但无自动缓解手段」必须等候选列表成型后再判定：只要本轮存在任何真正
     # 降显存的建议（降批量 / 切更低占用 dtype / 扩容 / 换更大显存池），「没有任何
@@ -477,7 +495,7 @@ def decide_actions(
             }
 
     # --- 取优先级最高且被守卫允许的操作 ---
-    for action in candidates:
+    for index, action in enumerate(candidates):
         if safeguard.is_allowed(action):
             logger.info(
                 "决定执行操作: %s %s %s -> %s (risk=%s)",
@@ -487,9 +505,10 @@ def decide_actions(
                 action.to_value,
                 action.risk_level,
             )
-            _record_unaddressed_latency(
+            _record_latency_breach(
                 analysis,
                 action,
+                origin=origins[index] if index < len(origins) else "",
                 ttft_violations=ttft_violations,
                 itl_violations=itl_violations,
                 latest=telemetry[-1],
@@ -575,38 +594,45 @@ def _addresses_latency(action: ReconcileAction) -> bool:
     return False
 
 
-def _record_unaddressed_latency(
+def _record_latency_breach(
     analysis: dict,
     action: ReconcileAction,
     *,
+    origin: str,
     ttft_violations: int,
     itl_violations: int,
     latest: TelemetryRecord,
     ttft_slo: float,
     itl_slo: float,
 ) -> None:
-    """记录「已确认的延迟违反没有被本轮动作处置」这一事实.
+    """记录「延迟违反已确认，但本轮动作不是为它选档的」这一事实.
 
-    延迟违反的 streak 只写在候选动作的 reason 里。当并发已在下限（OOM/KV 临界只能
-    切 KV dtype 或换池）、或成本信号要缩容时，最终只输出那一条动作，`pending_*`
-    也不会置位（它们只在无动作时才写），于是「TTFT 连续 6 个窗口 1600ms（阈值
-    800ms）」在 CLI 与 decision_log.md 里一个字都不剩——读者会把「换 dtype 之后
-    就好」当成结论，而延迟越线其实仍然敞着。这里把未处置的信号单独留痕，交给输出
-    层如实披露，而不是让它随被丢弃的 reason 一起消失。
+    延迟违反的 streak 只写在候选动作的 reason 里。当本轮动作由别的信号产生时
+    （OOM 触底后只能切 KV dtype／换池、KV 临界只能降批量、GPU 持续偏低要缩容），
+    最终只输出那一条动作，`pending_*` 也不会置位（它们只在无动作时才写），于是
+    「TTFT 连续 6 个窗口 1600ms（阈值 800ms）」在 CLI 与 decision_log.md 里一个字
+    都不剩——读者会把「换 dtype」「降批量」当成延迟问题的处置结果。
+
+    注意 `mitigating` 只表达「这条动作顺带在降排队」，不表达「它已经够用」：
+    降批量 64→48 是按 KV 水位选出来的档位，与 1600ms→800ms 的目标毫无关系，
+    因此仍需在执行后复测，输出层的措辞也必须分两档。
     """
-    if _addresses_latency(action):
+    if origin == "latency":
+        # 本轮动作本来就是为延迟违反选的档，reason 已经写明 streak，重复一遍是噪声。
         return
-    for key, metric_violations, latest_ms, threshold_ms in (
+    mitigating = _addresses_latency(action)
+    for key, violations, latest_ms, threshold_ms in (
         ("unaddressed_ttft_violations", ttft_violations, latest.p95_ttft_ms, ttft_slo),
         ("unaddressed_itl_violations", itl_violations, latest.p95_itl_ms, itl_slo),
     ):
-        if metric_violations < CONSECUTIVE_WINDOWS_SCALE_UP:
+        if violations < CONSECUTIVE_WINDOWS_SCALE_UP:
             continue
         analysis[key] = {
-            "windows": metric_violations,
+            "windows": violations,
             "latest_ms": latest_ms,
             "threshold_ms": threshold_ms,
             "action": action.action,
+            "mitigating": mitigating,
         }
 
 

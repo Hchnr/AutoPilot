@@ -2157,9 +2157,10 @@ class TestUnaddressedLatencyDisclosure:
         assert [a.action for a in actions] == ["change_kv_cache_dtype"]
         assert analysis["unaddressed_ttft_violations"] == {
             "windows": 6,
-            "latest_ms": 1600,
-            "threshold_ms": 800,
+            "latest_ms": 1600.0,
+            "threshold_ms": 800.0,
             "action": "change_kv_cache_dtype",
+            "mitigating": False,
         }
         assert analysis["unaddressed_itl_violations"]["windows"] == 6
         assert "pending_ttft_violations" not in analysis
@@ -2204,3 +2205,44 @@ class TestUnaddressedLatencyDisclosure:
         assert [a.action for a in actions] == ["change_kv_cache_dtype"]
         assert "unaddressed_ttft_violations" not in analysis
         assert analysis["unaddressed_itl_violations"]["windows"] == 6
+
+    def test_batch_reduction_for_kv_still_discloses_latency_breach(self, current_plan):
+        """回归: KV 临界只能降批量时，延迟 streak 不得因为「降批量也算降排队」消失.
+
+        实测 max_num_seqs=64、KV 97%、TTFT 连续 6 窗 1600ms（阈值 800ms）、
+        ITL 80ms（阈值 45ms）时，本轮动作只有 adjust_max_num_seqs 64 -> 48
+        （按 KV 水位算的档位），CLI 与 decision_log 对 2 倍越线一字不提。
+        """
+        plan = current_plan.model_copy(
+            update={"max_num_seqs": 64, "precision": "bf16", "kv_cache_dtype": "bf16"}
+        )
+        telemetry = self._records(6, gpu=0.9)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert [a.action for a in actions] == ["adjust_max_num_seqs"]
+        assert actions[0].to_value < actions[0].from_value
+        breach = analysis["unaddressed_ttft_violations"]
+        assert breach["windows"] == 6
+        assert breach["mitigating"] is True
+        assert analysis["unaddressed_itl_violations"]["mitigating"] is True
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=actions,
+                analysis_summary=analysis,
+                current_plan=plan.model_dump(),
+            )
+        )
+        assert "TTFT SLO violated for 6 consecutive window(s)" in report
+        assert "was selected for a different signal" in report
+        assert "does not address it" not in report
+
+    def test_latency_selected_action_does_not_repeat_its_own_streak(self, current_plan):
+        """对照: 动作本身就是为延迟违反选的档时，不再重复披露（避免同一件事写两遍）."""
+        plan = current_plan.model_copy(update={"max_num_seqs": 16, "precision": "bf16"})
+        telemetry = self._records(4, queue_depth=5, gpu=0.6)
+        for record in telemetry:
+            record.kv_cache_utilization = 0.4
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert [a.action for a in actions] == ["scale_replicas"]
+        assert "unaddressed_ttft_violations" not in analysis

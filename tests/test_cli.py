@@ -1047,6 +1047,29 @@ class TestCli:
         assert "change_kv_cache_dtype" in out
         assert "并不处置这条延迟违反" in out
 
+    def test_unaddressed_latency_notice_when_action_mitigates_queueing(self, capsys):
+        """回归: 动作顺带降排队但不是按延迟选的档时，措辞要区分"不处置"与"档位无关".
+
+        实测 KV 97%、TTFT 连续 6 窗 1600ms 时动作只有 adjust_max_num_seqs
+        64 -> 48；说它"针对显存压力，并不处置延迟"是错的（降批量确实降排队），
+        说沉默更错（2 倍越线在产物里没有痕迹）。
+        """
+        summary = {
+            "unaddressed_ttft_violations": {
+                "windows": 6,
+                "latest_ms": 1600,
+                "threshold_ms": 800,
+                "action": "adjust_max_num_seqs",
+                "mitigating": True,
+            }
+        }
+        assert _echo_unresolved_signals(summary, has_actions=True) is True
+        out = capsys.readouterr().out
+        assert "已连续 6 个窗口违反 TTFT SLO" in out
+        assert "是按其他信号选的档" in out
+        assert "执行后需复测延迟" in out
+        assert "并不处置这条延迟违反" not in out
+
     def test_unaddressed_latency_key_in_unresolved_key_set(self):
         """回归: 新键必须进 UNRESOLVED_SIGNAL_KEYS，否则「健康」前提判断漏掉它."""
         from autopilot.reporter.reconcile_reporter import UNRESOLVED_SIGNAL_KEYS
