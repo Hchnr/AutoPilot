@@ -154,11 +154,11 @@ def decide_actions(
         analysis["oom_historical"] = {
             "total_events": total_oom,
             "windows_since_last_oom": windows_since_last_oom,
-            "recent_window_count": (
-                min(RECENT_OOM_WINDOWS, windows_since_last_oom)
-                if windows_since_last_oom is not None
-                else covered_windows
-            ),
+            # 「最近 N 窗没有 OOM」只能声明真正被观测覆盖的窗口数：与上方
+            # oom_recent_phrase 同一口径。缺窗时 gap 里的窗口未知，不能拿距上次
+            # OOM 的窗口数充当「已核查的窗口数」——实测 14:00/14:05/14:10(OOM=2)/
+            # 18:00/18:05 会写成「最近 5 个窗口没有 OOM」，而缺窗后只观测到 2 窗。
+            "recent_window_count": covered_windows,
         }
     # 队列深度趋势：持续增长佐证拥塞，用于提升扩容置信度
     queue_trend = analysis.get("queue_depth", {}).get("trend", "stable")

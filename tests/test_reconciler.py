@@ -1561,7 +1561,52 @@ class TestErrorRateHealth:
         historical = analysis["oom_historical"]
         assert historical["total_events"] == 2
         assert historical["windows_since_last_oom"] == 47
-        assert historical["recent_window_count"] == 5
+        # 缺口之后只观测到 18:00 / 18:05 两窗，不能声明「最近 5 窗没有 OOM」
+        assert historical["recent_window_count"] == 2
+
+    def test_historical_oom_window_count_matches_observed_coverage(self):
+        """回归: 历史 OOM 的「最近 N 窗没有 OOM」不得把缺口算进已核查窗口.
+
+        14:00 / 14:05 / 14:10(OOM=2) / 18:00 / 18:05 这组遥测里，缺窗后的干净窗口
+        只有 18:00 与 18:05 两窗（14:15-17:55 无数据）。旧实现按距上次 OOM 的窗口
+        数（47）取 min(5, 47)=5，报告与终端写「最近 5 个窗口没有 OOM」，把 3 个
+        从未采集的窗口说成已核查干净。
+        """
+        telemetry = [
+            TelemetryRecord(
+                timestamp=timestamp,
+                request_rate=0.4,
+                queue_depth=1,
+                p95_ttft_ms=300,
+                p95_itl_ms=15,
+                gpu_utilization=0.5,
+                kv_cache_utilization=0.4,
+                oom_count=oom,
+                error_rate=0.001,
+            )
+            for timestamp, oom in (
+                ("2026-06-20T14:00:00Z", 0),
+                ("2026-06-20T14:05:00Z", 0),
+                ("2026-06-20T14:10:00Z", 2),
+                # 缺 45 个窗口：14:15 - 17:55 没有数据
+                ("2026-06-20T18:00:00Z", 0),
+                ("2026-06-20T18:05:00Z", 0),
+            )
+        ]
+        plan = _build_plan("fp8", "auto")
+        analysis = analyze_telemetry(telemetry)
+        decide_actions(plan, telemetry, analysis)
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=[],
+                analysis_summary=analysis,
+                current_plan=plan.model_dump(),
+            )
+        )
+        assert "none in the last 2 windows" in report
+        assert "none in the last 5 windows" not in report
+        # 距今 47 窗的事实仍要保留，不能改成 2
+        assert "47 windows ago" in report
 
     def test_recent_oom_window_count_matches_observed_coverage(self):
         """回归: 缺窗时不能把缺口算进「最近 N 个窗口」的观测覆盖.
