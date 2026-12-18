@@ -821,6 +821,46 @@ class TestCli:
         # 的猜测式提示：真实原因并不在猜测列表里，重复且误导排查方向。
         assert "请核对原因" not in result.output
 
+    def test_reconcile_discloses_plan_over_capacity(self, tmp_path):
+        """回归: plan 自身超出 GPU 上限时，CLI 不得只报「在可接受范围内」."""
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        plan_path = plan_out / "deployment_plan.yaml"
+        # 手工把副本数改到 3：3 × TP4 = 12 卡 > 池容量 8 卡，plan 自身已放不下
+        plan_path.write_text(
+            plan_path.read_text().replace("\nreplicas: 1\n", "\nreplicas: 3\n")
+        )
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 0.4, "queue_depth": 0, '
+                '"p95_ttft_ms": 300, "p95_itl_ms": 20, '
+                '"gpu_utilization": 0.55, "kv_cache_utilization": 0.45, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i in range(6)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_path),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "超出 GPU 上限" in result.output
+        assert "12 卡" in result.output
+        assert "当前部署在可接受范围内" not in result.output
+
     def test_reconcile_low_util_with_oom_does_not_advise_smaller_pool(self, tmp_path):
         """回归: OOM 与低利用同周期出现时，建议方向不得自相矛盾.
 

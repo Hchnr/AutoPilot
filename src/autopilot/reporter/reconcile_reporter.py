@@ -200,6 +200,19 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 "that the deployment is a few replicas short: re-run `plan` with "
                 "traffic that matches the observed rate before acting on the sizing"
             )
+        # plan 自身占地越界：后续扩容/缩容判断都建立在不成立的基线上。
+        over = analysis.get("plan_over_capacity")
+        if over:
+            lines.append(
+                "- ⚠️ **The plan itself exceeds the GPU limit**: "
+                f"{over.get('replicas', 0)} replicas × "
+                f"{over.get('gpus_per_replica', 0)} GPUs = "
+                f"{over.get('footprint', 0)} GPUs, above the "
+                f"{over.get('limit_name')} of {over.get('limit_value', 0)}. Every "
+                "scale decision below is evaluated against a baseline that cannot be "
+                "satisfied, so fix the plan (or raise the limit) before acting on the "
+                "recommendations"
+            )
         # 状态文件的上次操作窗口在未来：历史冷却被丢弃，本次可能重复上次操作。
         ignored_reason = analysis.get("state_ignored_reason")
         if ignored_reason == "future_window":
@@ -321,6 +334,7 @@ UNRESOLVED_SIGNAL_KEYS: tuple[str, ...] = (
     "pending_itl_violations",
     "pending_low_util_windows",
     "load_beyond_plan",
+    "plan_over_capacity",
 )
 
 
@@ -491,6 +505,18 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             "smaller workload. No configuration change is justified by this "
             "telemetry, but re-run `plan` with traffic that matches the observed "
             "rate before treating the deployment as correctly sized. This is not a "
+            "statement that the deployment is healthy.\n"
+        )
+    over = analysis.get("plan_over_capacity")
+    if over:
+        notes.append(
+            f"**The plan requires {over.get('footprint', 0)} GPUs but the limit is "
+            f"{over.get('limit_value', 0)} ({over.get('limit_name')}).** "
+            f"{over.get('replicas', 0)} replicas × {over.get('gpus_per_replica', 0)} "
+            "GPUs per replica already exceed what the cluster/budget allows, so the "
+            "scale-up and scale-down headroom computed in this report starts from a "
+            "baseline that cannot be satisfied. Healthy telemetry does not make this "
+            "plan deployable: fix the plan or raise the limit first. This is not a "
             "statement that the deployment is healthy.\n"
         )
     rising = analysis.get("kv_high_rising")

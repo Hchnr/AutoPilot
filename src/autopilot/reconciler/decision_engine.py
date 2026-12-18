@@ -406,6 +406,30 @@ def decide_actions(
             ),
         }
 
+    # plan 自身的 GPU 占地可能已经越界：副本数 × TP × PP 超过池容量或 SLO 预算时，
+    # 后续所有「还能不能再扩」的判断都建立在一个不成立的基线上，而指标健康的轮次
+    # 会照旧输出「当前部署在可接受范围内」。实测 3 副本 × TP4 = 12 卡、池容量 8 卡、
+    # SLO 预算 8 卡、各项指标正常时，同一份产物里写着 Replicas: 3 与
+    # GPU Pool Capacity: 8 GPUs，结论却是「可接受」——两条陈述互相矛盾，且都不
+    # 提示 plan 需要修正。
+    gpus_per_replica = max(plan.tensor_parallel * plan.pipeline_parallel, 1)
+    footprint = plan.replicas * gpus_per_replica
+    plan_limits: list[tuple[str, int]] = []
+    if constraints is not None and constraints.maximum_gpu_count is not None:
+        plan_limits.append(("GPU budget", constraints.maximum_gpu_count))
+    if plan.gpu_pool_capacity is not None:
+        plan_limits.append(("pool capacity", plan.gpu_pool_capacity))
+    if plan_limits:
+        limit_name, limit_value = min(plan_limits, key=lambda item: item[1])
+        if footprint > limit_value:
+            analysis["plan_over_capacity"] = {
+                "replicas": plan.replicas,
+                "gpus_per_replica": gpus_per_replica,
+                "footprint": footprint,
+                "limit_name": limit_name,
+                "limit_value": limit_value,
+            }
+
     # --- 取优先级最高且被守卫允许的操作 ---
     for action in candidates:
         if safeguard.is_allowed(action):

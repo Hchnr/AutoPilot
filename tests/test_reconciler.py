@@ -1430,6 +1430,33 @@ class TestErrorRateHealth:
         assert analysis.get("low_util_unactionable") is True
         assert "kv_high_unactionable" not in analysis
 
+    def test_plan_over_capacity_disclosed_even_when_metrics_healthy(self):
+        """回归: plan 自身超出 GPU 上限时，健康指标不得被报成「可接受」.
+
+        实测：手工把 plan 改成 3 副本 × TP4 = 12 卡（池容量 8 卡、SLO 预算 8 卡），
+        各项指标正常时产物一边写着 Replicas: 3 / GPU Pool Capacity: 8 GPUs，
+        一边给出「当前部署在可接受范围内」，读者无从发现这份 plan 根本放不下。
+        """
+        plan = _build_plan("bf16", "auto").model_copy(
+            update={"replicas": 3, "gpu_pool_capacity": 8}
+        )
+        telemetry = _make_telemetry(count=5, gpu_util=0.55, kv_util=0.45)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert actions == []
+        over = analysis["plan_over_capacity"]
+        assert over["footprint"] == 12
+        assert over["gpus_per_replica"] == 4
+        assert over["limit_value"] == 8
+        assert over["limit_name"] == "pool capacity"
+        # 合法 plan（2 副本 × 4 = 8 卡）不得置位
+        ok_plan = _build_plan("bf16", "auto").model_copy(
+            update={"replicas": 2, "gpu_pool_capacity": 8}
+        )
+        ok_analysis = analyze_telemetry(telemetry)
+        decide_actions(ok_plan, telemetry, ok_analysis)
+        assert "plan_over_capacity" not in ok_analysis
+
     def test_scale_down_suppressed_when_kv_near_full(self):
         """回归: KV 已在高位时不得缩容，否则「即将 OOM」会变成「马上 OOM」.
 

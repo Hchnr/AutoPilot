@@ -466,6 +466,24 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
             "请先用与实测速率相符的 traffic 重跑 plan，再谈选型是否正确。"
         )
         noticed = True
+    over = summary.get("plan_over_capacity")
+    if over:
+        # plan 自身超出 GPU 上限时，后续扩容/缩容判断都建立在不成立的基线上；
+        # 指标正常的轮次此前只会打印「当前部署在可接受范围内」，读者无从发现
+        # 报告头里的 Replicas: 3 与 GPU Pool Capacity: 8 GPUs 互相矛盾。
+        limit_label = {
+            "GPU budget": "SLO 预算 maximum_gpu_count",
+            "pool capacity": "池容量 gpu_pool_capacity",
+        }.get(over.get("limit_name"), str(over.get("limit_name")))
+        click.echo(
+            f"⚠️ 当前 plan 自身就超出 GPU 上限："
+            f"{over.get('replicas', 0)} 副本 × 每副本 {over.get('gpus_per_replica', 0)} 卡 = "
+            f"{over.get('footprint', 0)} 卡，超过 {limit_label} 的 "
+            f"{over.get('limit_value', 0)} 卡——"
+            "报告里的扩容余量与成本估算都建立在这个不成立的基线上，"
+            "请先修正 plan 或调整池容量/预算后重跑。"
+        )
+        noticed = True
     if summary.get("low_util_unactionable"):
         # 同周期已有显存压力时，本次主建议通常是「换更大显存的池」（OOM / KV 高位），
         # 此时再建议「换更小的池省钱」就是两条方向相反的换池建议。实测 OOM 12 次、

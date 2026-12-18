@@ -1004,6 +1004,29 @@ class TestReconcileReporter:
         assert "No action needed" not in report
         assert "single replica" in report
 
+    def test_plan_over_capacity_not_reported_as_healthy(self):
+        """回归: plan 自身超出 GPU 上限时不得输出「No action needed / 可接受」."""
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 5,
+                "plan_over_capacity": {
+                    "replicas": 3,
+                    "gpus_per_replica": 4,
+                    "footprint": 12,
+                    "limit_name": "pool capacity",
+                    "limit_value": 8,
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "exceeds the GPU limit" in report
+        assert "12 GPUs" in report
+        assert "pool capacity" in report
+        assert "No action needed" not in report
+        assert "within acceptable parameters" not in report
+
     def test_low_util_does_not_advise_smaller_pool_under_memory_pressure(self):
         """回归: 同周期有 OOM / KV 高位时不得建议「换更小更便宜的池」.
 
