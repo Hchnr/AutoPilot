@@ -47,9 +47,12 @@ GPU 池 × 后端 × 精度 × TP × PP × KV Cache 精度
   `features.prefix_cache`
 - **enable_chunked_prefill**：当输入 P90 > 2048 tokens，**且**后端声明支持
   `features.chunked_prefill`
-  - 例外（强制打开）：分块关闭时一次前向必须装下整条 prompt，若上面推出的
+  - 例外一（强制打开）：分块关闭时一次前向必须装下整条 prompt，若上面推出的
     `max_num_batched_tokens` < `max_model_len`，vLLM 会直接拒绝启动——此时无论输入
     多短都打开分块（chunk 压到预算以内），保证推荐方案自身可启动
+  - 例外二（预算按窗口定容）：后端不支持分块时无法靠分块救场，改为把
+    `max_num_batched_tokens` 抬到 `max_model_len`（预算是被窗口定容的下界，且不参与
+    延迟/吞吐打分，因此不影响候选的分数与容量结论）
 - **prefill_chunk_size**：按输入 P50 选择分块大小
   - 常规负载：P50 > 4096 → 4096，> 2048 → 2048，否则 1024
   - prefill-heavy 负载（单请求输入长、TTFT 易被长输入阻塞）下调一档：P50 > 4096 → 2048，否则 1024

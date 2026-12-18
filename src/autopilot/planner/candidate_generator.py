@@ -403,6 +403,20 @@ def generate_candidates(
                                 enable_chunked = True
                                 chunk_size = min(chunk_size, max_batched_tokens)
 
+                            # 后端没有声明 chunked_prefill 能力时上面那步无法救场，只能
+                            # 反过来让预算覆盖整个窗口：关闭分块时一次前向必须装下整条
+                            # prompt，vLLM 在「预算 < max_model_len」时直接拒绝启动，故
+                            # 预算是被窗口定容的**下界**而不是上限。预算不参与延迟/吞吐
+                            # 估算（见 scorer），把它抬到窗口长度只是把「开不起来的配置」
+                            # 换成「能起来的配置」，不改变分数与容量结论。
+                            if (
+                                not enable_chunked
+                                and max_batched_tokens < model.max_model_len
+                            ):
+                                max_batched_tokens = max(
+                                    model.max_model_len, max_num_seqs
+                                )
+
                             # 成本
                             hourly_cost = total_gpus * pool.hourly_cost_per_gpu
 

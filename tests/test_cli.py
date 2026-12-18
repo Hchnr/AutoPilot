@@ -450,6 +450,33 @@ class TestCli:
         report = (tmp_path / "plan" / "decision_report.md").read_text(encoding="utf-8")
         assert "Chunked Prefill: enabled" in report
 
+    def test_plan_lifts_batch_budget_when_backend_cannot_chunk(self, tmp_path):
+        """回归: 后端不支持 chunked prefill 时，单批预算必须覆盖整个模型窗口.
+
+        TensorRT-LLM 一类后端没有分块预处理，关闭分块后一次前向要装下整条 prompt：
+        预算 < max_model_len 的组合 vLLM 直接拒绝启动。此前场景二在这种后端上照样
+        推荐 6104 / 32768 —— 一份起不来的配置，而且删除「请自行改配置」的告警后
+        没有任何一处说明。生成端现在把预算按窗口定容（预算不参与延迟/吞吐估算，
+        抬高它不改变分数与容量结论）。
+        """
+        backends = tmp_path / "backends_no_chunk.yaml"
+        backends.write_text(
+            (EXAMPLES_S2 / "backends.yaml")
+            .read_text(encoding="utf-8")
+            .replace("chunked_prefill: true", "chunked_prefill: false"),
+            encoding="utf-8",
+        )
+        args = self._scenario_plan_args(EXAMPLES_S2, str(tmp_path / "plan"))
+        args[args.index("--backends") + 1] = str(backends)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        plan = yaml.safe_load(
+            (tmp_path / "plan" / "deployment_plan.yaml").read_text(encoding="utf-8")
+        )
+        model = yaml.safe_load((EXAMPLES_S2 / "model.yaml").read_text(encoding="utf-8"))
+        assert plan["enable_chunked_prefill"] is False
+        assert plan["max_num_batched_tokens"] >= model["max_model_len"]
+
     def test_plan_warns_when_p99_context_exceeds_window(self, tmp_path):
         """回归: P99 上下文超出 max_model_len 时，终端摘要必须点名.
 

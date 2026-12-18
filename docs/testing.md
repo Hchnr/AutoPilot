@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 760 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 769 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -441,6 +441,7 @@ python -m mypy  # 类型检查门禁
 | 场景三（混合流量）| Plan 输出成本估算和备选方案 |
 | Reconcile SLO 来源优先级 | 显式 --slo 逐字段覆盖 plan 快照（未写出的字段沿用快照），快照损坏时回退默认而不崩溃 |
 | Reconcile 跨周期 cooldown | 状态持久化生效，连续调用第二次被冷却阻断 |
+| `test_backend_without_chunked_prefill_lifts_budget_to_window`（test_candidate_generator）+ `test_backend_without_chunked_prefill_ok_when_window_fits` 与 `test_every_candidate_is_startable`（含 `no_chunk_backend` 参数化）+ `test_plan_lifts_batch_budget_when_backend_cannot_chunk`（test_cli） | 上一轮让「后端支持分块」时自动开分块，但 TensorRT-LLM 一类**不支持**分块的仍然产出 `max_num_batched_tokens=6104` / `max_model_len=32768` / 分块关闭——vLLM 直接拒绝启动，且该配置不参与打分，读者拿到的是一份起不来的推荐。现改为把预算按窗口定容（`max_num_batched_tokens = max_model_len`，预算是被窗口定容的下界而非上限，且不参与延迟/吞吐估算，分数与容量结论不变）。回归：不支持分块 + 32768 窗口必须预算 ≥ 窗口且 chunked=False；对照（2048 窗口）预算不被无谓抬高、分块保持关闭；(窗口 × 输入长/短 × 后端支持/不支持) 的不变量要求「关闭分块的候选其预算必须 ≥ 模型窗口」；场景二端到端跑不支持分块的后端仍规划成功且预算覆盖窗口 |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。

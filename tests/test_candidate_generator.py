@@ -22,6 +22,23 @@ from autopilot.planner.candidate_generator import (
 )
 
 
+def _backends_without_chunked_prefill() -> BackendsConfig:
+    """TensorRT-LLM 一类后端：不支持 chunked prefill."""
+    return BackendsConfig.from_dict(
+        {
+            "backends": {
+                "vllm": {
+                    "supported_precisions": ["bf16", "fp8"],
+                    "supported_kv_cache_dtypes": ["auto", "fp8"],
+                    "tp_values": [1, 2, 4, 8],
+                    "pp_values": [1, 2],
+                    "features": {"prefix_cache": True, "chunked_prefill": False},
+                }
+            }
+        }
+    )
+
+
 @pytest.fixture
 def model():
     return ModelSpec(
@@ -1046,16 +1063,68 @@ class TestChunkedPrefillServingWindow:
         assert candidates
         assert all(c.enable_chunked_prefill is False for c in candidates)
 
+    def test_backend_without_chunked_prefill_lifts_budget_to_window(
+        self, model, cluster, slo
+    ):
+        """后端未声明分块支持时，预算必须被抬到覆盖整个模型窗口.
+
+        关闭 chunked prefill 时一次前向要装下整条 prompt，vLLM 在「预算 <
+        max_model_len」时直接拒绝启动。此前这种后端（如 TensorRT-LLM）会照常拿到
+        6104 / 32768 的配置——推荐方案自己起不来。生成端现在把预算抬到窗口长度：
+        预算是被窗口定容的下界，且它不参与延迟/吞吐估算，抬高不改变分数与容量结论。
+        """
+        no_chunk = _backends_without_chunked_prefill()
+        candidates = generate_candidates(
+            model,
+            cluster,
+            no_chunk,
+            self._short_input_long_output(),
+            MemoryEstimator(model=model),
+            slo,
+        )
+        assert candidates
+        for c in candidates:
+            assert c.enable_chunked_prefill is False
+            assert c.max_num_batched_tokens >= model.max_model_len
+            assert c.max_num_batched_tokens >= c.max_num_seqs
+
+    def test_backend_without_chunked_prefill_ok_when_window_fits(self, model, cluster, slo):
+        """对照: 窗口装得进单批预算时，同一个不支持分块的后端仍然可用."""
+        no_chunk = _backends_without_chunked_prefill()
+        small = model.model_copy(update={"max_model_len": 2048})
+        candidates = generate_candidates(
+            small,
+            cluster,
+            no_chunk,
+            self._short_input_long_output(),
+            MemoryEstimator(model=small),
+            slo,
+        )
+        assert candidates
+        assert all(c.enable_chunked_prefill is False for c in candidates)
+
     @pytest.mark.parametrize("max_model_len", [2048, 8192, 32768])
     @pytest.mark.parametrize("long_inputs", [True, False])
+    @pytest.mark.parametrize("no_chunk_backend", [False, True])
     def test_every_candidate_is_startable(
-        self, model, cluster, backends, slo, workload, max_model_len, long_inputs
+        self,
+        model,
+        cluster,
+        backends,
+        slo,
+        workload,
+        max_model_len,
+        long_inputs,
+        no_chunk_backend,
     ):
-        """不变量: 关闭 chunked prefill 的候选必须预算 ≥ 模型窗口."""
+        """不变量: 关闭 chunked prefill 的候选必须预算 ≥ 模型窗口（否则 vLLM 拒启动）."""
         spec = model.model_copy(update={"max_model_len": max_model_len})
         wl = workload if long_inputs else self._short_input_long_output()
+        chosen = (
+            _backends_without_chunked_prefill() if no_chunk_backend else backends
+        )
         candidates = generate_candidates(
-            spec, cluster, backends, wl, MemoryEstimator(model=spec), slo
+            spec, cluster, chosen, wl, MemoryEstimator(model=spec), slo
         )
         assert candidates
         for c in candidates:
