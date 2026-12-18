@@ -18,6 +18,7 @@ class CandidateDiagnostics:
     skipped_layers_indivisible: int = 0
     skipped_pool_capacity: int = 0
     skipped_quality: int = 0
+    skipped_fp8_unsupported: int = 0
     skipped_memory: int = 0
     skipped_budget: int = 0
     generated: int = 0
@@ -46,6 +47,11 @@ class CandidateDiagnostics:
             parts.append(f"{self.skipped_tp_indivisible} 个 TP 无法整除 num_kv_heads")
         if self.skipped_layers_indivisible:
             parts.append(f"{self.skipped_layers_indivisible} 个 PP 无法整除 num_layers")
+        if self.skipped_fp8_unsupported:
+            parts.append(
+                f"{self.skipped_fp8_unsupported} 个要求 fp8 但该 GPU 架构低于 sm_89"
+                "（vLLM 在 sm_80 及以下没有 fp8 kernel）"
+            )
         if self.rejected_ttft:
             parts.append(f"{self.rejected_ttft} 个 TTFT 超 SLO")
         if self.rejected_itl:

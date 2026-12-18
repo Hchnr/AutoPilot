@@ -1,6 +1,7 @@
 """CLI 入口测试（此前为 0% 覆盖）."""
 
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -201,6 +202,114 @@ class TestCli:
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
         assert "不是最坏情况上界" not in result.output
+
+    def test_plan_excludes_fp8_on_sm80_gpu(self, tmp_path):
+        """回归: backends.yaml 的「fp8 requires gpu_arch >= sm_89」必须真的生效.
+
+        constraints 是自由文本、此前从未被解析：A100（sm_80）上照样能推荐 fp8
+        权重 / fp8 KV，而 vLLM 在 sm_80 没有 fp8 kernel，方案到引擎初始化就失败。
+        这里用一个 55B 模型（bf16 装不下 80GB、fp8 装得下）把 fp8 逼成唯一出路。
+        """
+        cluster_path = tmp_path / "cluster.yaml"
+        cluster_path.write_text(
+            "gpu_pools:\n"
+            "  - id: a100-sxm\n"
+            "    gpu_type: A100-80GB\n"
+            "    count: 4\n"
+            "    memory_gb: 80\n"
+            "    topology: nvlink\n"
+            "    hourly_cost_per_gpu: 2.0\n",
+            encoding="utf-8",
+        )
+        model_path = tmp_path / "model.yaml"
+        model_path.write_text(
+            (EXAMPLES / "model.yaml")
+            .read_text(encoding="utf-8")
+            .replace('parameter_count: "32B"', 'parameter_count: "55B"'),
+            encoding="utf-8",
+        )
+        backends_path = tmp_path / "backends.yaml"
+        backends_text = (EXAMPLES / "backends.yaml").read_text(encoding="utf-8")
+        backends_path.write_text(
+            backends_text.replace("tp_values: [1, 2, 4, 8]", "tp_values: [1]").replace(
+                "pp_values: [1, 2]", "pp_values: [1]"
+            ),
+            encoding="utf-8",
+        )
+        slo_path = tmp_path / "slo.yaml"
+        slo_path.write_text(
+            (EXAMPLES / "slo.yaml").read_text(encoding="utf-8").replace(
+                "p95_ttft_ms: 800", "p95_ttft_ms: 4000"
+            ),
+            encoding="utf-8",
+        )
+        args = _plan_args(str(tmp_path / "plan"))
+        for flag, value in (
+            ("--model", model_path),
+            ("--cluster", cluster_path),
+            ("--backends", backends_path),
+            ("--slo", slo_path),
+        ):
+            args[args.index(flag) + 1] = str(value)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code != 0, result.output
+        assert "要求 fp8 但该 GPU 架构低于 sm_89" in result.output
+
+    def test_plan_allows_fp8_on_hopper_gpu(self, tmp_path):
+        """对照: 同一份 55B 模型在 H800（sm_90）上必须还能用 fp8 规划出来."""
+        model_path = tmp_path / "model.yaml"
+        model_path.write_text(
+            (EXAMPLES / "model.yaml")
+            .read_text(encoding="utf-8")
+            .replace('parameter_count: "32B"', 'parameter_count: "55B"'),
+            encoding="utf-8",
+        )
+        backends_path = tmp_path / "backends.yaml"
+        backends_text = (EXAMPLES / "backends.yaml").read_text(encoding="utf-8")
+        backends_path.write_text(
+            backends_text.replace("tp_values: [1, 2, 4, 8]", "tp_values: [1]").replace(
+                "pp_values: [1, 2]", "pp_values: [1]"
+            ),
+            encoding="utf-8",
+        )
+        slo_path = tmp_path / "slo.yaml"
+        slo_path.write_text(
+            (EXAMPLES / "slo.yaml").read_text(encoding="utf-8").replace(
+                "p95_ttft_ms: 800", "p95_ttft_ms: 4000"
+            ),
+            encoding="utf-8",
+        )
+        args = _plan_args(str(tmp_path / "plan"))
+        for flag, value in (
+            ("--model", model_path),
+            ("--backends", backends_path),
+            ("--slo", slo_path),
+        ):
+            args[args.index(flag) + 1] = str(value)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        assert "precision=fp8" in result.output
+
+    def test_plan_warns_when_gpu_arch_is_unknown(self, tmp_path, caplog):
+        """型号未收录时不得替用户判定，只告警一次「没有校验 fp8 支持性」."""
+        cluster_path = tmp_path / "cluster.yaml"
+        cluster_path.write_text(
+            "gpu_pools:\n"
+            "  - id: mi300x\n"
+            "    gpu_type: MI300X-192GB\n"
+            "    count: 4\n"
+            "    memory_gb: 192\n"
+            "    topology: nvlink\n"
+            "    hourly_cost_per_gpu: 2.0\n",
+            encoding="utf-8",
+        )
+        args = _plan_args(str(tmp_path / "plan"))
+        args[args.index("--cluster") + 1] = str(cluster_path)
+        with caplog.at_level(logging.WARNING):
+            result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        warnings = [r for r in caplog.records if "没有校验 fp8" in r.getMessage()]
+        assert len(warnings) == 1, [r.getMessage() for r in caplog.records]
 
     def test_plan_flags_unmeasured_pipeline_parallel(self, tmp_path):
         """回归: PP>1 时终端必须说明「置信度 1.00」只覆盖单段画像.

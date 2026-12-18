@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 714 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 717 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -407,6 +407,7 @@ python -m mypy  # 类型检查门禁
 | `test_unverified_assumptions_disclose_backend_version_floor` / `test_backend_version_floor_omitted_when_not_declared`（test_reporter） | `backends.yaml` 的 `version` 只是声明：AutoPilot 不读实际部署版本，此前它在任何产物里都不出现，运维会以为版本已被校验（而 prefix cache / chunked prefill 的能力正是按版本假设的）。现在按方案实际用到的后端在 `## Unverified Assumptions` 里披露「declared, not verified」；字段默认值由凭空编造的 `>=0.1.0` 改为 `None`，未声明时不产生该条 |
 | `test_partial_slo_uses_same_defaults_as_reconcile_fallback`（test_loader） / `test_default_slo_source_disclosed`（test_reporter） / `test_reconcile_warns_on_default_slo_thresholds`（test_cli） | 回归：内置默认阈值曾有两套（`SloConstraints` 1000/50 vs reconcile 回退 800/45），而 CLI/报告统一宣称「内置默认阈值（TTFT 800ms / ITL 45ms）」。现在三端都引用 `models/slo.py` 的 `DEFAULT_P95_TTFT_MS` / `DEFAULT_P95_ITL_MS`：部分配置（`constraints: {}`）与无 SLO 回退得到同一组 800/45，文案数值也由常量插值，任一侧改写即失败 |
 | `test_end_to_end_latency_is_estimated_not_just_ttft_itl` / `test_declared_end_to_end_budget_violation_flagged` / `test_declared_end_to_end_budget_met_has_no_warning` / `test_unverified_assumptions_disclose_end_to_end_is_derived`（test_reporter） | 回归：`p99_e2e_ms` 此前只被透传、任何产物都不提及，报告只写 TTFT/ITL 两行，读者会以为三条 SLO 都被检查过。实测三个内置场景的推算端到端都超出自己声明的预算（8.2s>8s、63.2s>30s、47.9s>15s）。现在 `## Estimated Latency` 固定输出「P95 TTFT + P95 ITL × (P99 输出 token - 1)」推算值，显式声明预算且被超出时告警；默认 10000ms 不告警；`## Unverified Assumptions` 说明它是推算值且不参与候选淘汰 |
+| `test_plan_excludes_fp8_on_sm80_gpu` / `test_plan_allows_fp8_on_hopper_gpu` / `test_plan_warns_when_gpu_arch_is_unknown`（test_cli） | backends.yaml 的 `fp8 requires gpu_arch >= sm_89` 此前只是 `constraints: list[str]` 里的一行自由文本、从未被解析：A100（sm_80）上照样推荐 fp8 权重 / fp8 KV，vLLM 到引擎初始化才失败。现在按 `estimator/gpu_arch.py` 的型号表剪枝，无解信息里出现「要求 fp8 但该 GPU 架构低于 sm_89」；H800（sm_90）同配置仍可规划出 `precision=fp8`；型号未收录（如 MI300X-192GB）时不猜，只告警一次「没有校验 fp8」 |
 | `test_plan_flags_unmeasured_pipeline_parallel` / `test_plan_no_pp_note_when_pipeline_is_one`（test_cli） | 置信度口径：`runtime_profiles` 的键没有流水线维度，PP=2 的 TTFT / ITL 与容量余量直接搬自 TP=4 的单段画像，终端却只写「置信度 1.00（精确匹配校准画像）」。断言 PP>1 时摘要出现「PP=2 从未被实测」「置信度只覆盖单段画像」「50% 效率损失」，PP=1 时不得出现 |
 | `test_plan_warns_when_gpu_price_is_zero` / `test_plan_no_price_warning_when_price_measured`（test_cli） | 成本口径：`hourly_cost_per_gpu: 0`（on-prem / 未询价）时「$0.00 / 小时、月 $0」不是免费而是没有价格，`minimize_hourly_cost` 在所有候选上退化成常数，排名只由延迟 / 吞吐 / 质量决定（scenario_1 置 0 后推荐从 TP=4 PP=1 翻成 PP=2）。断言终端打印「所有 GPU 池的 hourly_cost_per_gpu 都是 0 … 不是「免费」，而是「没有价格」」、报告 `## Cost Estimation` 出现 `Cost is unknown, not free`；池有真实单价时两处都不得出现 |
 | `test_plan_reports_memory_headroom_is_not_worst_case` / `test_plan_no_worst_case_note_when_sized_at_full_window`（test_cli） | 第五条搬进终端的报告告警：余量按 `min(P99 输入 + P99 输出, max_model_len)` 估，示例场景 77.8% 看着宽裕，但只按 5465 token/序列 算，接近窗口（32768）时单序列 KV 是假设值的 6.0 倍，几条并发的长上下文请求即可 OOM。断言摘要同时给出余量、序列长度、倍数与 OOM 后果；上下文已按窗口封顶时不得再声称「不是最坏情况上界」 |

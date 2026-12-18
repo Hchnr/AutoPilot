@@ -3,6 +3,7 @@
 import logging
 import math
 
+from autopilot.estimator.gpu_arch import supports_fp8
 from autopilot.estimator.memory import DEFAULT_RUNTIME_OVERHEAD_GB, MemoryEstimator
 from autopilot.estimator.profile_lookup import ProfileLookup, ProfileLookupResult
 from autopilot.models import (
@@ -213,6 +214,7 @@ def generate_candidates(
     """
     candidates = []
     constraints = slo.constraints
+    warned_unknown_arch: set[str] = set()
 
     for pool in cluster.gpu_pools:
         for backend_name, backend in backends.backends.items():
@@ -224,6 +226,24 @@ def generate_candidates(
             ]
 
             for precision in common_precisions:
+                # fp8 requires gpu_arch >= sm_89（backends.yaml 里就是这句，但
+                # constraints 是自由文本、从未被解析）：A100（sm_80）上照样能选出
+                # fp8 权重或 fp8 KV，而 vLLM 在 sm_80 没有 fp8 kernel，方案到引擎
+                # 初始化就失败。型号未知时不猜，只告警一次、继续生成。
+                fp8_supported = supports_fp8(pool.gpu_type)
+                if precision == "fp8" and fp8_supported is False:
+                    if diagnostics is not None:
+                        diagnostics.considered += 1
+                        diagnostics.skipped_fp8_unsupported += 1
+                    continue
+                if fp8_supported is None and precision == "fp8":
+                    if pool.gpu_type not in warned_unknown_arch:
+                        warned_unknown_arch.add(pool.gpu_type)
+                        logger.warning(
+                            "无法判断 %s 的 GPU 架构（未收录该型号），因此没有校验 fp8 "
+                            "权重精度是否受支持；请自行确认，或把 gpu_type 改成已知型号",
+                            pool.gpu_type,
+                        )
                 for tp in backend.tp_values:
                     # TP 必须能整除 num_kv_heads
                     if model.num_kv_heads % tp != 0:
@@ -257,6 +277,11 @@ def generate_candidates(
                         for kv_dtype in backend.supported_kv_cache_dtypes:
                             if diagnostics is not None:
                                 diagnostics.considered += 1
+                            # fp8 KV cache 同样要 sm_89：A100 上开 fp8 KV 会直接拒绝启动
+                            if kv_dtype == "fp8" and fp8_supported is False:
+                                if diagnostics is not None:
+                                    diagnostics.skipped_fp8_unsupported += 1
+                                continue
                             # 质量约束: 权重精度 + KV dtype 的损失累乘
                             quality_retention = PRECISION_QUALITY_RETENTION.get(
                                 precision, 1.0
