@@ -150,6 +150,57 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert "观测跨度不足 1 秒" not in result.output
 
+    def test_plan_warns_when_p99_context_exceeds_window(self, tmp_path):
+        """回归: P99 上下文超出 max_model_len 时，终端摘要必须点名.
+
+        候选把 KV 的上下文取 min(P99 输入 + P99 输出, max_model_len)：超出窗口的
+        请求在后端会被截断或拒绝。报告里有这条 ⚠️，终端此前照样只打印 score 与
+        置信度，读起来像「这个方案能服务全部流量」。
+        """
+        model_text = (EXAMPLES / "model.yaml").read_text(encoding="utf-8")
+        model_path = tmp_path / "model.yaml"
+        model_path.write_text(
+            model_text.replace("max_model_len: 32768", "max_model_len: 4096"),
+            encoding="utf-8",
+        )
+        # 放宽 TTFT，让「装不下」成为这个方案唯一的硬伤，避免因 SLO 无解而提前退出
+        slo_text = (EXAMPLES / "slo.yaml").read_text(encoding="utf-8")
+        slo_path = tmp_path / "slo.yaml"
+        slo_path.write_text(
+            slo_text.replace("p95_ttft_ms: 800", "p95_ttft_ms: 5000"),
+            encoding="utf-8",
+        )
+        traffic = tmp_path / "traffic.jsonl"
+        traffic.write_text(
+            "\n".join(
+                json.dumps(
+                    {
+                        "timestamp_ms": 1735732800000 + i * 800,
+                        "input_tokens": 3000,
+                        "output_tokens": 2000,
+                    }
+                )
+                for i in range(30)
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        args = _plan_args(str(tmp_path / "plan"))
+        args[args.index("--model") + 1] = str(model_path)
+        args[args.index("--slo") + 1] = str(slo_path)
+        args[args.index("--traffic") + 1] = str(traffic)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        assert "P99 输入 + P99 输出 = 5000 token" in result.output
+        assert "max_model_len=4096" in result.output
+        assert "只对装得下的那部分流量成立" in result.output
+
+    def test_plan_no_context_warning_when_trace_fits_window(self, tmp_path):
+        """对照: 示例 trace 装得下窗口时不得出现该告警."""
+        result = CliRunner().invoke(main, _plan_args(str(tmp_path / "plan")))
+        assert result.exit_code == 0, result.output
+        assert "max_model_len" not in result.output
+
     def test_plan_warns_when_declared_e2e_budget_exceeded(self, tmp_path):
         """回归: 端到端预算被超出时，终端摘要也必须点名.
 

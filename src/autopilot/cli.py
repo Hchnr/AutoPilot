@@ -5,7 +5,7 @@ import logging
 import click
 
 from autopilot import __version__
-from autopilot.loader import load_slo
+from autopilot.loader import load_model_spec, load_slo
 from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 from autopilot.orchestrator import plan_workflow, reconcile_workflow
 from autopilot.reconciler.decision_engine import (
@@ -247,6 +247,21 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
             f"按「记录数 / 1 秒」假设为均值 {workload.get('avg_rps', 0):.0f} / 峰值 "
             f"{workload.get('peak_rps', 0):.0f} req/s，并非实测值，推荐的副本数与容量"
             "可能因此偏大；请用跨度足够的 traffic 复核后再采购"
+        )
+    # 候选把 KV 的上下文长度取 min(P99 输入 + P99 输出, max_model_len)：超出窗口的
+    # 请求在后端会被截断或直接拒绝，方案的延迟/吞吐/显存只对「装得下」的那部分流量
+    # 成立。报告里有这条 ⚠️，但终端摘要此前照样打印 score 与置信度，读起来像「这个
+    # 方案只能服务一半的流量」这件事不存在——它比任何 SLO 超出都更根本。
+    model_spec = load_model_spec(model)
+    p99_context = float(workload.get("input_tokens_p99") or 0.0) + float(
+        workload.get("output_tokens_p99") or 0.0
+    )
+    if p99_context > model_spec.max_model_len:
+        click.echo(
+            f"⚠️ 本次 trace 的 P99 输入 + P99 输出 = {p99_context:.0f} token 已超过 "
+            f"max_model_len={model_spec.max_model_len}：超出窗口的请求在后端会被截断或"
+            "直接拒绝，推荐的延迟 / 吞吐 / 显存只对装得下的那部分流量成立（KV 按 "
+            "max_model_len 封顶算）；上线前请先量超长请求占比，或提高 max_model_len"
         )
     # p99_e2e_ms 声明了却不参与候选过滤：三个内置场景的推算值分别是 8.2s / 64s /
     # 48s，对应声明的 8s / 30s / 15s 全部超出（scenario_2 超两倍），而终端摘要只给
