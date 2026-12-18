@@ -1,6 +1,6 @@
 """部署方案数据结构."""
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from autopilot.models.backend import VALID_KV_CACHE_DTYPES, VALID_PRECISIONS
 
@@ -91,6 +91,26 @@ class DeploymentPlan(BaseModel):
                 f"不支持的 KV cache dtype: {v}, 可选: {VALID_KV_CACHE_DTYPES}"
             )
         return v
+
+    @model_validator(mode="after")
+    def validate_batch_budget(self) -> "DeploymentPlan":
+        """单批 token 预算必须装得下一个满批的序列数.
+
+        `max_num_batched_tokens` 是一次前向的总 token 预算，`max_num_seqs` 是同一步
+        最多并行多少条序列；预算小于序列数时，vLLM/SGLang 会在启动时直接拒绝
+        （chunked prefill 明确要求 max_num_batched_tokens >= max_num_seqs）。此前该
+        组合可以被静默读入，reconcile 甚至给出「当前部署在可接受范围内」，而
+        decision_log 里连 max_num_batched_tokens 都不打印——运维看不出这份 plan
+        根本起不来。
+        """
+        if self.max_num_batched_tokens < self.max_num_seqs:
+            raise ValueError(
+                f"max_num_batched_tokens ({self.max_num_batched_tokens}) 小于 "
+                f"max_num_seqs ({self.max_num_seqs}): 单批 token 预算装不下一个满批的"
+                "序列数，vLLM/SGLang 会拒绝启动该配置。请调大 max_num_batched_tokens "
+                "或调小 max_num_seqs。"
+            )
+        return self
 
 
 class PlanResult(BaseModel):

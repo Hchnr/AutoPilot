@@ -275,6 +275,48 @@ class TestCli:
         assert "重跑 plan" in result.output
         assert "无需调整" not in result.output
 
+    def test_reconcile_rejects_plan_with_batch_budget_below_seqs(self, tmp_path):
+        """回归: 单批 token 预算 < max_num_seqs 的 plan 要报错，而不是报「可接受」."""
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        plan_path = plan_out / "deployment_plan.yaml"
+        text = plan_path.read_text()
+        budget = [
+            line
+            for line in text.splitlines()
+            if line.startswith("max_num_batched_tokens:")
+        ][0]
+        plan_path.write_text(text.replace(budget, "max_num_batched_tokens: 8"))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 0.4, "queue_depth": 1, '
+                '"p95_ttft_ms": 300, "p95_itl_ms": 15, '
+                '"gpu_utilization": 0.5, "kv_cache_utilization": 0.4, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i in range(6)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_path),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code != 0
+        assert "max_num_batched_tokens" in result.output
+        assert "可接受范围内" not in result.output
+
     def test_historical_oom_disclosed_without_pool_migration(self, tmp_path):
         """回归: 16 窗之前的一次 OOM 不得再建议换池，且必须披露其发生时间."""
         plan_out = tmp_path / "plan"

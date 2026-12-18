@@ -1172,6 +1172,34 @@ class TestDeploymentPlanDtypes:
         plan = load_deployment_plan(p)
         assert plan.gpu_pool_capacity is None
 
+    def test_plan_batch_budget_smaller_than_seqs_rejected(self, tmp_path):
+        """回归: max_num_batched_tokens < max_num_seqs 的 plan 必须在加载期被拒.
+
+        该组合下单批 token 预算装不下一个满批的序列数，vLLM/SGLang 启动时直接
+        拒绝；此前可以被静默读入，reconcile 甚至会给出「当前部署在可接受范围内」，
+        而 decision_log 连 max_num_batched_tokens 都不打印——运维看不出这份
+        plan 根本起不来。
+        """
+        from autopilot.loader import InputLoadError, load_deployment_plan
+
+        p = tmp_path / "plan.yaml"
+        p.write_text(
+            "gpu_pool: p\ngpu_type: H800-80GB\nbackend: vllm\nreplicas: 2\n"
+            "tensor_parallel: 1\npipeline_parallel: 1\nprecision: bf16\n"
+            "kv_cache_dtype: auto\nmax_num_seqs: 64\nmax_num_batched_tokens: 32\n"
+            "enable_prefix_cache: false\nenable_chunked_prefill: false\n"
+        )
+        with pytest.raises(InputLoadError, match="max_num_batched_tokens"):
+            load_deployment_plan(p)
+        # 边界: 恰好相等是合法配置（一个满批刚好塞满单批预算）
+        p.write_text(
+            "gpu_pool: p\ngpu_type: H800-80GB\nbackend: vllm\nreplicas: 2\n"
+            "tensor_parallel: 1\npipeline_parallel: 1\nprecision: bf16\n"
+            "kv_cache_dtype: auto\nmax_num_seqs: 64\nmax_num_batched_tokens: 64\n"
+            "enable_prefix_cache: false\nenable_chunked_prefill: false\n"
+        )
+        assert load_deployment_plan(p).max_num_seqs == 64
+
     def test_plan_unknown_field_rejected(self):
         """回归: DeploymentPlan 是唯一未设 extra=forbid 的外部输入模型.
 
