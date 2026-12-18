@@ -379,11 +379,20 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         blocked = summary.get("cooldown_blocked_action")
         detail = ""
         if isinstance(blocked, dict) and blocked.get("action"):
-            detail = (
-                f"（被压制建议：{blocked['action']}，"
-                f"{blocked.get('field')} {blocked.get('from_value')} -> "
-                f"{blocked.get('to_value')}）"
-            )
+            # change_gpu_pool 的目标池留空待人工选定，直接拼 to_value 会显示
+            # 成 "-> " 空箭头，与主路径口径一致补「需人工指定目标池」。
+            if blocked.get("to_value") == "" and blocked.get("from_value") != "":
+                detail = (
+                    f"（被压制建议：{blocked['action']}，"
+                    f"{blocked.get('field')} {blocked.get('from_value')} -> "
+                    "（需人工指定目标池））"
+                )
+            else:
+                detail = (
+                    f"（被压制建议：{blocked['action']}，"
+                    f"{blocked.get('field')} {blocked.get('from_value')} -> "
+                    f"{blocked.get('to_value')}）"
+                )
         click.echo(
             "检测到需调整的信号，但处于上次操作的冷却期内：本次不操作，"
             f"后续周期重试。{detail}"

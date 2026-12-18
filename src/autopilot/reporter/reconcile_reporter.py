@@ -353,11 +353,20 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         blocked = analysis.get("cooldown_blocked_action")
         detail = ""
         if isinstance(blocked, dict) and blocked.get("action"):
-            detail = (
-                f" Suppressed suggestion: `{blocked['action']}` "
-                f"({blocked.get('field')} {blocked.get('from_value')} -> "
-                f"{blocked.get('to_value')})."
-            )
+            # change_gpu_pool 的目标池留空待人工选定，直接拼 to_value 会显示
+            # 成 `-> ` 空箭头，与主路径 "（需人工指定目标池）" 口径不一致。
+            if blocked.get("to_value") == "" and blocked.get("from_value") != "":
+                detail = (
+                    f" Suppressed suggestion: `{blocked['action']}` "
+                    f"({blocked.get('field')} {blocked.get('from_value')} -> "
+                    "(target requires manual selection))."
+                )
+            else:
+                detail = (
+                    f" Suppressed suggestion: `{blocked['action']}` "
+                    f"({blocked.get('field')} {blocked.get('from_value')} -> "
+                    f"{blocked.get('to_value')})."
+                )
         notes.append(
             "**Action suppressed by cooldown.** A signal triggered a change, "
             "but it falls within the post-action cooldown window; the "

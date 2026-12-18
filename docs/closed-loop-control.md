@@ -238,6 +238,8 @@ OOM        → 激进降低 max_num_seqs（× 0.6，下限与规划器一致：M
 > **冷却锚点是 telemetry 窗口序号，不是墙钟时间。** 因此用同一份 telemetry 快照重复运行 reconcile 时，`last_action_window` 与当前窗口相同，冷却必然命中——输出会如实说明「检测到需调整的信号，但处于冷却期内」而非再次给出建议。演示或排障需要复现首次建议时，删除输出目录下的 `reconcile_state.json`（或换成包含更新窗口的 telemetry）即可复位；生产上采集停滞、长期复用旧快照时同理，这属于正确行为——没有新窗口就无从判断上次操作是否已生效。
 
 > **被冷却压制的信号不等于「部署健康」。** 当某周期检测到触发信号、但操作因处于冷却期被阻断时，CLI 与 `decision_log.md` 会明确提示「检测到需调整的信号，但处于冷却期内，本次不操作」，而**不会**声称「当前部署在可接受范围内」。否则同一条违反 SLO 的 telemetry 第二次 reconcile 会被误报为健康。守卫通过 `blocked_by_cooldown` 标志把该状态透传给输出层。
+>
+> 被压制建议的渲染与主路径同口径：`change_gpu_pool` 的目标池留空待人工选定，CLI 与报告均写「（需人工指定目标池）/ (target requires manual selection)」，不显示空箭头（`h800-sxm -> ）`）。
 
 > **冷却历史被丢弃必须披露。** 若状态文件记录的 `last_action_window` 晚于当前 telemetry 窗口（时钟回拨、telemetry 回放或状态文件陈旧），该历史会被忽略并写入 `analysis_summary.state_ignored_reason="future_window"`（含 `state_last_action_window` / `current_window`）。CLI 与 `decision_log.md` 会显式提示「已忽略该历史状态，本次冷却期不生效，可能与上次操作重复」，因为此时本次操作不受跨周期冷却保护，运维需要复核是否重复执行。
 

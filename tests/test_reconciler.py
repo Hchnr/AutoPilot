@@ -1810,6 +1810,57 @@ class TestWindowGranularity:
         assert "GPU utilization low for 5 consecutive window(s)" in report
         assert "no scale-down was made this cycle" in report
 
+    def test_suppressed_pool_suggestion_renders_manual_selection(self, current_plan):
+        """回归: 被冷却压制的换池建议不得渲染成空箭头.
+
+        change_gpu_pool 的 to_value 留空待人工选定。冷却压制披露若直接拼
+        to_value，会显示 "h800-sxm -> )" 这样的空箭头；主路径已有「需人工
+        指定目标池」分支，压制披露必须同样处理。
+        """
+        plan = _build_plan("fp8", "fp8")
+        plan.max_num_seqs = MIN_MAX_NUM_SEQS
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T13:{5 * i:02d}:00Z",
+                request_rate=10.0,
+                queue_depth=5,
+                p95_ttft_ms=100,
+                p95_itl_ms=30,
+                gpu_utilization=0.6,
+                kv_cache_utilization=0.97,
+            )
+            for i in range(3)
+        ]
+        analysis = analyze_telemetry(telemetry)
+        window = window_index("2026-06-20T13:10:00Z")
+        guard = SafeguardEngine(
+            cooldown_windows=3, last_action_window=window, current_window=window
+        )
+        actions = decide_actions(plan, telemetry, analysis, safeguard=guard)
+        assert actions == []
+        # orchestrator 在 decide_actions 后把被压制动作补写进 analysis：
+        # 这里按 orchestrator.reconcile_workflow L372-L384 的逻辑手工补写，
+        # 直接回归渲染分支。
+        blocked = guard.blocked_action
+        assert blocked is not None and blocked.action == "change_gpu_pool"
+        assert blocked.to_value == ""
+        analysis["cooldown_blocked"] = True
+        analysis["cooldown_blocked_action"] = {
+            "action": blocked.action,
+            "field": blocked.field,
+            "from_value": blocked.from_value,
+            "to_value": blocked.to_value,
+        }
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=[],
+                analysis_summary=analysis,
+                current_plan=plan.model_dump(),
+            )
+        )
+        assert "target requires manual selection" in report
+        assert "-> )." not in report
+
     def test_observed_load_far_above_plan_is_flagged(self, current_plan):
         """回归: 观测速率远超规划速率时必须声明「方案已过期」.
 
