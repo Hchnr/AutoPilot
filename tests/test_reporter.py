@@ -688,6 +688,28 @@ class TestReconcileReporter:
         assert "**No action needed.**" not in report
         assert "within acceptable parameters" not in report
 
+    def test_latest_window_error_spike_suppresses_healthy_verdict(self):
+        """回归: 最新窗口错误率越线、均值未越线时，报告不得称「在可接受范围内」."""
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 20,
+                "error_rate_rising": {
+                    "latest_error_rate": 0.6,
+                    "avg_error_rate": 0.03,
+                    "threshold": 0.05,
+                    "windows": 20,
+                    "windows_above": 1,
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "Error rate spiked in the latest window (60%" in report
+        assert "20-window average stays at 3.0%" in report
+        assert "**No action needed.**" not in report
+        assert "within acceptable parameters" not in report
+
     def test_load_beyond_plan_with_action_does_not_deny_change(self):
         """回归: 同周期已有动作时，报告不得再说「没有任何配置变更是合理的」.
 

@@ -1430,6 +1430,44 @@ class TestErrorRateHealth:
         assert analysis.get("low_util_unactionable") is True
         assert "kv_high_unactionable" not in analysis
 
+    def test_latest_window_error_spike_is_not_averaged_away(self):
+        """回归: 最新窗口错误率 60%、其余 19 窗干净时不得被判为健康.
+
+        健康判据用全程均值是对的（一次抖动不该长期挂警报），但 19 个干净窗口把
+        均值压到 3%（低于 5% 阈值），于是：不产出动作（正确）+ 不置任何信号
+        （错误）→ 输出层打印「无需调整：当前部署在可接受范围内」，而此刻请求
+        正在成批失败。
+        """
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T{10 + i // 12}:{(i * 5) % 60:02d}:00Z",
+                request_rate=0.4,
+                queue_depth=1,
+                p95_ttft_ms=300,
+                p95_itl_ms=15,
+                gpu_utilization=0.5,
+                kv_cache_utilization=0.4,
+                oom_count=0,
+                error_rate=(0.6 if i == 19 else 0.0),
+            )
+            for i in range(20)
+        ]
+        plan = _build_plan("fp8", "auto")
+        analysis = analyze_telemetry(telemetry)
+        assert decide_actions(plan, telemetry, analysis) == []
+        rising = analysis["error_rate_rising"]
+        assert rising["latest_error_rate"] == 0.6
+        assert rising["windows"] == 20
+        assert rising["windows_above"] == 1
+        assert rising["threshold"] == 0.05
+        # 最后一窗也在阈值内时不得置位（不能把正常抖动报成故障）
+        calm = [
+            record.model_copy(update={"error_rate": 0.001}) for record in telemetry
+        ]
+        calm_analysis = analyze_telemetry(calm)
+        decide_actions(plan, calm, calm_analysis)
+        assert "error_rate_rising" not in calm_analysis
+
     def test_plan_over_capacity_disclosed_even_when_metrics_healthy(self):
         """回归: plan 自身超出 GPU 上限时，健康指标不得被报成「可接受」.
 

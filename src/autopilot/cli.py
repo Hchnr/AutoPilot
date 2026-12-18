@@ -418,6 +418,20 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
                 "延迟指标正常，但错误率偏高：无自动配置操作建议，请排查应用层/上游故障。"
             )
         noticed = True
+    rising_error = summary.get("error_rate_rising")
+    if rising_error:
+        # 均值把「此刻正在失败」平均掉了：20 个窗口里最新一个 60% 失败、其余干净
+        # 时均值 3%，低于 5% 阈值，终端此前只打「无需调整：当前部署在可接受范围内」。
+        click.echo(
+            f"⚠️ 最近窗口错误率 {rising_error.get('latest_error_rate', 0):.0%} 已超过 "
+            f"{rising_error.get('threshold', 0):.0%} 健康阈值，但 "
+            f"{rising_error.get('windows', 0)} 个窗口均值仅 "
+            f"{rising_error.get('avg_error_rate', 0):.1%}"
+            f"（{rising_error.get('windows_above', 0)} 个窗口越线）：历史干净窗口"
+            "把正在发生的故障平均掉了，不能据此认为部署健康——请先排查最新窗口的"
+            "上游/应用日志。"
+        )
+        noticed = True
     if summary.get("kv_high_unactionable"):
         kv_avg = summary.get("kv_cache_utilization", {}).get("avg", 0)
         click.echo(

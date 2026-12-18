@@ -335,6 +335,7 @@ UNRESOLVED_SIGNAL_KEYS: tuple[str, ...] = (
     "pending_low_util_windows",
     "load_beyond_plan",
     "plan_over_capacity",
+    "error_rate_rising",
 )
 
 
@@ -548,6 +549,22 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             "threshold, so watch the next windows and be ready to lower "
             "max_num_seqs or move to a larger-memory pool. This is not a statement "
             "that the deployment is healthy.\n"
+        )
+    rising_error = analysis.get("error_rate_rising")
+    if rising_error:
+        # 均值口径把「正在发生的故障」平均掉了：20 个窗口里最新一个 60% 失败、
+        # 其余干净时均值 3%，低于 5% 阈值，报告只印 avg 与「可接受」。
+        notes.append(
+            f"**Error rate spiked in the latest window "
+            f"({rising_error.get('latest_error_rate', 0):.0%}, above the "
+            f"{rising_error.get('threshold', 0):.0%} health threshold) while the "
+            f"{rising_error.get('windows', 0)}-window average stays at "
+            f"{rising_error.get('avg_error_rate', 0):.1%} "
+            f"({rising_error.get('windows_above', 0)} of them above the "
+            "threshold).** Averaging historically clean windows must not be read as "
+            "a healthy deployment: requests are failing right now, so check the "
+            "latest window's upstream/application logs before trusting the rest of "
+            "this report. This is not a statement that the deployment is healthy.\n"
         )
     # 信号已出现但没有对应动作：未达确认阈值（观察继续）与已达阈值但被压制
     # （冷却/错误率门禁）都要如实披露——后者的 streak 数只存在于被丢弃的

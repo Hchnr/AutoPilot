@@ -141,6 +141,27 @@ def decide_actions(
             "ratio": observed_peak_rps / planned_peak_rps,
         }
 
+    # 错误率与 KV 一样存在「均值把当下平均掉」的问题：健康判据看全程均值是对的
+    # （一次抖动不该长期挂着警报），但最新窗口已 60% 请求失败时，19 个干净窗口
+    # 会把均值压到 3%——产物只印「error rate: 0.0300」并给出「当前部署在可接受
+    # 范围内」，此刻正在发生的故障被历史数据平均成了健康。这里只补披露，不据此
+    # 产生配置动作（高错误率多来自应用层/上游，盲目改部署会加重故障）。
+    error_rates = [r.error_rate for r in telemetry]
+    avg_error_rate = sum(error_rates) / len(error_rates)
+    if (
+        error_rates[-1] > ERROR_RATE_HEALTH_THRESHOLD
+        and avg_error_rate <= ERROR_RATE_HEALTH_THRESHOLD
+    ):
+        analysis["error_rate_rising"] = {
+            "latest_error_rate": error_rates[-1],
+            "avg_error_rate": avg_error_rate,
+            "threshold": ERROR_RATE_HEALTH_THRESHOLD,
+            "windows": len(error_rates),
+            "windows_above": _trailing_streak(
+                windows, error_rates, lambda v: v > ERROR_RATE_HEALTH_THRESHOLD
+            ),
+        }
+
     # --- 按优先级生成候选操作（文档约定的优先级顺序）---
     candidates: list[ReconcileAction] = []
     logger.debug(
