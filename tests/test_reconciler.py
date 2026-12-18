@@ -1569,6 +1569,69 @@ class TestErrorRateHealth:
         assert actions[0].to_value == 1
         assert "low_util_blocked_by_kv" not in analysis
 
+    def test_scale_down_reports_capacity_shortfall(self):
+        """回归: 缩容同时砍供给，容量余量被压到声明下限以下时必须披露.
+
+        实测：plan 以 2 副本规划、estimated_capacity_headroom=0.21（刚好越过
+        minimum_capacity_headroom=0.20），telemetry 连续 6 窗 GPU 15%、KV 30%、
+        延迟正常 → 只给出「scale_replicas 2 -> 1 (risk=low, confidence=0.70)」。
+        但同一份规划流量压到 1 个副本上，余量按 1 − (1 − 0.21) × 2/1 = −58%
+        塌陷：执行后这份配置在规划峰值下已经超载 1.58 倍，报告却把它当无损的
+        成本优化。KV 投影已有专门抑制与披露，容量投影同样是缩容的代价。
+        """
+        plan = _build_plan("bf16", "auto").model_copy(
+            update={"estimated_capacity_headroom": 0.21}
+        )
+        telemetry = _make_telemetry(count=6, kv_util=0.30, gpu_util=0.15)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(
+            p95_ttft_ms=800, p95_itl_ms=45, minimum_capacity_headroom=0.20
+        )
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+        assert actions[0].to_value == 1
+        shortfall = analysis["scale_down_capacity_shortfall"]
+        assert shortfall["replicas"] == 2
+        assert shortfall["target_replicas"] == 1
+        assert shortfall["planned_headroom"] == pytest.approx(0.21)
+        assert shortfall["projected_headroom"] == pytest.approx(-0.58)
+        assert shortfall["minimum_headroom"] == pytest.approx(0.20)
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=actions,
+                analysis_summary=analysis,
+                current_plan=plan.model_dump(),
+            )
+        )
+        assert (
+            "Scale-down drops capacity headroom below the declared minimum" in report
+        )
+        assert "-58%" in report
+        assert "(minimum 20%)" in report
+
+    def test_scale_down_with_ample_capacity_is_quiet(self):
+        """对照: 余量充足（0.92 → 0.84）时缩容不提容量代价."""
+        plan = _build_plan("bf16", "auto").model_copy(
+            update={"estimated_capacity_headroom": 0.92}
+        )
+        telemetry = _make_telemetry(count=6, kv_util=0.30, gpu_util=0.15)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(
+            p95_ttft_ms=800, p95_itl_ms=45, minimum_capacity_headroom=0.20
+        )
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert len(actions) == 1
+        assert "scale_down_capacity_shortfall" not in analysis
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=actions,
+                analysis_summary=analysis,
+                current_plan=plan.model_dump(),
+            )
+        )
+        assert "Scale-down drops capacity headroom" not in report
+
     def test_scale_down_suppression_is_reported(self):
         """抑制必须写进报告：说明「为什么这次不省钱」及投影 KV 占用."""
         plan = _build_plan("int4", "int4")

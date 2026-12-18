@@ -710,6 +710,22 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
             "请先降低 max_num_seqs 或换更大显存的池。"
         )
         noticed = True
+    shortfall = summary.get("scale_down_capacity_shortfall")
+    if shortfall:
+        # 缩容砍的是供给：规划时余量 21%（刚过 20% 门槛）缩掉一半副本后，同一份
+        # 规划负载下的余量变成 −58%。摘要只写「GPU 偏低，缩容」等于把成本优化
+        # 说成无损操作，必须把执行后的投影与复核要求写出来。
+        click.echo(
+            f"⚠️ 缩容会把容量余量压到声明下限以下：plan 以 "
+            f"{shortfall.get('replicas', 0)} 个副本规划时余量为 "
+            f"{shortfall.get('planned_headroom', 0):.0%}（门槛 "
+            f"{shortfall.get('minimum_headroom', 0):.0%}），按当前观测负载缩到 "
+            f"{shortfall.get('target_replicas', 0)} 个副本后，同一份规划流量下余量约为 "
+            f"{shortfall.get('projected_headroom', 0):.0%}。缩容依据的是实测低负载，"
+            "若流量回到规划峰值这份配置将不再成立：请先用实测速率重跑 plan，再把它"
+            "当作正确的选型。"
+        )
+        noticed = True
     # 已确认的延迟违反 + 本轮动作不处置它：动作照常打印，但不能让它把延迟越线挤掉。
     for key, metric in (
         ("unaddressed_ttft_violations", "TTFT"),

@@ -330,6 +330,7 @@ UNRESOLVED_SIGNAL_KEYS: tuple[str, ...] = (
     "kv_dtype_quality_blocked",
     "low_util_unactionable",
     "low_util_blocked_by_kv",
+    "scale_down_capacity_shortfall",
     "pending_ttft_violations",
     "pending_itl_violations",
     "pending_low_util_windows",
@@ -498,6 +499,24 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             "replica, so the cost saving is deferred: reduce max_num_seqs or move "
             "to a larger-memory pool first. This is not a statement that the "
             "deployment is healthy.\n"
+        )
+    shortfall = analysis.get("scale_down_capacity_shortfall")
+    if shortfall:
+        # 缩容同样砍供给：2 个副本、容量余量 21%（规划时刚好过 20% 门槛）缩到 1 个
+        # 副本后，同一份规划负载下余量变成 −58%，而 Recommended Actions 只写
+        # risk=low / confidence 0.70。负载确实偏低时缩容是对的，但读者必须看到
+        # 「执行后这份方案不再满足它自己的容量约束」，否则会把成本优化当成无损操作。
+        notes.append(
+            f"**Scale-down drops capacity headroom below the declared minimum.** "
+            f"The plan met `minimum_capacity_headroom` with "
+            f"{shortfall.get('planned_headroom', 0):.0%} headroom at "
+            f"{shortfall.get('replicas', 0)} replica(s); the same planned traffic on "
+            f"{shortfall.get('target_replicas', 0)} replica(s) would leave "
+            f"{shortfall.get('projected_headroom', 0):.0%} (minimum "
+            f"{shortfall.get('minimum_headroom', 0):.0%}). The scale-down above is "
+            "justified by the observed load, but if traffic returns to the planned "
+            "peak this footprint will not hold: re-run `plan` with the observed "
+            "traffic before treating the smaller shape as correctly sized.\n"
         )
     beyond = analysis.get("load_beyond_plan")
     if beyond:

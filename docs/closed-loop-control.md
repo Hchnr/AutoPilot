@@ -220,6 +220,17 @@ OOM        → 激进降低 max_num_seqs（× 0.6，下限与规划器一致：M
 > 现在缩容要求最近窗口与均值都不超过 `KV_CACHE_HIGH_THRESHOLD`，否则置
 > `low_util_blocked_by_kv` 并在报告里写明「成本节省被推迟、投影占用 184%、先降
 > max_num_seqs 或换更大显存池」。
+>
+> **缩容的代价不只 KV，还有容量。** 缩容同样砍供给：规划余量按
+> `headroom' = 1 − (1 − headroom) × replicas/(replicas−1)` 塌陷。实测 plan 以
+> 2 副本规划、`estimated_capacity_headroom = 0.21`（刚好越过
+> `minimum_capacity_headroom = 0.20`），telemetry 连续 6 窗 GPU 15%、KV 30%、
+> 延迟正常时，输出只有一行 `scale_replicas 2 → 1 (risk=low, confidence=0.70)`；
+> 而同一份规划流量压到 1 个副本上余量是 **−58%**，等于规划峰值下超载 1.58 倍。
+> 负载确实低时缩容是对的，所以这里**不拦动作**，只把投影写进
+> `analysis_summary.scale_down_capacity_shortfall`：CLI 与报告都给出「规划时
+> 21% → 缩容后 −58%（门槛 20%），若流量回到规划峰值这份配置不再成立，请先用实测
+> 速率重跑 plan」。余量充足时（0.92 → 0.84）不出现这条提示。
 
 ### 优先级
 

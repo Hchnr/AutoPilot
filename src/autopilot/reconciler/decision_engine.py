@@ -410,6 +410,25 @@ def decide_actions(
                     confidence=0.70,
                 )
             )
+            # 缩容同时也砍供给：同样的规划负载压到 replicas-1 个副本上，容量余量
+            # 按 headroom' = 1 − (1 − headroom) × replicas/(replicas−1) 塌陷。
+            # plan 能出世是因为 headroom ≥ minimum_capacity_headroom；缩到 1 个副本
+            # 后这条约束在同一份 traffic 下不再成立（0.21 → −0.58，等于规划峰值下
+            # 超载 1.58 倍），产物里却只有「risk=low / GPU 偏低，缩容省钱」。
+            # 不拦这条动作（负载确实低时省钱是对的），但必须把投影写出来。
+            if constraints is not None and plan.estimated_capacity_headroom > 0:
+                projected_headroom = 1.0 - (
+                    1.0 - plan.estimated_capacity_headroom
+                ) * plan.replicas / (plan.replicas - 1)
+                minimum_headroom = constraints.minimum_capacity_headroom
+                if projected_headroom < minimum_headroom - 1e-9:
+                    analysis["scale_down_capacity_shortfall"] = {
+                        "replicas": plan.replicas,
+                        "target_replicas": plan.replicas - 1,
+                        "planned_headroom": plan.estimated_capacity_headroom,
+                        "projected_headroom": projected_headroom,
+                        "minimum_headroom": minimum_headroom,
+                    }
         elif plan.replicas > 1:
             # 成本信号成立，但缩容会把 KV 占用推到危险区：显式记录抑制原因与
             # 投影占用（2→1、92% → 184%），供输出层说明「为什么这次不省钱」。

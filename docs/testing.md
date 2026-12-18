@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 741 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 745 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -247,6 +247,7 @@ python -m mypy  # 类型检查门禁
 | `test_exactly_three_windows_triggers` | 恰好 3 个窗口违反 → 触发操作 |
 | `test_slo_violation_triggers_action` | 5 个连续窗口违反 → 触发 |
 | `test_four_windows_low_util_no_scale_down` | 4 个窗口低利用率 → 不触发缩容（阈值为 5）|
+| `test_scale_down_reports_capacity_shortfall` / `test_scale_down_with_ample_capacity_is_quiet`（test_reconciler）+ `test_scale_down_capacity_shortfall_is_reported_in_summary` / `test_reconcile_flags_scale_down_below_capacity_floor`（test_cli） | 回归：缩容砍掉的不只是单卡 KV 余量，还有**供给**。plan 以 2 副本规划、`estimated_capacity_headroom = 0.21`（刚过 20% 门槛），连续 6 窗 GPU 15% / KV 30% / 延迟正常时，旧实现只给一行 `scale_replicas 2 → 1 (risk=low, confidence=0.70)`；同一份规划流量压到 1 个副本上余量实为 `1 − (1 − 0.21) × 2 = −58%`。现在按 `replicas/(replicas−1)` 投影容量余量，低于 `minimum_capacity_headroom` 时置 `scale_down_capacity_shortfall`（不拦动作——低负载缩容本身正确），CLI 与 `decision_log.md` 都写明「21% → −58%（门槛 20%），若流量回到规划峰值请先重跑 plan」；对照是余量 0.92 时的缩容照常发生且不带该提示 |
 | `test_five_windows_low_util_triggers_scale_down` | 5 个窗口低利用率 → 触发缩容 |
 | `test_interrupted_violation_resets_counter` | 中间正常窗口重置连续计数 |
 | `test_duplicate_rows_in_one_window_do_not_confirm` | 同一 5 分钟窗口内的 3 行记录只算 1 个窗口，不触发调整（重复行不能凑满「3 个连续窗口」）|

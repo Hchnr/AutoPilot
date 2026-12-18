@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 
 import pytest
+import yaml
 from click.testing import CliRunner
 
 from autopilot import __version__
@@ -1581,6 +1582,100 @@ class TestCli:
         assert "缩到 1 个副本" in out
         assert "184%" in out
         assert "延迟指标正常" not in out
+
+    def test_scale_down_capacity_shortfall_is_reported_in_summary(self, capsys):
+        """回归: 缩容把容量余量压到下限以下时，终端摘要必须写明投影.
+
+        摘要只说「GPU 偏低，缩容」时，读者会把成本优化当成无损操作：同一份 plan
+        在规划峰值下的容量余量已从 21% 塌到 -58%，以 2 个副本规划时它是过门槛的。
+        """
+        summary = {
+            "scale_down_capacity_shortfall": {
+                "replicas": 2,
+                "target_replicas": 1,
+                "planned_headroom": 0.21,
+                "projected_headroom": -0.58,
+                "minimum_headroom": 0.20,
+            },
+        }
+        assert _has_unresolved_non_error_signal(summary) is True
+        assert _echo_unresolved_signals(summary, has_actions=True) is True
+        out = capsys.readouterr().out
+        assert "容量余量压到声明下限以下" in out
+        assert "-58%" in out
+        assert "重跑 plan" in out
+
+    def test_reconcile_flags_scale_down_below_capacity_floor(self, tmp_path):
+        """回归: 端到端确认缩容摘要与报告都披露容量代价（贴线 plan）."""
+        plan_out = tmp_path / "plan"
+        args = _plan_args(str(plan_out))
+        assert CliRunner().invoke(main, args).exit_code == 0
+        plan_file = plan_out / "deployment_plan.yaml"
+        plan_data = yaml.safe_load(plan_file.read_text(encoding="utf-8"))
+        plan_data["replicas"] = 2
+        plan_data["estimated_capacity_headroom"] = 0.21
+        plan_data["gpu_pool_capacity"] = 8
+        plan_file.write_text(yaml.safe_dump(plan_data, sort_keys=False), encoding="utf-8")
+        telemetry = tmp_path / "idle.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                json.dumps(
+                    {
+                        "timestamp": f"2026-01-01T00:{i * 5:02d}:00Z",
+                        "request_rate": 0.3,
+                        "queue_depth": 0,
+                        "p95_ttft_ms": 250.0,
+                        "p95_itl_ms": 12.0,
+                        "gpu_utilization": 0.15,
+                        "kv_cache_utilization": 0.30,
+                        "oom_count": 0,
+                        "error_rate": 0.0,
+                    }
+                )
+                for i in range(6)
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        out = tmp_path / "recon"
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_file),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(out),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "scale_replicas replicas 2 -> 1" in result.output
+        assert "容量余量压到声明下限以下" in result.output
+        assert "-58%" in result.output
+        log = (out / "decision_log.md").read_text(encoding="utf-8")
+        assert "Scale-down drops capacity headroom below the declared minimum" in log
+
+        # 对照：余量充足时缩容照旧、但不带容量代价提示
+        plan_data["estimated_capacity_headroom"] = 0.92
+        plan_file.write_text(yaml.safe_dump(plan_data, sort_keys=False), encoding="utf-8")
+        out2 = tmp_path / "recon2"
+        result2 = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_file),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(out2),
+            ],
+        )
+        assert result2.exit_code == 0, result2.output
+        assert "scale_replicas replicas 2 -> 1" in result2.output
+        assert "容量余量压到声明下限以下" not in result2.output
 
     def test_cooldown_notice_discloses_suppressed_action(self, capsys):
         """回归: CLI 冷却提示须与 decision_log 一致，写明被压制的建议.
