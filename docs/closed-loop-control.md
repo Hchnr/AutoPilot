@@ -53,8 +53,9 @@ Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。�
 > - 同一窗口内的多行记录（导出重试/重复采集）只保留**最新**一行，合并条数写入 `analysis_summary.duplicate_windows_merged`，并在 CLI 与 `decision_log.md` 显式提示。否则一次观测就能凑满「3 个连续窗口」，绕过防震荡确认。
 > - 只有窗口序号**相邻**（步长 1）才计入连续窗口。中间缺窗口（采集中断、漏行）会中断连续计数，避免把相隔数小时的记录拼接成「持续违反 15 分钟」。
 > - 信号已出现但连续窗口数未达确认阈值时，输出层标记为「确认中」（`pending_ttft_violations` / `pending_itl_violations` / `pending_low_util_windows`），既不操作，也不声称部署健康。
-> - **已达确认阈值但被压制**（冷却期、错误率门禁、无可行动作）的轮次同样写入上述键：streak 数只存在于被丢弃的 `action.reason` 里，若不补披露，读者反而看不到违规已持续多久。报告写「已达 N 窗口确认阈值，但本次未执行任何操作」，而非「无需调整」。
+> - **已达确认阈值但被压制**（压制来源只有冷却期这一条：`SafeguardEngine.is_allowed` 只有冷却与「单次单操作」两条规则，错误率偏高只挂提示、从不拦动作）的轮次同样写入上述键：streak 数只存在于被丢弃的 `action.reason` 里，若不补披露，读者反而看不到违规已持续多久。报告写「已达 N 窗口确认阈值，但本次未执行任何操作」，而非「无需调整」。
 > - **被压制的 `action.reason` 要整句带出，而不只是字段名与数字。** `pending_ttft_violations` / `pending_itl_violations` / `pending_low_util_windows` 只兜底了这三类信号：OOM 缓解动作（降并发 → 换 KV dtype → 换池）一旦被冷却压制，摘要里只剩一行 `OOM events: N`，正文只剩「有信号触发了一次变更」，读者分不清压的是 OOM（该立刻人工换池）还是普通缩容。因此 `analysis_summary.cooldown_blocked_action` 现携带 `reason`，CLI 写「（触发原因：…）」、`decision_log.md` 写 `Trigger: …`；低负载那一档在确认「被压制的就是 `scale_replicas`」后直接写明「处于冷却期未缩容」，不再退回「可能被冷却期、错误率门禁或 KV 投影约束拦下」的猜测列表。
+> - **已知的压制原因不能再写成猜测列表。** TTFT/ITL 达阈值那一档此前仍写「但本次未执行任何操作（可能被冷却期或错误率门禁压制）：请核对原因后再决定是否人工介入」——同一屏上一行已经写明「被压制建议：`scale_replicas`，replicas 1 -> 2（触发原因：TTFT SLO violated for 4 consecutive windows）」，下一行却把它退回待排查项，而且点名了代码里并不存在的「错误率门禁」。现在冷却期压制时直接写「本该执行的变更处于上次操作的冷却期内被压制（被压制建议：…）：冷却期结束后会自动重新评估，通常无需人工介入」，`decision_log.md` 写 `held by the post-action cooldown … is the suppressed suggestion above`；只有确实没有冷却期时才退回「本次未产出可执行动作，请核对 decision_log」。
 > - **趋势需要至少 3 个窗口。** 趋势用前后两段均值比较：1 个窗口切不出前后段，2 个窗口各段只有 1 个点，任何抖动都会被读成趋势。因此窗口数 < 3 时 `analysis_summary` 里的 `trend` 为 `unknown`（不是 `stable`），`decision_log.md` 写 `trend=unknown` 并说明「a trend needs at least 3 windows」。把「没数据」写成 `stable` 会让读者以为积压已经稳定。
 
 ### 操作映射

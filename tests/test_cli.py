@@ -1341,6 +1341,54 @@ class TestCli:
         assert "ITL SLO violated for 6 consecutive window(s)" in log
         assert "was not sized for it" in log
 
+    def test_reconcile_cooldown_suppressed_ttft_is_not_a_guess_list(self, tmp_path):
+        """回归: 端到端第二次 reconcile（冷却期内）不得把已知原因写成猜测列表.
+
+        第一次运行给出 scale_replicas（replicas 1 -> 2），第二次落在冷却期内：
+        摘要上一行已写明「被压制建议…触发原因：TTFT」，下一行却把它写成「可能被
+        冷却期或错误率门禁压制」，读者只能自己去拼，还可能去核对一个并不存在的
+        门禁。修好后两行同口径，decision_log 也把根因与建议串起来。
+        """
+        plan_out = tmp_path / "plan"
+        assert CliRunner().invoke(main, _plan_args(str(plan_out))).exit_code == 0
+        plan_file = plan_out / "deployment_plan.yaml"
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 0.45, "queue_depth": 3, '
+                '"p95_ttft_ms": 1500, "p95_itl_ms": 30, '
+                '"gpu_utilization": 0.5, "kv_cache_utilization": 0.4, '
+                '"oom_count": 0, "error_rate": 0.0'
+                "}"
+                for i in range(4)
+            )
+            + "\n"
+        )
+        out = tmp_path / "recon"
+        args = [
+            "reconcile",
+            "--plan",
+            str(plan_file),
+            "--telemetry",
+            str(telemetry),
+            "--output",
+            str(out),
+        ]
+        first = CliRunner().invoke(main, args)
+        assert first.exit_code == 0, first.output
+        assert "建议操作: scale_replicas" in first.output
+        second = CliRunner().invoke(main, args)
+        assert second.exit_code == 0, second.output
+        assert "本该执行的变更处于上次操作的冷却期内被压制" in second.output
+        assert "被压制建议：scale_replicas，replicas 1 -> 2" in second.output
+        assert "错误率门禁" not in second.output
+        assert "请核对原因" not in second.output
+        log = (out / "decision_log.md").read_text(encoding="utf-8")
+        assert "held by the post-action cooldown" in log
+        assert "is the suppressed suggestion above" in log
+
     def test_pending_low_util_with_suppressed_scale_down_blames_cooldown(self, capsys):
         """回归: 低负载缩容被冷却压制时，提示要写确切原因而不是猜测列表.
 
@@ -1363,8 +1411,15 @@ class TestCli:
         assert "处于冷却期未缩容" in out
         assert "可能被" not in out
 
-    def test_pending_low_util_with_other_suppressed_action_keeps_guess_list(self, capsys):
-        """对照: 被压制的不是缩容时，不得断言「冷却期导致没缩容」."""
+    def test_pending_low_util_with_other_suppressed_action_names_cooldown(
+        self, capsys
+    ):
+        """对照: 被压制的是别的建议时，仍可断言「冷却期拦下了全部候选」.
+
+        冷却期会拦下本轮**所有**候选（含缩容），所以这里不再需要猜测列表；
+        但要如实说明被压制的是哪一条（见上一条被压制建议），不能含混成「可能
+        被冷却期、错误率门禁或 KV 投影约束拦下」——错误率门禁在代码里不存在。
+        """
         summary = {
             "pending_low_util_windows": 6,
             "cooldown_blocked": True,
@@ -1378,8 +1433,57 @@ class TestCli:
         }
         assert _echo_unresolved_signals(summary, has_actions=False) is True
         out = capsys.readouterr().out
-        assert "可能被冷却期、错误率门禁或 KV 投影约束拦下" in out
+        assert "所有候选建议（含缩容）都被压制" in out
+        assert "见上一条被压制建议" in out
+        assert "可能被" not in out
+        assert "错误率门禁" not in out
         assert "处于冷却期未缩容" not in out
+
+    def test_confirmed_ttft_streak_with_suppressed_scale_up_names_cooldown(
+        self, capsys
+    ):
+        """回归: 冷却期压制扩容时，已确认的 TTFT 违反要写确切原因.
+
+        实测同一屏上，上一行已经写「处于上次操作的冷却期内…（被压制建议：
+        scale_replicas，replicas 1 -> 2）（触发原因：TTFT SLO violated for 4
+        consecutive windows）」，下一行却写「但本次未执行任何操作（可能被冷却期
+        或错误率门禁压制）：请核对原因」：一是点名了代码里根本不存在的门禁
+        （`SafeguardEngine.is_allowed` 只有冷却与单次单操作两条规则，错误率偏高
+        只做提示、从不拦动作），二是把已知答案退回成待排查项。
+        """
+        summary = {
+            "pending_ttft_violations": 4,
+            "cooldown_blocked": True,
+            "cooldown_blocked_action": {
+                "action": "scale_replicas",
+                "field": "replicas",
+                "from_value": 1,
+                "to_value": 2,
+                "reason": (
+                    "TTFT SLO violated for 4 consecutive windows, "
+                    "scaling up to handle load"
+                ),
+            },
+        }
+        assert _echo_unresolved_signals(summary, has_actions=False) is True
+        out = capsys.readouterr().out
+        assert "本该执行的变更处于上次操作的冷却期内被压制" in out
+        assert "被压制建议：scale_replicas，replicas 1 -> 2" in out
+        assert "冷却期结束后会自动重新评估" in out
+        assert "错误率门禁" not in out
+        assert "请核对原因" not in out
+
+    def test_confirmed_ttft_streak_without_cooldown_points_at_decision_log(
+        self, capsys
+    ):
+        """对照: 没有冷却期时不臆造压制机制，改为指向 decision_log."""
+        summary = {"pending_ttft_violations": 4}
+        assert _echo_unresolved_signals(summary, has_actions=False) is True
+        out = capsys.readouterr().out
+        assert "但本次未产出可执行动作" in out
+        assert "decision_log" in out
+        assert "冷却期" not in out
+        assert "错误率门禁" not in out
 
     def test_reconcile_elevated_error_rate_reports_not_healthy(self, tmp_path):
         """回归: 延迟正常但错误率偏高时不得报「可接受范围」，应提示人工排查.

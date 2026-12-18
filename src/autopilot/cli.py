@@ -780,11 +780,36 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         if not windows_seen:
             continue
         if windows_seen >= need:
-            click.echo(
-                f"⚠️ 已连续 {windows_seen} 个窗口违反 {metric} SLO（已达 "
-                f"{need} 窗口确认阈值），但本次未执行任何操作"
-                "（可能被冷却期或错误率门禁压制）：请核对原因后再决定是否人工介入。"
-            )
+            # 唯一会压制已确认信号的是冷却期：`SafeguardEngine.is_allowed` 只有
+            # 冷却与「单次单操作」两条规则，错误率偏高只做提示、从不拦动作。
+            # 此前这里写「可能被冷却期或错误率门禁压制」：一是点名了代码里不存在的
+            # 门禁，二是同一屏上一行已经写明「被压制建议：scale_replicas…触发原因：
+            # TTFT SLO violated for 4 consecutive windows」，把已知答案退回成待
+            # 排查项，运维会去核对一个不存在的原因。
+            blocked = summary.get("cooldown_blocked_action") or {}
+            if summary.get("cooldown_blocked"):
+                detail = ""
+                if blocked.get("action"):
+                    target = (
+                        blocked.get("to_value")
+                        if blocked.get("to_value") != ""
+                        else "（需人工指定目标池）"
+                    )
+                    detail = (
+                        f"（被压制建议：{blocked['action']}，{blocked.get('field')} "
+                        f"{blocked.get('from_value')} -> {target}）"
+                    )
+                click.echo(
+                    f"⚠️ 已连续 {windows_seen} 个窗口违反 {metric} SLO（已达 "
+                    f"{need} 窗口确认阈值），本该执行的变更处于上次操作的冷却期内被"
+                    f"压制{detail}：冷却期结束后会自动重新评估，通常无需人工介入。"
+                )
+            else:
+                click.echo(
+                    f"⚠️ 已连续 {windows_seen} 个窗口违反 {metric} SLO（已达 "
+                    f"{need} 窗口确认阈值），但本次未产出可执行动作：请核对 "
+                    "decision_log 里的信号与守卫记录后再决定是否人工介入。"
+                )
             noticed = True
         else:
             click.echo(
@@ -817,11 +842,24 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
                 "未缩容（见上一条被压制建议）：冷却期结束后会重新评估，通常无需人工介入。"
             )
         else:
-            click.echo(
-                f"⚠️ 已连续 {pending_low} 个窗口 GPU 利用率偏低（已达 "
-                f"{CONSECUTIVE_WINDOWS_SCALE_DOWN} 窗口确认阈值），但本次未缩容"
-                "（可能被冷却期、错误率门禁或 KV 投影约束拦下）：请核对原因后再决定是否人工介入。"
-            )
+            # 剩下的情形只有两种，都不该写成猜测列表（尤其「错误率门禁」这个
+            # 机制在代码里并不存在：错误率偏高只挂提示，从不拦动作）：
+            # - 冷却期内被压制的是别的建议：所有候选都被冷却拦下，缩容自然也
+            #   没执行，原因是确定的；
+            # - 根本没产出候选：原因在 decision_log 里，让读者按线索核对。
+            if summary.get("cooldown_blocked"):
+                click.echo(
+                    f"⚠️ 已连续 {pending_low} 个窗口 GPU 利用率偏低（已达 "
+                    f"{CONSECUTIVE_WINDOWS_SCALE_DOWN} 窗口确认阈值），但本次处于"
+                    "冷却期，所有候选建议（含缩容）都被压制（见上一条被压制建议）："
+                    "冷却期结束后会重新评估，通常无需人工介入。"
+                )
+            else:
+                click.echo(
+                    f"⚠️ 已连续 {pending_low} 个窗口 GPU 利用率偏低（已达 "
+                    f"{CONSECUTIVE_WINDOWS_SCALE_DOWN} 窗口确认阈值），但本次未缩容："
+                    "请核对 decision_log 里的信号与守卫记录后再决定是否人工介入。"
+                )
         noticed = True
     elif pending_low:
         click.echo(

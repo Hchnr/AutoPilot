@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 749 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 753 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -261,7 +261,11 @@ python -m mypy  # 类型检查门禁
 | `test_cooldown_without_reason_does_not_emit_empty_trigger`（test_reporter）| 对照：摘要缺 `reason`（旧调用方）时不输出空的 `Trigger: .` 残句 |
 | `test_cooldown_notice_discloses_trigger_reason`（test_cli）| 回归：CLI 冷却提示同步写「（触发原因：…）」，并保留「需人工指定目标池」 |
 | `test_pending_low_util_with_suppressed_scale_down_blames_cooldown`（test_cli）| 回归：被压制的就是 `scale_replicas` 时，低负载提示直接写明「处于冷却期未缩容」，不再退回「可能被冷却期、错误率门禁或 KV 投影约束拦下」的猜测列表 |
-| `test_pending_low_util_with_other_suppressed_action_keeps_guess_list`（test_cli）| 对照：被压制的是别的动作（换池）时不得断言「冷却期导致没缩容」 |
+| `test_pending_low_util_with_other_suppressed_action_names_cooldown`（test_cli）| 对照：被压制的是别的动作（换池）时写「冷却期拦下了全部候选（含缩容）」并指向「见上一条被压制建议」，不再有「可能被…」的猜测列表 |
+| `test_confirmed_ttft_streak_with_suppressed_scale_up_names_cooldown`（test_cli）| 回归：冷却期压制扩容时，已达 3 窗阈值的 TTFT 提示写「本该执行的变更处于上次操作的冷却期内被压制（被压制建议：`scale_replicas`，replicas 1 -> 2）」，删掉「可能被冷却期或错误率门禁压制：请核对原因」（`SafeguardEngine.is_allowed` 只有冷却与单次单操作，错误率从不拦动作） |
+| `test_confirmed_ttft_streak_without_cooldown_points_at_decision_log`（test_cli）| 对照：没有冷却期时不臆造压制机制，改为「本次未产出可执行动作，请核对 decision_log」 |
+| `test_reconcile_cooldown_suppressed_ttft_is_not_a_guess_list`（test_cli）| 端到端：同一份 telemetry 连跑两次，第二次落在冷却期内，CLI 与 decision_log 同时把根因指向被压制建议（`held by the post-action cooldown … is the suppressed suggestion above`） |
+| `test_confirmed_streak_names_the_cooldown_as_the_holder`（test_reconciler）| 回归：`cooldown_blocked` 在场时报告把「已达阈值的违反」与上一条被压制建议连起来，而不是只说「no action was made this cycle」 |
 | `test_reconcile_cooldown_disclosure_carries_trigger_reason`（test_cli）| 端到端：orchestrator → reporter 链路携带 `reason`，decision_log 出现 `Trigger: OOM detected` |
 | `test_trend_unknown_below_three_samples` | 回归：样本不足 3 个时 `_trend` 返回 `unknown`（1 个窗口切不出前后两段、2 个窗口各段仅 1 点），不再谎报 `stable`；3 个点起才判 `increasing` |
 | `test_analysis_marks_trend_unknown_when_windows_insufficient` | 回归：1–2 个窗口的分析摘要里 TTFT/ITL/队列深度趋势均为 `unknown` |

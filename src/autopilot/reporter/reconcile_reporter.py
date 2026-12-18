@@ -674,8 +674,10 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             "that the deployment is healthy.\n"
         )
     # 信号已出现但没有对应动作：未达确认阈值（观察继续）与已达阈值但被压制
-    # （冷却/错误率门禁）都要如实披露——后者的 streak 数只存在于被丢弃的
-    # action.reason 里，若不在此处补披露，读者反而看不到违规已持续多久。
+    # （只有冷却期会压制动作：`SafeguardEngine.is_allowed` 只有冷却与单次单操作
+    # 两条规则，错误率只做提示、从不拦动作）都要如实披露——后者的 streak 数只
+    # 存在于被丢弃的 action.reason 里，若不在此处补披露，读者反而看不到违规已
+    # 持续多久。
     for key, metric, need in (
         ("pending_ttft_violations", "TTFT", 3),
         ("pending_itl_violations", "ITL", 3),
@@ -684,6 +686,33 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         if not windows_seen:
             continue
         if windows_seen >= need:
+            if analysis.get("cooldown_blocked"):
+                # 冷却期是本轮唯一的压制来源，上一段已经把「被压制的是哪条建议、
+                # 触发原因是什么」写清楚了：此处再把原因写成未知（或不写），读者
+                # 就只能自己去把两段拼起来，甚至去核对一个并不存在的门禁。
+                blocked = analysis.get("cooldown_blocked_action") or {}
+                detail = ""
+                if blocked.get("action"):
+                    target = (
+                        blocked.get("to_value")
+                        if blocked.get("to_value") != ""
+                        else "a target that requires manual selection"
+                    )
+                    detail = (
+                        f" The change this breach needs is the suppressed suggestion "
+                        f"above (`{blocked['action']}`, {blocked.get('field')} "
+                        f"{blocked.get('from_value')} -> {target}); it is what the "
+                        "cooldown is holding back and it is re-evaluated once the "
+                        "cooldown ends."
+                    )
+                notes.append(
+                    f"**{metric} SLO violated for {windows_seen} consecutive "
+                    f"window(s) (at or above the {need}-window confirmation "
+                    "threshold); the suggested change is held by the post-action "
+                    f"cooldown, so no action was made this cycle.**{detail} This is "
+                    "not a statement that the deployment is healthy.\n"
+                )
+                continue
             notes.append(
                 f"**{metric} SLO violated for {windows_seen} consecutive "
                 f"window(s) (at or above the {need}-window confirmation "

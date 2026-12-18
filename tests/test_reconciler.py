@@ -2031,6 +2031,50 @@ class TestWindowGranularity:
         assert "no action was made this cycle" in report
         assert "No action needed" not in report
 
+    def test_confirmed_streak_names_the_cooldown_as_the_holder(self, current_plan):
+        """回归: 冷却期压制时，报告要把「已达阈值的违反」与上一条被压制建议连起来.
+
+        `SafeguardEngine.is_allowed` 只有冷却与单次单操作两条规则：动作被压制时
+        原因只有冷却期这一条。报告若只写「no action was made this cycle」，读者
+        就得自己把上一段（被压制的是哪条建议、触发原因是什么）拼回来。
+        """
+        telemetry = self._records(
+            [
+                "2026-06-20T13:00:00Z",
+                "2026-06-20T13:05:00Z",
+                "2026-06-20T13:10:00Z",
+            ]
+        )
+        analysis = analyze_telemetry(telemetry)
+        window = window_index("2026-06-20T13:10:00Z")
+        guard = SafeguardEngine(
+            cooldown_windows=3, last_action_window=window, current_window=window
+        )
+        actions = decide_actions(
+            current_plan, telemetry, analysis, safeguard=guard
+        )
+        assert actions == []
+        assert analysis["pending_ttft_violations"] == 3
+        # 编排层在此处补写冷却期标记与被打回的建议（见 orchestrator 的对应分支）。
+        analysis["cooldown_blocked"] = True
+        analysis["cooldown_blocked_action"] = {
+            "action": "scale_replicas",
+            "field": "replicas",
+            "from_value": 2,
+            "to_value": 3,
+            "reason": "TTFT SLO violated for 3 consecutive windows",
+        }
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=[],
+                analysis_summary=analysis,
+                current_plan=current_plan.model_dump(),
+            )
+        )
+        assert "held by the post-action cooldown" in report
+        assert "is the suppressed suggestion above" in report
+        assert "No action needed" not in report
+
     def test_confirmed_low_util_streak_survives_suppression(self, current_plan):
         """回归: 达缩容阈值但被冷却压制的轮次同样披露 streak 数."""
         plan = current_plan
