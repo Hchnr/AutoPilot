@@ -555,6 +555,22 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
             "请先降低 max_num_seqs 或换更大显存的池。"
         )
         noticed = True
+    # 已确认的延迟违反 + 本轮动作不处置它：动作照常打印，但不能让它把延迟越线挤掉。
+    for key, metric in (
+        ("unaddressed_ttft_violations", "TTFT"),
+        ("unaddressed_itl_violations", "ITL"),
+    ):
+        unaddressed = summary.get(key) or {}
+        if not unaddressed:
+            continue
+        click.echo(
+            f"⚠️ 已连续 {unaddressed.get('windows', 0)} 个窗口违反 {metric} SLO"
+            f"（最近窗口 {unaddressed.get('latest_ms', 0):.0f}ms > 阈值 "
+            f"{unaddressed.get('threshold_ms', 0):.0f}ms），但本轮建议的 "
+            f"{unaddressed.get('action', '')} 针对的是显存压力/成本，并不处置这条延迟"
+            "违反：执行后需复测延迟，扩容/换池等容量动作仍需另行安排。"
+        )
+        noticed = True
     # 信号已出现但没有对应动作：未达确认阈值与已达阈值但被压制都要如实披露。
     for key, metric, need in (
         ("pending_ttft_violations", "TTFT", CONSECUTIVE_WINDOWS_SCALE_UP),

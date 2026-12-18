@@ -333,6 +333,8 @@ UNRESOLVED_SIGNAL_KEYS: tuple[str, ...] = (
     "pending_ttft_violations",
     "pending_itl_violations",
     "pending_low_util_windows",
+    "unaddressed_ttft_violations",
+    "unaddressed_itl_violations",
     "load_beyond_plan",
     "plan_over_capacity",
     "error_rate_rising",
@@ -588,6 +590,27 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             "earlier events are not explained by the current windows either: "
             "confirm the trigger (request burst, batch size, cache growth) was "
             "actually resolved before treating the deployment as healthy.\n"
+        )
+    # 已确认的延迟违反 + 本轮动作不处置它（OOM 触底后只能切 KV dtype/换池、成本信号
+    # 要缩容）：被丢弃的候选动作 reason 里有 streak，若对此沉默，读者会把「换 dtype」
+    # 或「缩容」当成延迟问题的处置结果。
+    for key, metric in (
+        ("unaddressed_ttft_violations", "TTFT"),
+        ("unaddressed_itl_violations", "ITL"),
+    ):
+        unaddressed = analysis.get(key)
+        if not unaddressed:
+            continue
+        notes.append(
+            f"**{metric} SLO violated for {unaddressed.get('windows', 0)} "
+            f"consecutive window(s) (latest {unaddressed.get('latest_ms', 0):.0f}ms "
+            f"vs the {unaddressed.get('threshold_ms', 0):.0f}ms limit), and this "
+            f"cycle's action (`{unaddressed.get('action', '')}`) does not address "
+            "it.** The action above relieves memory pressure / cost rather than the "
+            "queueing delay behind this violation, so the latency breach is still "
+            "open: re-check the metric after the action lands and plan the capacity "
+            "change it needs. This is not a statement that the deployment is "
+            "healthy.\n"
         )
     # 信号已出现但没有对应动作：未达确认阈值（观察继续）与已达阈值但被压制
     # （冷却/错误率门禁）都要如实披露——后者的 streak 数只存在于被丢弃的

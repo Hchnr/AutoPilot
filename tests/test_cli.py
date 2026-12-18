@@ -741,6 +741,57 @@ class TestCli:
         assert "Trigger: OOM detected" in log
         assert "within acceptable parameters" not in log
 
+    def test_reconcile_discloses_latency_breach_beside_memory_action(self, tmp_path):
+        """回归: 端到端锁定「OOM 动作 + 延迟连续违反」两条都要出现在产物里.
+
+        并发已在下限时 OOM 只会退化为切 KV dtype/换池，延迟 streak 写在被丢弃的
+        候选 reason 里；若不单独披露，decision_log 与 CLI 都看不到 TTFT 已连续
+        6 个窗口 1600ms（阈值 800ms），读者会以为换 dtype 顺带解决了延迟。
+        """
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        base = json.loads(
+            (EXAMPLES / "telemetry.jsonl").read_text(encoding="utf-8").splitlines()[0]
+        )
+        rows = [
+            dict(
+                base,
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                oom_count=2,
+                error_rate=0.001,
+                gpu_utilization=0.95,
+                kv_cache_utilization=0.97,
+                p95_ttft_ms=1600,
+                p95_itl_ms=80,
+            )
+            for i in range(6)
+        ]
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
+        )
+        recon = tmp_path / "recon"
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(recon),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "建议操作:" in result.output
+        assert "已连续 6 个窗口违反 TTFT SLO" in result.output
+        assert "并不处置这条延迟违反" in result.output
+        log = (recon / "decision_log.md").read_text(encoding="utf-8")
+        assert "TTFT SLO violated for 6 consecutive window(s)" in log
+        assert "does not address it" in log
+        assert "within acceptable parameters" not in log
+
     def test_pending_low_util_with_suppressed_scale_down_blames_cooldown(self, capsys):
         """回归: 低负载缩容被冷却压制时，提示要写确切原因而不是猜测列表.
 
@@ -973,6 +1024,35 @@ class TestCli:
         out = capsys.readouterr().out
         assert "冷却期内" in out
         assert "被压制建议" not in out
+
+    def test_unaddressed_latency_notice_after_action(self, capsys):
+        """回归: 动作针对显存/成本时，CLI 仍须点出未处置的延迟违反.
+
+        实测 6 个窗口 TTFT 1600ms（阈值 800ms）+ ITL 80ms + KV 97% + OOM 12 次时，
+        CLI 只打印 change_kv_cache_dtype；若不补这条提示，终端读者会认为换 dtype
+        之后延迟问题就解决了。
+        """
+        summary = {
+            "unaddressed_ttft_violations": {
+                "windows": 6,
+                "latest_ms": 1600,
+                "threshold_ms": 800,
+                "action": "change_kv_cache_dtype",
+            }
+        }
+        assert _echo_unresolved_signals(summary, has_actions=True) is True
+        out = capsys.readouterr().out
+        assert "已连续 6 个窗口违反 TTFT SLO" in out
+        assert "1600ms > 阈值 800ms" in out
+        assert "change_kv_cache_dtype" in out
+        assert "并不处置这条延迟违反" in out
+
+    def test_unaddressed_latency_key_in_unresolved_key_set(self):
+        """回归: 新键必须进 UNRESOLVED_SIGNAL_KEYS，否则「健康」前提判断漏掉它."""
+        from autopilot.reporter.reconcile_reporter import UNRESOLVED_SIGNAL_KEYS
+
+        assert "unaddressed_ttft_violations" in UNRESOLVED_SIGNAL_KEYS
+        assert "unaddressed_itl_violations" in UNRESOLVED_SIGNAL_KEYS
 
     def test_unresolved_signal_key_sets_match_reporter(self):
         """回归: CLI 与 reporter 的未解决信号键集须来自同一常量.

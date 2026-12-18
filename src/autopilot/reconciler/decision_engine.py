@@ -487,6 +487,15 @@ def decide_actions(
                 action.to_value,
                 action.risk_level,
             )
+            _record_unaddressed_latency(
+                analysis,
+                action,
+                ttft_violations=ttft_violations,
+                itl_violations=itl_violations,
+                latest=telemetry[-1],
+                ttft_slo=ttft_slo,
+                itl_slo=itl_slo,
+            )
             return [action]
 
     # 走到这里说明本次没有任何操作（含被守卫压制的情况）。若信号已出现但连续
@@ -550,6 +559,55 @@ def _trailing_streak(
 def _can_adjust_batch(plan: DeploymentPlan) -> bool:
     """是否还有调整 batch 参数的空间."""
     return plan.max_num_seqs > 32
+
+
+def _addresses_latency(action: ReconcileAction) -> bool:
+    """该建议本身是否在缓解「排队延迟」这个信号.
+
+    只按建议对并发/容量的作用方向判断，不看它由哪个分支产生：降批量与扩副本都会
+    减少单副本排队，能直接被当作延迟违反的处置；切 KV dtype、换池、升 TP/PP 与缩容
+    则不会缩短本轮的排队延迟（缩容还会进一步拉长）。
+    """
+    if action.action == "adjust_max_num_seqs":
+        return int(action.to_value) < int(action.from_value)
+    if action.action == "scale_replicas":
+        return int(action.to_value) > int(action.from_value)
+    return False
+
+
+def _record_unaddressed_latency(
+    analysis: dict,
+    action: ReconcileAction,
+    *,
+    ttft_violations: int,
+    itl_violations: int,
+    latest: TelemetryRecord,
+    ttft_slo: float,
+    itl_slo: float,
+) -> None:
+    """记录「已确认的延迟违反没有被本轮动作处置」这一事实.
+
+    延迟违反的 streak 只写在候选动作的 reason 里。当并发已在下限（OOM/KV 临界只能
+    切 KV dtype 或换池）、或成本信号要缩容时，最终只输出那一条动作，`pending_*`
+    也不会置位（它们只在无动作时才写），于是「TTFT 连续 6 个窗口 1600ms（阈值
+    800ms）」在 CLI 与 decision_log.md 里一个字都不剩——读者会把「换 dtype 之后
+    就好」当成结论，而延迟越线其实仍然敞着。这里把未处置的信号单独留痕，交给输出
+    层如实披露，而不是让它随被丢弃的 reason 一起消失。
+    """
+    if _addresses_latency(action):
+        return
+    for key, metric_violations, latest_ms, threshold_ms in (
+        ("unaddressed_ttft_violations", ttft_violations, latest.p95_ttft_ms, ttft_slo),
+        ("unaddressed_itl_violations", itl_violations, latest.p95_itl_ms, itl_slo),
+    ):
+        if metric_violations < CONSECUTIVE_WINDOWS_SCALE_UP:
+            continue
+        analysis[key] = {
+            "windows": metric_violations,
+            "latest_ms": latest_ms,
+            "threshold_ms": threshold_ms,
+            "action": action.action,
+        }
 
 
 def _relieves_kv_pressure(action: ReconcileAction) -> bool:

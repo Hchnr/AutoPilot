@@ -2107,3 +2107,100 @@ class TestWindowGranularity:
         )
         assert "GPU utilization low for 4 consecutive window(s)" in report
         assert "No action needed" not in report
+
+
+class TestUnaddressedLatencyDisclosure:
+    """动作不处置延迟违反时，延迟 streak 不能随被丢弃的 reason 一起消失."""
+
+    def _memory_bound_plan(self, current_plan: DeploymentPlan) -> DeploymentPlan:
+        """并发已在下限的计划：OOM 只能退化到切 KV dtype / 换池."""
+        return current_plan.model_copy(
+            update={"max_num_seqs": MIN_MAX_NUM_SEQS, "precision": "bf16"}
+        )
+
+    def _records(
+        self,
+        windows: int,
+        *,
+        oom: int = 0,
+        ttft: float = 1600,
+        itl: float = 80,
+        queue_depth: int = 70,
+        gpu: float = 0.95,
+    ) -> list[TelemetryRecord]:
+        return [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{5 * i:02d}:00Z",
+                request_rate=0.4,
+                queue_depth=queue_depth,
+                p95_ttft_ms=ttft,
+                p95_itl_ms=itl,
+                gpu_utilization=gpu,
+                kv_cache_utilization=0.97,
+                oom_count=oom,
+                error_rate=0.001,
+            )
+            for i in range(windows)
+        ]
+
+    def test_memory_action_keeps_latency_violations_visible(self, current_plan):
+        """回归: OOM 触底后只切 KV dtype，TTFT/ITL 连续违反必须仍然披露.
+
+        实测 6 个窗口 TTFT 1600ms（阈值 800ms）、ITL 80ms（阈值 45ms）、KV 97%、
+        OOM 12 次时，产物里只有 change_kv_cache_dtype，延迟越线在 CLI 与
+        decision_log 中一个字都没有——读者会把「换 dtype」当成延迟问题的处置。
+        """
+        plan = self._memory_bound_plan(current_plan)
+        telemetry = self._records(6, oom=2)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert [a.action for a in actions] == ["change_kv_cache_dtype"]
+        assert analysis["unaddressed_ttft_violations"] == {
+            "windows": 6,
+            "latest_ms": 1600,
+            "threshold_ms": 800,
+            "action": "change_kv_cache_dtype",
+        }
+        assert analysis["unaddressed_itl_violations"]["windows"] == 6
+        assert "pending_ttft_violations" not in analysis
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=actions,
+                analysis_summary=analysis,
+                current_plan=plan.model_dump(),
+            )
+        )
+        assert "TTFT SLO violated for 6 consecutive window(s)" in report
+        assert "does not address it" in report
+        assert "Not Healthy" in report or "not a statement" in report
+
+    def test_latency_mitigation_action_reports_no_unaddressed_signal(self, current_plan):
+        """对照: 本轮动作本身就是降排队（扩副本）时，不得声称延迟违反未被处置."""
+        plan = self._memory_bound_plan(current_plan)
+        telemetry = self._records(3, queue_depth=70)
+        for record in telemetry:
+            record.gpu_utilization = 0.95
+            record.kv_cache_utilization = 0.5
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert [a.action for a in actions] == ["scale_replicas"]
+        assert "unaddressed_ttft_violations" not in analysis
+        assert "unaddressed_itl_violations" not in analysis
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=actions,
+                analysis_summary=analysis,
+                current_plan=plan.model_dump(),
+            )
+        )
+        assert "does not address it" not in report
+
+    def test_only_confirmed_metric_is_disclosed(self, current_plan):
+        """只披露真正连续越线的那个指标：TTFT 正常、ITL 越线时不得带出 TTFT."""
+        plan = self._memory_bound_plan(current_plan)
+        telemetry = self._records(6, oom=2, ttft=200)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert [a.action for a in actions] == ["change_kv_cache_dtype"]
+        assert "unaddressed_ttft_violations" not in analysis
+        assert analysis["unaddressed_itl_violations"]["windows"] == 6
