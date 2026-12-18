@@ -426,31 +426,29 @@ class TestCli:
             output,
         ]
 
-    def test_plan_flags_batch_budget_capping_servable_context(self, tmp_path):
-        """回归: chunked prefill 关闭时，单批 token 预算才是可服务的上下文上限.
+    def test_plan_recommends_servable_config_for_long_window_models(self, tmp_path):
+        """回归: 推荐方案自己必须满足「vLLM 能启动」这条硬约束.
 
-        scenario_2 的推荐配置同时写着 max_num_batched_tokens=6104、
-        max_model_len=32768、chunked prefill 关闭：关闭分块后一次前向必须装下整条
-        prompt，超过 6104 token 的请求排不进任何一次 batch（vLLM 在该组合下直接
-        拒绝启动），而报告里的显存余量告警正是按「32768 token 的请求会到来」讲的。
-        两句话自相矛盾，读者只会以为长请求能跑、只是会吃余量。
+        scenario_2 是长生成、短输入场景：chunked prefill 的启发式判据（输入 P90
+        是否 > 2048）会判它不需要分块，于是推荐出 max_num_batched_tokens=6104、
+        max_model_len=32768、chunked prefill 关闭的组合——vLLM 在该组合下直接拒绝
+        启动，工具只好反过来劝读者自己改配置。生成端现在保证：预算装不下模型窗口
+        就打开 chunked prefill，推荐方案永远是可启动的。
         """
         result = CliRunner().invoke(
             main, self._scenario_plan_args(EXAMPLES_S2, str(tmp_path / "plan"))
         )
         assert result.exit_code == 0, result.output
-        assert "关闭 chunked prefill 时单批 token 预算就是可服务的上下文上限" in result.output
-        assert "max_model_len 降到" in result.output
+        plan = yaml.safe_load(
+            (tmp_path / "plan" / "deployment_plan.yaml").read_text(encoding="utf-8")
+        )
+        model = yaml.safe_load((EXAMPLES_S2 / "model.yaml").read_text(encoding="utf-8"))
+        max_model_len = model["max_model_len"]
+        assert plan["max_num_batched_tokens"] < max_model_len
+        assert plan["enable_chunked_prefill"] is True
+        assert plan["prefill_chunk_size"] <= plan["max_num_batched_tokens"]
         report = (tmp_path / "plan" / "decision_report.md").read_text(encoding="utf-8")
-        assert "The batch budget caps the servable context" in report
-
-    def test_plan_no_batch_budget_warning_when_chunked_prefill_on(self, tmp_path):
-        """对照: 开启 chunked prefill（scenario_1）时不得出现该告警."""
-        result = CliRunner().invoke(main, _plan_args(str(tmp_path / "plan")))
-        assert result.exit_code == 0, result.output
-        assert "关闭 chunked prefill 时单批 token 预算" not in result.output
-        report = (tmp_path / "plan" / "decision_report.md").read_text(encoding="utf-8")
-        assert "The batch budget caps the servable context" not in report
+        assert "Chunked Prefill: enabled" in report
 
     def test_plan_warns_when_p99_context_exceeds_window(self, tmp_path):
         """回归: P99 上下文超出 max_model_len 时，终端摘要必须点名.

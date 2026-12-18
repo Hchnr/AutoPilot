@@ -24,7 +24,7 @@ Workload 分析器将原始请求日志（`traffic.jsonl`）转化为结构化�
 
 计算输入和输出 Token 的 P50、P90、P99。直接影响：
 - 显存规划（KV Cache 分配使用 P99）
-- Chunked Prefill 决策（输入 P90 > 2048 时启用）
+- Chunked Prefill 决策（输入 P90 > 2048 时启用；单批预算装不下模型窗口时强制启用）
 - Prefill 分块大小选择
 
 ### 请求速率（RPS）
@@ -101,7 +101,7 @@ Workload 分析器将原始请求日志（`traffic.jsonl`）转化为结构化�
 
 | 特征 | 影响 |
 |------|------|
-| input_tokens_p90 > 2048 | 启用 Chunked Prefill |
+| input_tokens_p90 > 2048 | 启用 Chunked Prefill（另：单批预算装不下 `max_model_len` 时强制启用，否则 vLLM 拒绝启动） |
 | prefix 覆盖率 > 30% 且复用率 > 30% | 启用 Prefix Cache |
 | burst_ratio | 容量余量大小 |
 | estimated_concurrency | max_num_seqs 初始值 |

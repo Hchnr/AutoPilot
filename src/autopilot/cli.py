@@ -336,21 +336,11 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
 
     # 关闭 chunked prefill 时，一次前向必须装下整条 prompt：max_num_batched_tokens
     # 就是单条请求能用的上下文上限，而不是 max_model_len。scenario_2（长生成场景）
-    # 的推荐配置是 max_num_batched_tokens=6104 / max_model_len=32768 / chunked
-    # prefill 关闭——vLLM 在该组合下直接拒绝启动，即便能启动，超过 6104 token 的
-    # 请求也排不进 batch，而上面那条显存余量告警正是按「32768 token 的请求会到来」
-    # 讲的：两句话互相矛盾，读者只会以为长请求能跑、只是吃余量。
-    if not rec.enable_chunked_prefill and rec.max_num_batched_tokens < model_spec.max_model_len:
-        click.echo(
-            f"⚠️ 关闭 chunked prefill 时单批 token 预算就是可服务的上下文上限："
-            f"max_num_batched_tokens={rec.max_num_batched_tokens} 而 "
-            f"max_model_len={model_spec.max_model_len}，超过 "
-            f"{rec.max_num_batched_tokens} token 的请求排不进任何一次前向（vLLM 在 "
-            "chunked prefill 关闭且预算小于 max_model_len 时直接拒绝启动），上面按 "
-            f"{model_spec.max_model_len} token 讲的显存余量对应的是这些服务不了的请求；"
-            f"要么开启 chunked prefill（chunk ≤ {rec.max_num_batched_tokens}），要么把 "
-            f"max_model_len 降到 {rec.max_num_batched_tokens}，让两个数字描述同一个窗口"
-        )
+    # 曾经挑出 max_num_batched_tokens=6104 / max_model_len=32768 / chunked prefill
+    # 关闭的组合——vLLM 在该组合下直接拒绝启动，摘要只好反过来劝读者自己改配置。
+    # 现在由候选生成端保证自洽（预算装不下模型窗口就打开 chunked prefill，见
+    # `generate_candidates`），这里不再需要一条「请自行修方案」的告警：
+    # 方案本身要么能起来，要么不会出现在推荐里。
 
     # p99_e2e_ms 声明了却不参与候选过滤：三个内置场景的推算值分别是 8.2s / 64s /
     # 48s，对应声明的 8s / 30s / 15s 全部超出（scenario_2 超两倍），而终端摘要只给

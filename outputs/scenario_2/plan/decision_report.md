@@ -37,8 +37,8 @@
 - Max Num Seqs: 16
 - Max Batched Tokens: 6104
 - Prefix Cache: disabled
-- Chunked Prefill: disabled
-- ⚠️ **The batch budget caps the servable context, not `max_model_len`**: `max_num_batched_tokens` is 6104 while `max_model_len` is 32768. With chunked prefill disabled a prefill must fit in a single forward pass, so a request longer than 6104 tokens cannot be scheduled at all (vLLM refuses to start when `max_num_batched_tokens` < `max_model_len` and chunked prefill is off), and the KV headroom above — sized for requests up to 32768 tokens — describes requests this plan cannot serve. Enable chunked prefill (chunk size ≤ 6104) or lower `max_model_len` to 6104 so the two numbers describe the same serving window
+- Chunked Prefill: enabled
+- Prefill Chunk Size: 1024
 
 ## Scoring Breakdown
 

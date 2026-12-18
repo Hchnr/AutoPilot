@@ -121,9 +121,11 @@ safety_margin = 10% of subtotal (权重 + KV + 运行时开销)
   上下文上限**，而不是 `max_model_len`：一次前向必须装下整条 prompt，超过预算的
   请求排不进 batch（vLLM 在「chunked prefill 关闭且预算 < max_model_len」时直接
   拒绝启动）。预算由 P90 输入 × max_num_seqs 推出并夹在 [2048, 16384]，与
-  `max_model_len` 无关，因此两者同时出现时终端与报告都会点明「显存余量讲的长请求
-  在这份配置下服务不了」，并给出两条出路（开 chunked prefill，或把 max_model_len
-  降到预算之内）
+  `max_model_len` 无关，因此候选生成器把这条约束**算进生成逻辑**：只要预算装不下
+  模型窗口，就强制打开 chunked prefill（chunk 压到预算以内），「关闭」只保留给窗口
+  能装进单批预算的模型。即：不会推荐一份自己都起不来的配置（场景二曾推荐
+  `max_num_batched_tokens=6104` / `max_model_len=32768` / chunked prefill 关闭，
+  只能反过来让读者自己去改）
 - `memory_gb` 与 `gpu_type` 名字里的容量必须指同一张卡：前者决定装不装得下、
   `max_num_seqs` 上界与显存余量，后者决定吞吐 / 延迟画像与（fp8 的）算力档位。
   两者矛盾时（复制一个池只改型号名，例如 `L40S-48GB` 留着 H800 的

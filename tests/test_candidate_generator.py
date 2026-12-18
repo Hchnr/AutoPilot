@@ -993,3 +993,76 @@ class TestMaxNumSeqsMemoryFit:
         for c in l40s:
             assert c.estimated_peak_memory_per_gpu_gb <= 48 * 0.95
 
+
+class TestChunkedPrefillServingWindow:
+    """推荐方案的 chunked prefill 必须与模型窗口自洽（否则 vLLM 拒绝启动）."""
+
+    @staticmethod
+    def _short_input_long_output() -> WorkloadSummary:
+        return WorkloadSummary(
+            input_tokens_p50=300,
+            input_tokens_p90=700,
+            input_tokens_p99=900,
+            output_tokens_p50=800,
+            output_tokens_p90=2000,
+            output_tokens_p99=3000,
+            avg_rps=5.0,
+            peak_rps=10.0,
+            burst_ratio=2.0,
+            prefix_reuse_rate=0.2,
+            total_requests=400,
+            requests_with_prefix=40,
+            estimated_concurrency=4.0,
+            is_prefill_heavy=False,
+            is_latency_sensitive=True,
+            has_time_pattern=True,
+            peak_window_rps=9.0,
+            valley_window_rps=2.0,
+        )
+
+    def test_long_window_model_gets_chunked_prefill_even_for_short_inputs(
+        self, model, cluster, backends, slo
+    ):
+        """短输入 + 大窗口：启发式判「不需要分块」，但 2048~16384 的预算装不下 32768."""
+        workload = self._short_input_long_output()
+        candidates = generate_candidates(
+            model, cluster, backends, workload, MemoryEstimator(model=model), slo
+        )
+        assert candidates
+        for c in candidates:
+            assert c.max_num_batched_tokens < model.max_model_len
+            assert c.enable_chunked_prefill is True
+            assert c.prefill_chunk_size <= c.max_num_batched_tokens
+
+    def test_small_window_model_keeps_chunked_prefill_off(
+        self, model, cluster, backends, slo
+    ):
+        """对照: 窗口小到能装进单批预算时，不该无谓地打开 chunked prefill."""
+        small = model.model_copy(update={"max_model_len": 2048})
+        workload = self._short_input_long_output()
+        candidates = generate_candidates(
+            small, cluster, backends, workload, MemoryEstimator(model=small), slo
+        )
+        assert candidates
+        assert all(c.enable_chunked_prefill is False for c in candidates)
+
+    @pytest.mark.parametrize("max_model_len", [2048, 8192, 32768])
+    @pytest.mark.parametrize("long_inputs", [True, False])
+    def test_every_candidate_is_startable(
+        self, model, cluster, backends, slo, workload, max_model_len, long_inputs
+    ):
+        """不变量: 关闭 chunked prefill 的候选必须预算 ≥ 模型窗口."""
+        spec = model.model_copy(update={"max_model_len": max_model_len})
+        wl = workload if long_inputs else self._short_input_long_output()
+        candidates = generate_candidates(
+            spec, cluster, backends, wl, MemoryEstimator(model=spec), slo
+        )
+        assert candidates
+        for c in candidates:
+            assert c.enable_chunked_prefill or (
+                c.max_num_batched_tokens >= max_model_len
+            ), (
+                f"{c.gpu_pool}/TP={c.tensor_parallel} 关闭 chunked prefill 却只有 "
+                f"{c.max_num_batched_tokens} 预算服务 {max_model_len} 窗口"
+            )
+

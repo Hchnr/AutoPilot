@@ -29,7 +29,7 @@
 | 精度 | FP8 | FP8 | FP8 |
 | 副本数 | 1 | 1 | 1 |
 | Prefix Cache | ✅ 启用 | ❌ 关闭 | ✅ 启用 |
-| Chunked Prefill | ✅ 启用 | ❌ 关闭 | ✅ 启用 |
+| Chunked Prefill | ✅ 启用 | ✅ 启用 | ✅ 启用 |
 | Prefill Chunk Size | 1024 | 1024 | 1024 |
 | max_num_batched_tokens | 16384 | 6104 | 16384 |
 | max_num_seqs | 16 | 16 | 16 |
@@ -68,7 +68,9 @@
 
 **决策逻辑**：
 1. **Prefix Cache 关闭** — 覆盖率仅 9%，91% 的请求完全无法受益，启用只会浪费显存
-2. **Chunked Prefill 关闭** — 输入 P90=763 远低于 2048，单次 prefill 即可完成，无需分块
+2. **Chunked Prefill 启用（不是按输入长度判的）** — 输入 P90=763 远低于 2048 阈值，
+   单次 prefill 本可完成；但预算只有 6104 而模型窗口是 32768，关闭分块后 vLLM 直接
+   拒绝启动（一次前向装不下整条 prompt），因此生成端强制打开分块、chunk 压到预算以内
 3. **max_num_batched_tokens=6104** — 输出长序列占用大量 decode 时间，限制 batch token 数避免单请求被过度延迟
 4. **TTFT 较低（155ms）** — 输入短，prefill 几乎不耗时
 5. **Reconcile 无操作** — ITL 16ms 远低于 35ms SLO，系统运行健康

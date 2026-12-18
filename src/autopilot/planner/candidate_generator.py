@@ -387,6 +387,21 @@ def generate_candidates(
                                 workload
                             ) and backend.features.get("chunked_prefill", False)
                             chunk_size = _decide_prefill_chunk_size(workload)
+                            # 关闭 chunked prefill 时，一次前向必须装下整条 prompt：
+                            # 单批 token 预算就是可服务的上下文上限，而 vLLM 在
+                            # 「关闭 chunked prefill 且预算 < max_model_len」的组合下
+                            # 直接拒绝启动。实测 scenario_2（长生成、短输入）挑出的
+                            # 推荐方案正是 6104 vs 32768、chunked prefill 关闭——工具
+                            # 推荐一份自己都说起不来的配置，再让读者自己去改。这里改为
+                            # 由生成端保证自洽：预算装不下模型窗口就把 chunked prefill
+                            # 打开（chunk 压到预算以内），「关闭」只保留给预算够的模型。
+                            if (
+                                not enable_chunked
+                                and backend.features.get("chunked_prefill", False)
+                                and max_batched_tokens < model.max_model_len
+                            ):
+                                enable_chunked = True
+                                chunk_size = min(chunk_size, max_batched_tokens)
 
                             # 成本
                             hourly_cost = total_gpus * pool.hourly_cost_per_gpu

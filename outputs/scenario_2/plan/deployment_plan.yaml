@@ -1,6 +1,6 @@
 backend: vllm
 confidence: 1.0
-enable_chunked_prefill: false
+enable_chunked_prefill: true
 enable_prefix_cache: false
 estimated_capacity_headroom: 0.879545634920635
 estimated_hourly_cost: 14.0
