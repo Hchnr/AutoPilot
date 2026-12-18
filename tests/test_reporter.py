@@ -688,6 +688,32 @@ class TestReconcileReporter:
         assert "**No action needed.**" not in report
         assert "within acceptable parameters" not in report
 
+    def test_historical_oom_not_reported_as_healthy(self):
+        """回归: OOM 只发生在旧窗口时，报告须说明时间且不得称「在可接受范围内」."""
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 20,
+                "errors": {
+                    "total_oom": 2,
+                    "windows_since_last_oom": 16,
+                    "avg_error_rate": 0.001,
+                },
+                "oom_historical": {
+                    "total_events": 2,
+                    "windows_since_last_oom": 16,
+                    "recent_window_count": 5,
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "OOM events occurred earlier in this window set" in report
+        assert "most recently 16 windows ago" in report
+        assert "none in the last 5 windows" in report
+        assert "**No action needed.**" not in report
+        assert "within acceptable parameters" not in report
+
     def test_latest_window_error_spike_suppresses_healthy_verdict(self):
         """回归: 最新窗口错误率越线、均值未越线时，报告不得称「在可接受范围内」."""
         result = ReconcileResult(

@@ -418,6 +418,19 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
                 "延迟指标正常，但错误率偏高：无自动配置操作建议，请排查应用层/上游故障。"
             )
         noticed = True
+    historical_oom = summary.get("oom_historical")
+    if historical_oom:
+        # 全程累计 OOM 曾让十几窗前的一次 OOM 触发换池（需重启）；只去掉动作而不
+        # 披露，则「OOM events: 2」与「在可接受范围内」同屏。两者都误导。
+        click.echo(
+            f"⚠️ 本批窗口内曾发生 OOM（共 {historical_oom.get('total_events', 0)} 次，"
+            f"最近一次在 {historical_oom.get('windows_since_last_oom', 0)} 个窗口前），"
+            f"但最近 {historical_oom.get('recent_window_count', 0)} 个窗口没有 OOM："
+            "本次不据此改配置（换池需重启，近期已无 OOM），"
+            "但这几次 OOM 也未被当前窗口解释——请确认触发原因"
+            "（突发流量 / 批大小 / cache 增长）是否真的已解决，再认为部署健康。"
+        )
+        noticed = True
     rising_error = summary.get("error_rate_rising")
     if rising_error:
         # 均值把「此刻正在失败」平均掉了：20 个窗口里最新一个 60% 失败、其余干净

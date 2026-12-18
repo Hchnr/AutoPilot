@@ -1,6 +1,7 @@
 """Telemetry 分析器 - 分析线上指标趋势."""
 
 import math
+from collections.abc import Callable, Sequence
 
 from autopilot.models.telemetry import TelemetryRecord
 
@@ -73,10 +74,30 @@ def analyze_telemetry(records: list[TelemetryRecord]) -> dict:
         },
         "errors": {
             "total_oom": sum(oom_counts),
+            "last_oom_index": _last_index(oom_counts, lambda v: v > 0),
+            "windows_since_last_oom": _windows_since_last(oom_counts, lambda v: v > 0),
             "avg_error_rate": sum(error_rates) / n,
             "max_error_rate": max(error_rates),
         },
     }
+
+
+def _last_index(values: Sequence[float], predicate: Callable[[float], bool]) -> int | None:
+    """返回最后一个满足条件的窗口下标；全不满足时返回 None."""
+    for index in range(len(values) - 1, -1, -1):
+        if predicate(values[index]):
+            return index
+    return None
+
+
+def _windows_since_last(
+    values: Sequence[float], predicate: Callable[[float], bool]
+) -> int | None:
+    """返回距最后一个满足条件的窗口的窗口数（当前窗口为 0）；全不满足时 None."""
+    index = _last_index(values, predicate)
+    if index is None:
+        return None
+    return len(values) - 1 - index
 
 
 def _trend(values: list[float]) -> str:

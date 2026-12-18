@@ -1430,6 +1430,48 @@ class TestErrorRateHealth:
         assert analysis.get("low_util_unactionable") is True
         assert "kv_high_unactionable" not in analysis
 
+    def test_oom_outside_recent_windows_does_not_move_pool(self):
+        """回归: 16 窗之前的一次 OOM 不得再触发换池（risk=high，需重启）.
+
+        实测 20 窗遥测里只有第 4 窗 oom_count=2，之后 16 个窗口全部干净（GPU 50%、
+        KV 40%、延迟正常），旧实现按全程累计 `total_oom` 判定，仍输出
+        `change_gpu_pool h800-sxm -> (需人工指定目标池)` 并标「需重启」，
+        而 decision_log 只写「OOM events: 2」，不写发生在第几窗——运维无法判断
+        该不该执行一次要重启的迁移。
+        """
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T{10 + i // 12}:{(i * 5) % 60:02d}:00Z",
+                request_rate=0.4,
+                queue_depth=1,
+                p95_ttft_ms=300,
+                p95_itl_ms=15,
+                gpu_utilization=0.5,
+                kv_cache_utilization=0.4,
+                oom_count=(2 if i == 3 else 0),
+                error_rate=0.001,
+            )
+            for i in range(20)
+        ]
+        plan = _build_plan("fp8", "auto")
+        analysis = analyze_telemetry(telemetry)
+        assert analysis["errors"]["windows_since_last_oom"] == 16
+        assert decide_actions(plan, telemetry, analysis) == []
+        historical = analysis["oom_historical"]
+        assert historical["total_events"] == 2
+        assert historical["windows_since_last_oom"] == 16
+        assert historical["recent_window_count"] == 5
+        # 最近窗口内的 OOM 仍必须动作（安全关键），不得被上一条误伤
+        fresh = [
+            record.model_copy(update={"oom_count": (1 if i == 18 else 0)})
+            for i, record in enumerate(telemetry)
+        ]
+        fresh_analysis = analyze_telemetry(fresh)
+        actions = decide_actions(plan, fresh, fresh_analysis)
+        assert len(actions) == 1
+        assert "1 event in the last 5 windows" in actions[0].reason
+        assert "oom_historical" not in fresh_analysis
+
     def test_latest_window_error_spike_is_not_averaged_away(self):
         """回归: 最新窗口错误率 60%、其余 19 窗干净时不得被判为健康.
 

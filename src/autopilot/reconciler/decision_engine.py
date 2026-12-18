@@ -29,6 +29,11 @@ _FP8_KV_BYTES = KV_DTYPE_BYTES["fp8"]
 CONSECUTIVE_WINDOWS_SCALE_UP = 3
 CONSECUTIVE_WINDOWS_SCALE_DOWN = 5
 
+# OOM 的「仍然有效」窗口数：OOM 是瞬时事件，只按全程累计取和会让十几窗之前、
+# 早已恢复的一次 OOM 永久触发高风险的换池（需重启）建议，且报告不会说明它发生在
+# 什么时候。超过这个窗口数就不再据此改配置，但必须显式披露（见 oom_historical）。
+RECENT_OOM_WINDOWS = 5
+
 # 阈值
 KV_CACHE_HIGH_THRESHOLD = 0.90
 KV_CACHE_CRITICAL_THRESHOLD = 0.95
@@ -121,6 +126,22 @@ def decide_actions(
         windows, gpu_utils, lambda v: v < GPU_UTIL_LOW_THRESHOLD
     )
     total_oom = sum(r.oom_count for r in telemetry)
+    # OOM 是瞬时事件：只有最近窗口内的 OOM 才值得现在改配置。全程累计会让十几窗
+    # 之前、之后一直平稳的一次 OOM 永久触发换池建议（risk=high，需重启），而报告
+    # 只写「OOM events: 2」不写发生在第几窗，读者无法判断该不该执行。
+    oom_recent = sum(r.oom_count for r in telemetry[-RECENT_OOM_WINDOWS:])
+    oom_recent_phrase = (
+        f"{oom_recent} event{'s' if oom_recent != 1 else ''} in the last "
+        f"{min(RECENT_OOM_WINDOWS, len(telemetry))} windows"
+    )
+    if total_oom > 0 and oom_recent == 0:
+        analysis["oom_historical"] = {
+            "total_events": total_oom,
+            "windows_since_last_oom": analysis.get("errors", {}).get(
+                "windows_since_last_oom"
+            ),
+            "recent_window_count": min(RECENT_OOM_WINDOWS, len(telemetry)),
+        }
     # 队列深度趋势：持续增长佐证拥塞，用于提升扩容置信度
     queue_trend = analysis.get("queue_depth", {}).get("trend", "stable")
 
@@ -173,8 +194,9 @@ def decide_actions(
         consecutive_low,
     )
 
-    # 1. OOM（安全关键，最高优先级）
-    if total_oom > 0:
+    # 1. OOM（安全关键，最高优先级）——但只认最近窗口内的 OOM：全程累计会让
+    #    17 个窗口之前、之后一直平稳的一次 OOM 一直触发换池（需重启）。
+    if oom_recent > 0:
         # 下限必须与规划器一致（MIN_MAX_NUM_SEQS）：规划器永远不会产出更小的
         # max_num_seqs，若这里降到 9，下一轮 plan 又会回到 ≥16，OOM→9→16→OOM
         # 来回震荡；已经在下限时同样应升级为降 KV 精度/换池，而不是继续压并发。
@@ -188,7 +210,10 @@ def decide_actions(
                     field="max_num_seqs",
                     from_value=plan.max_num_seqs,
                     to_value=reduced,
-                    reason=f"OOM detected ({total_oom} events), aggressively reducing max_num_seqs",
+                    reason=(
+                        f"OOM detected ({oom_recent_phrase}), "
+                        "aggressively reducing max_num_seqs"
+                    ),
                     confidence=0.95,
                 )
             )
@@ -199,7 +224,7 @@ def decide_actions(
             candidates.append(
                 _memory_relief_action(
                     plan,
-                    reason=f"OOM detected ({total_oom} events)",
+                    reason=f"OOM detected ({oom_recent_phrase})",
                     constraints=constraints,
                 )
             )

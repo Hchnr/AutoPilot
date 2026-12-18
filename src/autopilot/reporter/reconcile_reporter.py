@@ -336,6 +336,7 @@ UNRESOLVED_SIGNAL_KEYS: tuple[str, ...] = (
     "load_beyond_plan",
     "plan_over_capacity",
     "error_rate_rising",
+    "oom_historical",
 )
 
 
@@ -565,6 +566,22 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             "a healthy deployment: requests are failing right now, so check the "
             "latest window's upstream/application logs before trusting the rest of "
             "this report. This is not a statement that the deployment is healthy.\n"
+        )
+    historical_oom = analysis.get("oom_historical")
+    if historical_oom:
+        # 全程累计的 OOM 会被当成「正在发生」而给出换池（需重启）建议；反过来，
+        # 若只是不再触发动作而不披露，报告会把「之前 OOM 过 2 次」与「在可接受
+        # 范围内」放在同一屏。两者都误导，故改为「不改配置 + 明确说明发生在何时」。
+        notes.append(
+            f"**OOM events occurred earlier in this window set "
+            f"({historical_oom.get('total_events', 0)} events, most recently "
+            f"{historical_oom.get('windows_since_last_oom', 0)} windows ago), but "
+            f"none in the last {historical_oom.get('recent_window_count', 0)} "
+            "windows.** The deployment is not changed on that basis — a GPU pool "
+            "move needs a restart and the recent windows show no OOM — but the "
+            "earlier events are not explained by the current windows either: "
+            "confirm the trigger (request burst, batch size, cache growth) was "
+            "actually resolved before treating the deployment as healthy.\n"
         )
     # 信号已出现但没有对应动作：未达确认阈值（观察继续）与已达阈值但被压制
     # （冷却/错误率门禁）都要如实披露——后者的 streak 数只存在于被丢弃的
