@@ -494,10 +494,9 @@ backends:
       - fp8
     tp_values: [1, 2, 4, 8]
     pp_values: [1, 2]
-    features:
+    features:  # 只允许候选生成器真正读取的键，其余（如 cuda_graph）加载期报错
       prefix_cache: true
       chunked_prefill: true
-      speculative_decoding: false
     constraints:
       - "tp * pp <= gpu_count"
       - "prefix_cache requires kv_cache"
@@ -516,7 +515,6 @@ backends:
     features:
       prefix_cache: true
       chunked_prefill: true
-      speculative_decoding: false
     constraints:
       - "tp <= gpu_count"
       - "pp == 1"  # sglang 当前不支持 PP
@@ -532,7 +530,8 @@ class BackendSpec:
     supported_kv_cache_dtypes: list[str]
     tp_values: list[int]
     pp_values: list[int]
-    features: dict[str, bool]
+    features: dict[str, bool]  # 只接受 prefix_cache / chunked_prefill：候选生成器
+                               # 只读取这两个键，其余键（拼写偏差或空承诺）在加载期报错
     constraints: list[str]  # 文档化声明：除「fp8 requires gpu_arch >= sm_89」外，
                             # 代码不解析具体表达式（fp8 权重 / fp8 KV 在 sm_80 及
                             # 以下会被生成阶段剪掉，见 estimator/gpu_arch.py；型号未

@@ -1,6 +1,8 @@
 """Loader 健壮性测试."""
 
 import json
+import re
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -1538,6 +1540,34 @@ class TestFieldValidationErrorMessage:
         )
         with pytest.raises(InputLoadError, match="不支持的 feature: \\['cuda_graph'\\]"):
             load_backends(p)
+
+    def test_docs_plan_backends_example_loads(self, tmp_path):
+        """回归: docs/plan.md §7.1 的后端示例照抄进去会直接跑不起来.
+
+        文档把这段 yaml 当作「能力配置驱动」的范例，但示例里写着
+        speculative_decoding: false——features 只允许候选生成器真正读取的键，
+        照抄示例会得到「不支持的 feature: ['speculative_decoding']」，一句规划
+        都跑不出来。这里直接从文档抽出 backends 代码块喂给 load_backends，
+        示例再漂移就会失败。
+        """
+        from autopilot.loader import load_backends
+
+        doc = (Path(__file__).resolve().parent.parent / "docs" / "plan.md").read_text(
+            encoding="utf-8"
+        )
+        examples = [
+            block
+            for block in re.findall(r"```yaml\n(.*?)```", doc, re.S)
+            if block.lstrip().startswith("backends:")
+        ]
+        assert examples, "docs/plan.md 缺少 backends 示例"
+
+        p = tmp_path / "backends.yaml"
+        p.write_text(examples[0], encoding="utf-8")
+        cfg = load_backends(p)
+        assert set(cfg.backends) == {"vllm", "sglang"}
+        for spec in cfg.backends.values():
+            assert {"prefix_cache", "chunked_prefill"} <= set(spec.features)
 
     def test_many_field_errors_are_truncated(self, tmp_path):
         """回归: 一次报出十几条 pydantic 错误会淹没有效信息，最多列 3 条."""
