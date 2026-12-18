@@ -515,6 +515,35 @@ class TestCli:
         assert "p99_e2e_ms=8000ms" in result.output
         assert "这条预算没参与筛选" in result.output
 
+    def test_plan_e2e_advice_names_the_gpu_limit_when_pool_is_full(self, tmp_path):
+        """回归: 集群只剩 4 张卡、方案正好用满时，不许再建议「加副本」.
+
+        报告上方的「总计 4 卡 / 池容量 4 卡」与「加副本或换更快的池」互相矛盾：
+        池里没有余卡，这句话当天无法执行。必须先算额度，剩不下一个副本时直接说
+        要先扩池/抬高额度。
+        """
+        cluster = (EXAMPLES / "cluster.yaml").read_text(encoding="utf-8")
+        capped = cluster.replace("count: 8", "count: 4", 1)
+        assert capped != cluster
+        cluster_path = tmp_path / "cluster.yaml"
+        cluster_path.write_text(capped, encoding="utf-8")
+        out = tmp_path / "plan"
+        args = _plan_args(str(out))
+        args[args.index("--cluster") + 1] = str(cluster_path)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        assert "推算 P99 端到端" in result.output
+        assert "池容量只剩 0 张" in result.output
+        assert "加副本或换更快的池" not in result.output
+
+    def test_plan_e2e_advice_keeps_add_replicas_when_a_replica_fits(self, tmp_path):
+        """对照: 默认 8 卡集群里方案只占 4 张，仍保留「加副本或换更快的池」."""
+        out = tmp_path / "plan"
+        result = CliRunner().invoke(main, _plan_args(str(out)))
+        assert result.exit_code == 0, result.output
+        assert "加副本或换更快的池" in result.output
+        assert "只剩 0 张" not in result.output
+
     def test_plan_no_e2e_warning_when_budget_not_declared(self, tmp_path):
         """对照: 未显式声明 p99_e2e_ms 时不得按内置默认值告警."""
         slo = (EXAMPLES / "slo.yaml").read_text(encoding="utf-8")

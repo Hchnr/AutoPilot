@@ -310,6 +310,48 @@ class TestPlanReporter:
         assert "12285ms > p99_e2e_ms = 8000.0ms" in report
         assert "only enforces P95 TTFT and P95 ITL" in report
 
+    def test_p99_warning_drops_add_replicas_when_pool_is_full(self):
+        """回归: 方案吃满池容量时，不能还建议「加副本」.
+
+        推荐方案 replicas=2 × TP4 = 8 张卡，而池容量正是 8：同一份报告上面写着
+        `Total GPUs: 8`、`GPU Pool Capacity: 8 GPUs`，下面却建议「add replicas
+        / a faster pool」——池里一张余卡都没有，照做只能先去扩池。这类建议必须
+        先算额度，剩不下一个副本就直说要先抬额度。
+        """
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(p95_ttft_ms=800, p95_itl_ms=45, p99_e2e_ms=8000),
+        )
+        report = self._render(_plan(gpu_pool_capacity=8), slo=slo)
+        assert "exceeds the declared P99 budget" in report
+        assert "only 0 remain under the GPU pool's capacity" in report
+        assert "Either add replicas" not in report
+
+    def test_p99_warning_drops_add_replicas_when_gpu_budget_is_full(self):
+        """回归: 吃满 maximum_gpu_count（池更大也没用）时同样不许说「加副本」."""
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                p95_ttft_ms=800,
+                p95_itl_ms=45,
+                p99_e2e_ms=8000,
+                maximum_gpu_count=8,
+            ),
+        )
+        report = self._render(_plan(), slo=slo)
+        assert "only 0 remain under maximum_gpu_count" in report
+        assert "Either add replicas" not in report
+
+    def test_p99_warning_keeps_add_replicas_when_a_replica_fits(self):
+        """对照: 还剩得下一个副本时保留「加副本或换更快的池」，不得误报额度用尽."""
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(p95_ttft_ms=800, p95_itl_ms=45, p99_e2e_ms=8000),
+        )
+        report = self._render(_plan(gpu_pool_capacity=12), slo=slo)
+        assert "Either add replicas / a faster pool" in report
+        assert "remain under" not in report
+
     def test_declared_end_to_end_budget_met_has_no_warning(self):
         """对照: 声明的预算够宽时只给估计值，不得刷出警告."""
         slo = SloConfig(

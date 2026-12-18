@@ -12,7 +12,11 @@ from autopilot.reconciler.decision_engine import (
     CONSECUTIVE_WINDOWS_SCALE_DOWN,
     CONSECUTIVE_WINDOWS_SCALE_UP,
 )
-from autopilot.reporter.plan_reporter import assumed_constraints, confidence_level
+from autopilot.reporter.plan_reporter import (
+    assumed_constraints,
+    confidence_level,
+    scale_out_allowance,
+)
 from autopilot.reporter.reconcile_reporter import UNRESOLVED_SIGNAL_KEYS
 
 #: 置信度档位 → 终端摘要里的画像来源说明（与报告 Confidence 一节同口径）
@@ -360,12 +364,26 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
         "p99_e2e_ms" in slo_config.constraints.model_fields_set
         and e2e_p99_ms > slo_config.constraints.p99_e2e_ms
     ):
+        # 「加副本」要看额度：本方案 replicas × TP × PP 已经等于池容量或
+        # maximum_gpu_count 时，加副本根本无从执行——摘要上方的
+        # 「总计 X 卡 / 池容量 Y 卡」与这句「加副本」会互相打脸。
+        spare, limit_name = scale_out_allowance(rec, slo_config)
+        if spare >= rec.tensor_parallel * rec.pipeline_parallel:
+            remedy = "要压它得降单 token 时间（加副本或换更快的池）"
+        else:
+            # 英文口径在报告里是 "the GPU pool's capacity" / "maximum_gpu_count"
+            limit_label = "池容量" if limit_name == "the GPU pool's capacity" else limit_name
+            remedy = (
+                "要压它得降单 token 时间，但加副本需要再 "
+                f"{rec.tensor_parallel * rec.pipeline_parallel} 张卡，"
+                f"{limit_label}只剩 {spare} 张：请先扩池/抬高额度，"
+                "或当天直接换更快的池"
+            )
         click.echo(
             f"⚠️ 推算 P99 端到端 {e2e_p99_ms:.0f}ms 已超过 slo.yaml 声明的 "
             f"p99_e2e_ms={slo_config.constraints.p99_e2e_ms:g}ms（P95 TTFT + P95 ITL × "
             f"(P99 输出 {p99_output_tokens:.0f} token − 1)）：推荐方案只按 P95 TTFT / "
-            "P95 ITL 过滤，这条预算没参与筛选；要压它得降单 token 时间（加副本或换更"
-            "快的池），或确认该预算本就不该生效并调大它"
+            f"P95 ITL 过滤，这条预算没参与筛选；{remedy}，或确认该预算本就不该生效并调大它"
         )
     if dry_run:
         click.echo("dry-run: 未写入任何文件")

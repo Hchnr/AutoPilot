@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 736 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 741 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -418,6 +418,7 @@ python -m mypy  # 类型检查门禁
 | `test_plan_reports_memory_headroom_is_not_worst_case` / `test_plan_no_worst_case_note_when_sized_at_full_window`（test_cli） | 第五条搬进终端的报告告警：余量按 `min(P99 输入 + P99 输出, max_model_len)` 估，示例场景 77.8% 看着宽裕，但只按 5465 token/序列 算，接近窗口（32768）时单序列 KV 是假设值的 6.0 倍，几条并发的长上下文请求即可 OOM。断言摘要同时给出余量、序列长度、倍数与 OOM 后果；上下文已按窗口封顶时不得再声称「不是最坏情况上界」 |
 | `test_plan_warns_when_p99_context_exceeds_window` / `test_plan_no_context_warning_when_trace_fits_window`（test_cli） | 同一对照的第三条：`P99 输入 + P99 输出 > max_model_len` 此前只写进 `decision_report.md`，终端摘要照样打印 `score` 与置信度。现在超窗时摘要打印「P99 输入 + P99 输出 = 5000 token 已超过 max_model_len=4096 …只对装得下的那部分流量成立」；示例 trace 装得下窗口时不得出现该行 |
 | `test_plan_warns_when_declared_e2e_budget_exceeded` / `test_plan_no_e2e_warning_when_budget_not_declared`（test_cli） | 同一对照必须出现在**终端摘要**：`p99_e2e_ms` 的超出此前只写在 `decision_report.md`，摘要只给 score 与置信度，读起来像「三条 SLO 都达标」。现在示例场景会打印「推算 P99 端到端 8237ms 已超过 slo.yaml 声明的 p99_e2e_ms=8000ms」并给出「降单 token 时间或调大预算」两条路；未显式声明该字段时不按内置默认值告警 |
+| `test_p99_warning_drops_add_replicas_when_pool_is_full` / `test_p99_warning_drops_add_replicas_when_gpu_budget_is_full` / `test_p99_warning_keeps_add_replicas_when_a_replica_fits`（test_reporter）+ `test_plan_e2e_advice_names_the_gpu_limit_when_pool_is_full` / `test_plan_e2e_advice_keeps_add_replicas_when_a_replica_fits`（test_cli） | 回归：「加副本」这条建议此前不看额度：把集群改成 4 张卡（方案 replicas=1 × TP4 正好用满）后，报告同屏写着 `Total GPUs: 4`、`GPU Pool Capacity: 4 GPUs`，P99 告警仍建议「add replicas / a faster pool」，终端摘要也照旧建议「加副本或换更快的池」——池里一张余卡都没有，当天无法执行。现在 `scale_out_allowance()` 先算 `replicas × TP × PP` 与 `min(池容量, maximum_gpu_count)` 之差，剩不下一个副本时改写成「加副本需要再 N 张卡，池容量/`maximum_gpu_count` 只剩 M 张：请先扩池/抬高额度」，并有报告（池满、预算满）与终端（池满）三处断言；对照是默认 8 卡集群（方案占 4 张）仍保留原建议 |
 | `test_plan_dry_run_without_output_option` / `test_plan_without_output_option_points_at_dry_run`（test_cli）+ `test_dry_run_needs_no_output_dir` / `test_write_output_without_output_dir_raises`（test_e2e） | 回归：`plan` 的 `--output` 曾是 required，`--dry-run` 也一样——与 README「仅打印推荐方案、不写入任何文件」矛盾：用户得先编一个输出目录，还会怀疑它是否被创建/覆盖（实际 dry-run 分支根本不碰该路径）。现在 dry-run 可省略 `--output`，非 dry-run 缺它会在**加载与计算之前**报 `缺少 --output … 请改用 --dry-run`（不是先算一遍再失败）；编排层 `plan_workflow(write_output=True, output_dir=None)` 给出 `ValueError` 而不是在 `mkdir` 处抛 `TypeError` |
 | `test_kv_critical_uses_latest_window_not_history_average` / `test_kv_spike_in_older_window_does_not_raise_alarm_now`（test_reconciler） | 回归：KV 从 55% 爬到 98% 时全程均值只有 62%，旧实现拿均值比 95%，CLI 输出「无需调整：当前部署在可接受范围内」，而报告同屏印着 `KV cache utilization: max=98%`——下一个窗口就可能 OOM。现在临界判据取最近窗口，理由写明 `98% in the latest window`；反向也不回退成 `max`（历史尖峰 98% + 之后回落 55% 时不告警），`KV 偏高`（预防性切 fp8）仍按均值 |
 

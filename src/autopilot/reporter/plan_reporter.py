@@ -16,6 +16,23 @@ from autopilot.models.cluster import declared_memory_gb
 from autopilot.models.slo import assumed_constraint_fields
 
 
+def scale_out_allowance(plan: DeploymentPlan, slo: SloConfig) -> tuple[int, str]:
+    """算出本方案还能加多少个副本的「额度」以及额度由谁决定.
+
+    「加副本」这条建议并非总能执行：推荐方案自己可能已经吃满额度。此时报告开头
+    那两行 `Total GPUs: 8` 与 `GPU Pool Capacity: 8 GPUs` 就和「add replicas」
+    直接打架——池里再没有卡，加副本只能先扩池或抬 `maximum_gpu_count`。返回
+    （还能新增的卡数, 决定额度的名字），供报告与 CLI 共用，避免两边口吻不一。
+    """
+    used = plan.replicas * plan.tensor_parallel * plan.pipeline_parallel
+    allowance = slo.constraints.maximum_gpu_count
+    limit_name = "maximum_gpu_count"
+    if plan.gpu_pool_capacity is not None and plan.gpu_pool_capacity < allowance:
+        allowance = plan.gpu_pool_capacity
+        limit_name = "the GPU pool's capacity"
+    return max(allowance - used, 0), limit_name
+
+
 def confidence_level(confidence: float) -> str:
     """把方案置信度映射到与 ProfileLookup 来源一致的四档.
 
@@ -353,12 +370,26 @@ def generate_plan_report(
     # 拿它去否定方案只会刷出一条无从处置的警告。
     declared_e2e = "p99_e2e_ms" in slo.constraints.model_fields_set
     if declared_e2e and e2e_p99_ms > slo.constraints.p99_e2e_ms:
+        # 「加副本」只在额度没吃满时可执行：池里还剩几张卡，直接看本方案的
+        # replicas × TP × PP 与额度之差。吃满时仍写「add replicas」，读者照做会
+        # 撞上同一份报告里的 `Total GPUs: 8` / `GPU Pool Capacity: 8 GPUs`。
+        spare, limit_name = scale_out_allowance(plan, slo)
+        if spare >= plan.tensor_parallel * plan.pipeline_parallel:
+            remedy = "Either add replicas / a faster pool to cut per-token latency, or "
+        else:
+            remedy = (
+                "A replica needs "
+                f"{plan.tensor_parallel * plan.pipeline_parallel} more GPUs and only "
+                f"{spare} remain under {limit_name}, so adding replicas requires raising "
+                "that limit first; what can be done today is a pool with faster "
+                "per-token latency, or "
+            )
         lines.append(
             "- ⚠️ **Estimated end-to-end latency exceeds the declared P99 budget**: "
             f"{e2e_p99_ms:.0f}ms > p99_e2e_ms = {slo.constraints.p99_e2e_ms}ms. "
             "AutoPilot only enforces P95 TTFT and P95 ITL when choosing a plan, so this "
             "plan passes every checked constraint while still missing the end-to-end "
-            "budget. Either add replicas / a faster pool to cut per-token latency, or "
+            f"budget. {remedy}"
             "raise p99_e2e_ms if the budget was never meant to bind"
         )
     # Profile 的键是 (gpu_type, backend, precision, tp)，没有 pp 维度：PP>1 的方案拿到的是
