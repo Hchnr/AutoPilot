@@ -227,6 +227,21 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
     # 置信度此前只写进 decision_report.md：终端摘要只给 score，精确匹配（1.0）与
     # 保守默认（0.3）看起来同样权威，而后者意味着延迟/容量估算可能差数倍。
     click.echo(f"推荐方案置信度: {rec.confidence:.2f}（{_confidence_note(rec.confidence)}）")
+    # 置信度只描述「这一次画像查询有多准」，而 profile 的键是 (gpu, backend,
+    # precision, tp)——没有流水线维度。PP>1 时上面那行 1.00 指的是「TP=4 的单段
+    # 画像精确匹配」，TTFT/ITL 与容量余量却都不含流水线 bubble（最坏 (PP-1)/PP 的
+    # 效率损失）。报告里有这条 ⚠️，终端只写置信度 1.00，读者会把「精确匹配」理解成
+    # 「这个拓扑被测过」，据此直接按容量余量定副本数。实测把 scenario_1 的 GPU 单价
+    # 置 0 后推荐就翻到 TP=4 PP=2，终端当时一个字都没提 PP 未实测。
+    if rec.pipeline_parallel > 1:
+        bubbles = (rec.pipeline_parallel - 1) / rec.pipeline_parallel
+        click.echo(
+            f"⚠️ 推荐方案的 PP={rec.pipeline_parallel} 从未被实测：runtime_profiles 的键是"
+            f"(GPU, backend, precision, TP={rec.tensor_parallel})，没有流水线维度，"
+            "上面的置信度只覆盖单段画像；TTFT / ITL 与容量余量都不含流水线 bubble"
+            f"（最坏约 {bubbles:.0%} 效率损失，micro-batch 多时远小于此），容量余量是"
+            "上界——按它定副本数之前请在目标部署上实测每 token 延迟与吞吐"
+        )
     # slo.yaml 未声明的约束会取内置默认值，且直接参与候选淘汰：不提示的话，终端
     # 摘要与报告都读起来像「方案已满足你声明的 SLO」，而真实 SLO 可能差一个量级。
     slo_config = load_slo(slo)

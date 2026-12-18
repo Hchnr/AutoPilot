@@ -202,6 +202,36 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert "不是最坏情况上界" not in result.output
 
+    def test_plan_flags_unmeasured_pipeline_parallel(self, tmp_path):
+        """回归: PP>1 时终端必须说明「置信度 1.00」只覆盖单段画像.
+
+        runtime_profiles 的键是 (gpu, backend, precision, tp)，没有流水线维度：
+        PP=2 的 TTFT / ITL 与容量余量都直接搬自 TP=4 的单段画像，不含 bubble。
+        报告里有这条 ⚠️，终端只打「置信度 1.00（精确匹配校准画像）」，读起来像
+        「这个拓扑被实测过」。GPU 单价置 0 是把 PP=2 推上榜首的最短路径。
+        """
+        cluster_text = (EXAMPLES / "cluster.yaml").read_text(encoding="utf-8")
+        cluster_path = tmp_path / "cluster.yaml"
+        cluster_path.write_text(
+            cluster_text.replace("hourly_cost_per_gpu: 3.5", "hourly_cost_per_gpu: 0.0")
+            .replace("hourly_cost_per_gpu: 1.5", "hourly_cost_per_gpu: 0.0"),
+            encoding="utf-8",
+        )
+        args = _plan_args(str(tmp_path / "plan"))
+        args[args.index("--cluster") + 1] = str(cluster_path)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        assert "PP=2" in result.output
+        assert "PP=2 从未被实测" in result.output
+        assert "置信度只覆盖单段画像" in result.output
+        assert "50% 效率损失" in result.output
+
+    def test_plan_no_pp_note_when_pipeline_is_one(self, tmp_path):
+        """对照: PP=1 时不得出现「从未被实测」的流水线告警."""
+        result = CliRunner().invoke(main, _plan_args(str(tmp_path / "plan")))
+        assert result.exit_code == 0, result.output
+        assert "从未被实测" not in result.output
+
     def test_plan_warns_when_gpu_price_is_zero(self, tmp_path):
         """回归: 单价填 0 时终端必须说明成本是「没有价格」而非「免费」.
 
