@@ -495,6 +495,22 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         # Current deployment is within acceptable parameters.」——结论与紧邻的证据
         # 相反：plan 的副本数/容量余量/延迟估算都是按小 30 倍的速率算的，「无需
         # 动作」只说明这份 telemetry 不需要改配置，不说明部署被正确选型。
+        # 同周期有动作时不能说「No configuration change is justified」——上面
+        # Recommended Actions 正列着一条变更；也不能说成只是显存兜底，扩容本身
+        # 就是在同一份过期基线上算出来的。
+        if has_actions:
+            conclusion = (
+                "Any action listed above is computed on top of this stale baseline, "
+                "so it does not substitute for re-sizing the deployment. Re-run "
+                "`plan` with traffic that matches the observed rate before treating "
+                "the deployment as correctly sized. "
+            )
+        else:
+            conclusion = (
+                "No configuration change is justified by this telemetry, but re-run "
+                "`plan` with traffic that matches the observed rate before treating "
+                "the deployment as correctly sized. "
+            )
         notes.append(
             f"**Plan input is out of date ({beyond.get('ratio', 0):.0f}× the planned "
             f"peak).** Telemetry peaks at {beyond.get('observed_peak_rps', 0):.2f} "
@@ -502,10 +518,8 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             f"{beyond.get('planned_peak_rps', 0):.2f} req/s (avg "
             f"{beyond.get('planned_avg_rps', 0):.2f} req/s), so the replica count, "
             "capacity headroom and latency estimates in this report describe a much "
-            "smaller workload. No configuration change is justified by this "
-            "telemetry, but re-run `plan` with traffic that matches the observed "
-            "rate before treating the deployment as correctly sized. This is not a "
-            "statement that the deployment is healthy.\n"
+            "smaller workload. " + conclusion + "This is not a statement that the "
+            "deployment is healthy.\n"
         )
     over = analysis.get("plan_over_capacity")
     if over:

@@ -462,8 +462,15 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
             f"（均值 {beyond.get('planned_avg_rps', 0):.2f} req/s）规划的，"
             f"相差 {beyond.get('ratio', 0):.0f} 倍——"
             "报告里的副本数、容量余量与延迟估算都只对那个更小的负载成立："
-            "本次不改配置说明的是「这份 telemetry 不构成改配置的依据」，"
-            "请先用与实测速率相符的 traffic 重跑 plan，再谈选型是否正确。"
+            + (
+                # 同周期已有动作（扩容 / OOM 降并发）时不能再说「本次不改配置」，
+                # 否则同一屏上「建议操作」与「本次不改配置」互相打脸；也不能把它
+                # 说成只是显存兜底——扩容本身就是按这份过期基线算出来的。
+                "本次给出的动作是在这个过期基线上做的，不构成重新选型，"
+                if has_actions
+                else "本次不改配置说明的是「这份 telemetry 不构成改配置的依据」，"
+            )
+            + "请先用与实测速率相符的 traffic 重跑 plan，再谈选型是否正确。"
         )
         noticed = True
     over = summary.get("plan_over_capacity")

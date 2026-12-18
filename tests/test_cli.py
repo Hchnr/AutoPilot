@@ -275,6 +275,48 @@ class TestCli:
         assert "重跑 plan" in result.output
         assert "无需调整" not in result.output
 
+    def test_load_beyond_plan_with_action_does_not_claim_no_change(self, tmp_path):
+        """回归: 同周期有动作时，不得同时输出「本次不改配置」.
+
+        实测：plan（按 0.50 req/s 规划）+ 21 req/s、TTFT 连续 6 窗违反的遥测，
+        终端上一行是「建议操作: scale_replicas 1 -> 2」，下一行却是
+        「本次不改配置说明的是『这份 telemetry 不构成改配置的依据』」——
+        自相矛盾，运维无从判断该动作是否该执行。
+        """
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 21.0, "queue_depth": 40, '
+                '"p95_ttft_ms": 1500, "p95_itl_ms": 30, '
+                '"gpu_utilization": 0.8, "kv_cache_utilization": 0.5, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i in range(6)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "建议操作" in result.output
+        assert "观测负载远超规划假设" in result.output
+        assert "本次给出的动作是在这个过期基线上做的" in result.output
+        assert "本次不改配置" not in result.output
+
     def test_reconcile_duplicate_window_rows_disclosed(self, tmp_path):
         """回归: 同一 5 分钟窗口的重复行只按 1 个窗口计数，并披露合并条数.
 

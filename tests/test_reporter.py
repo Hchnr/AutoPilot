@@ -688,6 +688,44 @@ class TestReconcileReporter:
         assert "**No action needed.**" not in report
         assert "within acceptable parameters" not in report
 
+    def test_load_beyond_plan_with_action_does_not_deny_change(self):
+        """回归: 同周期已有动作时，报告不得再说「没有任何配置变更是合理的」.
+
+        实测：scenario_1 plan（按 0.50 req/s 规划）+ 峰值 21 req/s 且 TTFT 连续
+        违反 6 窗，报告一边列着 `adjust_max_num_seqs 64 -> 38`，一边在 Unresolved
+        Signals 里写「No configuration change is justified by this telemetry」——
+        同屏自相矛盾。动作本身确实救不了「plan 输入过期」，但措辞必须改成
+        「动作建立在过期基线上，不构成重新选型」。
+        """
+        result = ReconcileResult(
+            actions=[
+                ReconcileAction(
+                    action="adjust_max_num_seqs",
+                    field="max_num_seqs",
+                    from_value="64",
+                    to_value="38",
+                    reason="OOM detected (18 events)",
+                    confidence=0.95,
+                    risk_level="low",
+                )
+            ],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 6,
+                "load_beyond_plan": {
+                    "observed_peak_rps": 21.0,
+                    "planned_peak_rps": 0.5,
+                    "planned_avg_rps": 0.14,
+                    "ratio": 42.0,
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "Plan input is out of date (42× the planned peak)" in report
+        assert "Any action listed above is computed on top of this stale baseline" in report
+        assert "No configuration change is justified" not in report
+        assert "within acceptable parameters" not in report
+
     def test_load_beyond_plan_does_not_duplicate_other_notes(self):
         """对照: 负载超规划与错误率偏高是两件事，须逐条输出而非互相替代."""
         result = ReconcileResult(
