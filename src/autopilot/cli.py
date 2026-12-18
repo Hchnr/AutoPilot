@@ -314,6 +314,22 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
             "后推荐方案直接换成另一个配置）；请填真实单价后重跑，再拿成本做采购依据"
         )
 
+    # memory_gb 与 gpu_type 名字里的显存不一致时，估算同时用了「两块不同的卡」：
+    # 显存可行性、max_num_seqs 上界与余量按 memory_gb 算，吞吐 / 延迟画像按
+    # gpu_type 查。复制一个池再改其中一个字段（把 gpu_type 改成 L40S-48GB 却留着
+    # H800 的 memory_gb: 80）是最常见的写法，结果是按 80GB 判「装得下」的方案被
+    # 部署到 48GB 卡上，启动即 OOM，而终端与报告都只字未提。
+    for pool in cluster_spec.gpu_pools:
+        if not pool.memory_gb_conflicts_with_type:
+            continue
+        click.echo(
+            f"⚠️ GPU 池 {pool.id} 的 memory_gb={pool.memory_gb:g} 与型号名 "
+            f"{pool.gpu_type} 里的 {pool.memory_gb_in_type:g}GB 不一致：显存可行性、"
+            "max_num_seqs 与显存余量都按 memory_gb 计算，而吞吐 / 延迟画像按 gpu_type "
+            "查表——两者不是同一张卡时，上面的「装得下」与余量对应的是另一块卡；"
+            "请确认 memory_gb 是这块卡的真实显存，改完重跑"
+        )
+
     # p99_e2e_ms 声明了却不参与候选过滤：三个内置场景的推算值分别是 8.2s / 64s /
     # 48s，对应声明的 8s / 30s / 15s 全部超出（scenario_2 超两倍），而终端摘要只给
     # score 与置信度，读起来像「三条 SLO 都达标」。报告里有一条 ⚠️，但摘要才是最常

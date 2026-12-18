@@ -208,6 +208,13 @@ def plan_workflow(
                 pp=recommended.pipeline_parallel,
                 precision=recommended.precision,
             ),
+            # 报告要能对照「型号名里的显存」与「实际用于估算的显存」：两者不一致时
+            # 上面的峰值显存与余量对应的是另一块卡（见 plan_reporter 的告警）。
+            "gpu_memory_gb": next(
+                pool.memory_gb
+                for pool in cluster.gpu_pools
+                if pool.id == recommended.gpu_pool
+            ),
         },
     )
 

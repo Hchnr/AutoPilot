@@ -1,5 +1,6 @@
 """GPU 集群资源定义."""
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -7,6 +8,20 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 # 互联拓扑：决定通信惩罚因子（scorer 按此查 profile.communication_penalty）。
 # 限定枚举以避免拼写偏差静默回退到 1.2 的保守值，导致延迟估算与 rationale 失真。
 Topology = Literal["nvlink", "pcie"]
+
+# 型号名里自带的显存，如 "H800-80GB" → 80、"L40S-48GB" → 48。
+_MEMORY_IN_TYPE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*GB", re.IGNORECASE)
+
+
+def declared_memory_gb(gpu_type: str) -> float | None:
+    """解析 gpu_type 名字里写明的显存（GB）；名字里没写则返回 None.
+
+    ``gpu_type`` 是自由字符串，显存容量另由 ``memory_gb`` 提供。两者不一致时
+    估算会同时使用「两个不同的卡」：可行性与 max_num_seqs 按 ``memory_gb`` 算，
+    吞吐 / 延迟画像按 ``gpu_type`` 查。这里只解析型号名里的容量，不猜未知格式。
+    """
+    m = _MEMORY_IN_TYPE_RE.search(gpu_type)
+    return float(m.group(1)) if m else None
 
 
 class GpuPool(BaseModel):
@@ -27,6 +42,25 @@ class GpuPool(BaseModel):
     memory_gb: float = Field(gt=0)
     topology: Topology  # "nvlink" | "pcie"
     hourly_cost_per_gpu: float = Field(ge=0)
+
+    @property
+    def memory_gb_in_type(self) -> float | None:
+        """型号名里写明的显存（GB）；名字里没写则 None."""
+        return declared_memory_gb(self.gpu_type)
+
+    @property
+    def memory_gb_conflicts_with_type(self) -> bool:
+        """``memory_gb`` 与型号名里写的显存是否矛盾.
+
+        显存可行性（``estimated <= gpu_memory_gb * 0.95``）、``max_num_seqs``
+        的二分上界、显存余量全部按 ``memory_gb`` 算，而吞吐 / 延迟画像按
+        ``gpu_type`` 查：从别的池复制一段配置再改其中一个字段（例如把
+        ``gpu_type`` 改成 L40S-48GB 却留着 H800 的 ``memory_gb: 80``），得到的
+        「装得下」对应的是另一块卡，部署后直接 OOM，而产物里没有任何一处提到它。
+        型号名不带容量（自研卡、代号）时无法判断，按不矛盾处理。
+        """
+        declared = self.memory_gb_in_type
+        return declared is not None and abs(declared - self.memory_gb) > 0.5
 
 
 class ClusterSpec(BaseModel):

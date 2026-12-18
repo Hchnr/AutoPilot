@@ -553,6 +553,56 @@ class TestGpuPoolTopology:
             self._pool(bad)
 
 
+class TestGpuPoolMemoryTypeConsistency:
+    """型号名里的显存与 memory_gb 矛盾要能被识别出来.
+
+    显存可行性 / max_num_seqs / 显存余量按 memory_gb 算，而吞吐与延迟画像按
+    gpu_type 查：两者不是同一张卡时，产物里的「装得下」对应的是另一块卡。
+    """
+
+    def _pool(self, gpu_type, memory_gb):
+        from autopilot.models import GpuPool
+
+        return GpuPool(
+            id="a",
+            gpu_type=gpu_type,
+            count=8,
+            memory_gb=memory_gb,
+            topology="nvlink",
+            hourly_cost_per_gpu=3.5,
+        )
+
+    @pytest.mark.parametrize(
+        ("gpu_type", "expected"),
+        [
+            ("H800-80GB", 80.0),
+            ("l40s-48gb", 48.0),
+            ("MI300X-192GB", 192.0),
+            ("L4-24GB", 24.0),
+            ("custom-accelerator", None),
+            ("H100-SXM5", None),
+        ],
+    )
+    def test_declared_memory_parsed_from_type_name(self, gpu_type, expected):
+        from autopilot.models.cluster import declared_memory_gb
+
+        assert declared_memory_gb(gpu_type) == expected
+
+    @pytest.mark.parametrize(
+        ("gpu_type", "memory_gb", "conflict"),
+        [
+            ("H800-80GB", 80, False),
+            ("L40S-48GB", 48.0, False),
+            ("L40S-48GB", 80, True),  # 复制 H800 池只改了型号名
+            ("H800-80GB", 40, True),
+            ("custom-accelerator", 80, False),  # 名字里没有容量，无从判断
+        ],
+    )
+    def test_conflict_detection(self, gpu_type, memory_gb, conflict):
+        pool = self._pool(gpu_type, memory_gb)
+        assert pool.memory_gb_conflicts_with_type is conflict
+
+
 class TestConfigUnknownFields:
     """配置模型禁止未知字段（拼写偏差不应被静默忽略并回退默认值）."""
 

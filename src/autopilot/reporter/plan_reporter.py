@@ -12,6 +12,7 @@ from autopilot.models import (
     SloConfig,
     WorkloadSummary,
 )
+from autopilot.models.cluster import declared_memory_gb
 from autopilot.models.slo import assumed_constraint_fields
 
 
@@ -257,6 +258,24 @@ def generate_plan_report(
     )
     lines.append(f"- Required minimum: {slo.constraints.minimum_capacity_headroom:.0%}")
     lines.append(f"- Estimated memory headroom: {plan.estimated_memory_headroom:.2%}")
+    # 型号名里的显存与 memory_gb 矛盾时，上面的峰值显存/余量是按 memory_gb 算的，
+    # 而吞吐 / 延迟按 gpu_type 查画像：两份数字描述的不是同一张卡。
+    gpu_memory_gb = result.memory_details.get("gpu_memory_gb")
+    declared_gb = declared_memory_gb(plan.gpu_type)
+    if (
+        gpu_memory_gb is not None
+        and declared_gb is not None
+        and abs(declared_gb - gpu_memory_gb) > 0.5
+    ):
+        lines.append(
+            f"- ⚠️ **`memory_gb` disagrees with the GPU model name**: cluster.yaml "
+            f"declares `memory_gb: {gpu_memory_gb:g}` for `gpu_type: {plan.gpu_type}`, "
+            f"whose name says {declared_gb:g} GB. Feasibility, `max_num_seqs` and the "
+            f"memory headroom above are computed against {gpu_memory_gb:g} GB, while "
+            f"throughput / latency come from the profile keyed by `{plan.gpu_type}`. "
+            "If these are not the same card, the 'fits' verdict above is about a "
+            "different GPU — fix `memory_gb` (or the model name) and re-run"
+        )
     lines.append("")
 
     # Cost Estimation

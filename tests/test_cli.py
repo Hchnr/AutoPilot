@@ -373,6 +373,39 @@ class TestCli:
         report = (tmp_path / "plan" / "decision_report.md").read_text(encoding="utf-8")
         assert "Cost is unknown, not free" not in report
 
+    def test_plan_warns_when_memory_gb_contradicts_gpu_type(self, tmp_path):
+        """回归: memory_gb 与型号名里的显存不一致时，终端与报告都必须点名.
+
+        显存可行性、max_num_seqs 上界、显存余量全按 memory_gb 算，而吞吐 / 延迟
+        画像按 gpu_type 查表。复制一个池只改型号名（L40S-48GB 留着 H800 的
+        memory_gb: 80）就能让「按 80GB 判装得下」的方案落到 48GB 卡上，启动即
+        OOM，而此前产物里没有任何一处提到这两个数字互相矛盾。
+        """
+        cluster_text = (EXAMPLES / "cluster.yaml").read_text(encoding="utf-8")
+        cluster_path = tmp_path / "cluster.yaml"
+        cluster_path.write_text(
+            cluster_text.replace("memory_gb: 80", "memory_gb: 120").replace(
+                "memory_gb: 48", "memory_gb: 80"
+            ),
+            encoding="utf-8",
+        )
+        args = _plan_args(str(tmp_path / "plan"))
+        args[args.index("--cluster") + 1] = str(cluster_path)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        assert "h800-sxm 的 memory_gb=120 与型号名 H800-80GB 里的 80GB 不一致" in result.output
+        assert "l40s-pcie 的 memory_gb=80 与型号名 L40S-48GB 里的 48GB 不一致" in result.output
+        report = (tmp_path / "plan" / "decision_report.md").read_text(encoding="utf-8")
+        assert "disagrees with the GPU model name" in report
+
+    def test_plan_no_memory_warning_when_memory_matches_type(self, tmp_path):
+        """对照: memory_gb 与型号名一致时不得出现「不一致」告警."""
+        result = CliRunner().invoke(main, _plan_args(str(tmp_path / "plan")))
+        assert result.exit_code == 0, result.output
+        assert "与型号名" not in result.output
+        report = (tmp_path / "plan" / "decision_report.md").read_text(encoding="utf-8")
+        assert "disagrees with the GPU model name" not in report
+
     def test_plan_warns_when_p99_context_exceeds_window(self, tmp_path):
         """回归: P99 上下文超出 max_model_len 时，终端摘要必须点名.
 

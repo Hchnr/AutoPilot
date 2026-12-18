@@ -109,13 +109,20 @@ safety_margin = 10% of subtotal (权重 + KV + 运行时开销)
 ```
 
 **可行性判断**:
-- `total_memory_per_gpu <= gpu_memory_gb * 0.95`
+- `total_memory_per_gpu <= gpu_memory_gb * 0.95`（`gpu_memory_gb` 取 pools 里的
+  `memory_gb`；它是显存可行性的唯一依据，型号名只是画像查表的 key）
 - `tp * pp * replicas <= gpu_count`
 - `tp` 必须在后端支持的值内
 - `pp` 必须在后端支持的值内
 - PP 场景下层需要能整除 pp
 
 **假设和风险说明**:
+- `memory_gb` 与 `gpu_type` 名字里的容量必须指同一张卡：前者决定装不装得下、
+  `max_num_seqs` 上界与显存余量，后者决定吞吐 / 延迟画像与（fp8 的）算力档位。
+  两者矛盾时（复制一个池只改型号名，例如 `L40S-48GB` 留着 H800 的
+  `memory_gb: 80`），估算同时用了两块卡，产物里的「装得下」对应的是另一块卡，
+  部署即 OOM——因此终端与报告的显存余量处都会点明不一致；型号名不带容量
+  （自研卡、代号）时无从判断，不告警
 - head_dim = hidden_size / num_attention_heads，num_attention_heads 从模型 spec 直接读取
 - Activation memory 在推理时相对较小，暂不单独建模
 - CUDA Graph 会额外占用显存，作为 runtime overhead 的一部分
