@@ -612,10 +612,10 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             # 64→48 是对着 KV 水位算的，与 1600ms→800ms 的目标没有关系。
             notes.append(
                 head
-                + "was selected for a different signal.** It does reduce queueing, "
-                "but it was not sized against this SLO, so the breach cannot be "
-                "considered handled: re-check the metric after the action lands and "
-                "keep the capacity change on the table.\n"
+                + "was not sized for it.** The action reduces queueing, but it was "
+                "selected for another signal, so this breach cannot be considered "
+                "handled: re-check the metric after the action lands and keep a "
+                "dedicated action for it on the table.\n"
             )
             continue
         notes.append(

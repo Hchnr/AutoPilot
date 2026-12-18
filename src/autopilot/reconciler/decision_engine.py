@@ -300,6 +300,7 @@ def decide_actions(
                 confidence=0.87,
                 kv_utilization=avg_kv,
             )
+        _tag("ttft")
     elif itl_violations >= CONSECUTIVE_WINDOWS_SCALE_UP:
         # GPU 接近饱和 → 算力瓶颈，扩容；否则是单副本批处理过大拖慢 per-token
         # 延迟，降低 max_num_seqs 更直接（与文档触发矩阵一致）。
@@ -335,8 +336,10 @@ def decide_actions(
                 confidence=0.82,
                 kv_utilization=avg_kv,
             )
+        _tag("itl")
 
-    _tag("latency")
+    # 3 与 4 之间不再需要额外的兜底标记：TTFT/ITL 两个分支各自 _tag，未触发时也没有
+    # 候选需要归位。
 
     # 4. KV Cache 偏高（优化，切换 FP8）
     # 仅当现有 KV dtype 每元素占用比 fp8 更多时才切换：
@@ -616,15 +619,20 @@ def _record_latency_breach(
     注意 `mitigating` 只表达「这条动作顺带在降排队」，不表达「它已经够用」：
     降批量 64→48 是按 KV 水位选出来的档位，与 1600ms→800ms 的目标毫无关系，
     因此仍需在执行后复测，输出层的措辞也必须分两档。
+
+    豁免按**指标**而不是按「延迟分支」整体：TTFT 与 ITL 在 elif 链里互斥，
+    「TTFT 1600ms + ITL 80ms 同时连续 6 窗越线」时动作只为 TTFT 选档，ITL 的
+    streak 不在任何 reason 里——整块豁免会让 1.8 倍的 ITL 越线一起消失。
     """
-    if origin == "latency":
-        # 本轮动作本来就是为延迟违反选的档，reason 已经写明 streak，重复一遍是噪声。
-        return
     mitigating = _addresses_latency(action)
-    for key, violations, latest_ms, threshold_ms in (
-        ("unaddressed_ttft_violations", ttft_violations, latest.p95_ttft_ms, ttft_slo),
-        ("unaddressed_itl_violations", itl_violations, latest.p95_itl_ms, itl_slo),
-    ):
+    breaches = (
+        ("unaddressed_ttft_violations", "ttft", ttft_violations, latest.p95_ttft_ms, ttft_slo),
+        ("unaddressed_itl_violations", "itl", itl_violations, latest.p95_itl_ms, itl_slo),
+    )
+    for key, owner, violations, latest_ms, threshold_ms in breaches:
+        if origin == owner:
+            # 只豁免「这条动作就是为它选的」那个指标。
+            continue
         if violations < CONSECUTIVE_WINDOWS_SCALE_UP:
             continue
         analysis[key] = {

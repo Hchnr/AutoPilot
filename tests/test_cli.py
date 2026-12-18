@@ -792,6 +792,57 @@ class TestCli:
         assert "does not address it" in log
         assert "within acceptable parameters" not in log
 
+    def test_reconcile_discloses_itl_breach_when_action_targets_ttft(self, tmp_path):
+        """回归: 动作只为 TTFT 选档时，端到端仍要在产物里点出同时越线的 ITL.
+
+        TTFT 与 ITL 在 elif 链里互斥，reason 只写 TTFT；实测 ITL 80ms（阈值
+        45ms）连续 6 窗越线在 CLI 与 decision_log 里都没有痕迹。
+        """
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        base = json.loads(
+            (EXAMPLES / "telemetry.jsonl").read_text(encoding="utf-8").splitlines()[0]
+        )
+        rows = [
+            dict(
+                base,
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                gpu_utilization=0.6,
+                kv_cache_utilization=0.4,
+                oom_count=0,
+                error_rate=0.001,
+                p95_ttft_ms=1600,
+                p95_itl_ms=80,
+                queue_depth=10 + 20 * i,
+            )
+            for i in range(6)
+        ]
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
+        )
+        recon = tmp_path / "recon"
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(recon),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "建议操作: scale_replicas" in result.output
+        assert "已连续 6 个窗口违反 ITL SLO" in result.output
+        assert "不是按这条 SLO 选的档" in result.output
+        assert "已连续 6 个窗口违反 TTFT SLO" not in result.output
+        log = (recon / "decision_log.md").read_text(encoding="utf-8")
+        assert "ITL SLO violated for 6 consecutive window(s)" in log
+        assert "was not sized for it" in log
+
     def test_pending_low_util_with_suppressed_scale_down_blames_cooldown(self, capsys):
         """回归: 低负载缩容被冷却压制时，提示要写确切原因而不是猜测列表.
 
@@ -1066,8 +1117,9 @@ class TestCli:
         assert _echo_unresolved_signals(summary, has_actions=True) is True
         out = capsys.readouterr().out
         assert "已连续 6 个窗口违反 TTFT SLO" in out
-        assert "是按其他信号选的档" in out
-        assert "执行后需复测延迟" in out
+        assert "不是按这条 SLO 选的档" in out
+        assert "服务的是另一路信号" in out
+        assert "执行后需复测该指标" in out
         assert "并不处置这条延迟违反" not in out
 
     def test_unaddressed_latency_key_in_unresolved_key_set(self):

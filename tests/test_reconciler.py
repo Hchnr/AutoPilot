@@ -2175,18 +2175,26 @@ class TestUnaddressedLatencyDisclosure:
         assert "does not address it" in report
         assert "Not Healthy" in report or "not a statement" in report
 
-    def test_latency_mitigation_action_reports_no_unaddressed_signal(self, current_plan):
-        """对照: 本轮动作本身就是降排队（扩副本）时，不得声称延迟违反未被处置."""
+    def test_ttft_action_still_discloses_itl_breach(self, current_plan):
+        """回归: 动作只为 TTFT 选档时，同时越线的 ITL 不得跟着沉默.
+
+        TTFT 与 ITL 在 elif 链里互斥：实测 TTFT 1600ms（阈值 800ms）+ ITL 80ms
+        （阈值 45ms）连续 6 窗越线时，动作 reason 只写 TTFT streak，ITL 的 1.8 倍
+        越线在 CLI 与 decision_log 中一个字都没有。
+        """
         plan = self._memory_bound_plan(current_plan)
-        telemetry = self._records(3, queue_depth=70)
+        telemetry = self._records(6, queue_depth=70)
         for record in telemetry:
-            record.gpu_utilization = 0.95
-            record.kv_cache_utilization = 0.5
+            record.gpu_utilization = 0.6
+            record.kv_cache_utilization = 0.4
         analysis = analyze_telemetry(telemetry)
         actions = decide_actions(plan, telemetry, analysis)
         assert [a.action for a in actions] == ["scale_replicas"]
+        # 动作就是为 TTFT 选的档，reason 已写明，不重复；ITL 没有进入任何 reason。
         assert "unaddressed_ttft_violations" not in analysis
-        assert "unaddressed_itl_violations" not in analysis
+        itl = analysis["unaddressed_itl_violations"]
+        assert itl["windows"] == 6
+        assert itl["mitigating"] is True
         report = generate_reconcile_report(
             ReconcileResult(
                 actions=actions,
@@ -2194,6 +2202,8 @@ class TestUnaddressedLatencyDisclosure:
                 current_plan=plan.model_dump(),
             )
         )
+        assert "ITL SLO violated for 6 consecutive window(s)" in report
+        assert "was not sized for it" in report
         assert "does not address it" not in report
 
     def test_only_confirmed_metric_is_disclosed(self, current_plan):
@@ -2233,7 +2243,7 @@ class TestUnaddressedLatencyDisclosure:
             )
         )
         assert "TTFT SLO violated for 6 consecutive window(s)" in report
-        assert "was selected for a different signal" in report
+        assert "was not sized for it" in report
         assert "does not address it" not in report
 
     def test_latency_selected_action_does_not_repeat_its_own_streak(self, current_plan):

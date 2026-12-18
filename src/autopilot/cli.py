@@ -570,9 +570,9 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         )
         if unaddressed.get("mitigating"):
             click.echo(
-                f"⚠️ {elapsed}，但本轮建议的 {unaddressed.get('action', '')} 是按其他"
-                "信号选的档（它会降低排队，却不是按该延迟目标算的）：执行后需复测延迟，"
-                "扩容等容量动作仍可能必要。"
+                f"⚠️ {elapsed}，但本轮建议的 {unaddressed.get('action', '')} 不是按这条 "
+                "SLO 选的档（它服务的是另一路信号，只是顺带降低排队）：执行后需复测该"
+                "指标，仍可能需要为它单独安排动作。"
             )
         else:
             click.echo(

@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 700 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 701 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -269,14 +269,15 @@ python -m mypy  # 类型检查门禁
 | `test_pending_itl_violation_flagged` | ITL 连续违反 2 窗口（未达 3 窗）标记 `pending_itl_violations` 并写进报告 |
 | `test_pending_low_utilization_flagged` | 利用率偏低 4 窗口（未达 5 窗）标记 `pending_low_util_windows`，不报「无需调整」|
 | `test_memory_action_keeps_latency_violations_visible` | 回归：OOM 触底后只切 KV dtype 时，TTFT/ITL 连续 6 窗违反仍写入 `unaddressed_*_violations`，报告写「does not address it」而非沉默 |
-| `test_latency_mitigation_action_reports_no_unaddressed_signal` | 对照：本轮动作是扩副本（本身在降排队）时不得声称延迟违反未被处置 |
+| `test_ttft_action_still_discloses_itl_breach` | 回归：TTFT 与 ITL 同时连续越线、动作只为 TTFT 选档时，ITL 仍写入 `unaddressed_itl_violations`（`mitigating: true`）并写「was not sized for it」 |
 | `test_only_confirmed_metric_is_disclosed` | 只披露真正连续越线的指标：TTFT 正常、ITL 越线时不得带出 TTFT |
 | `test_unaddressed_latency_notice_after_action`（test_cli）| 回归：CLI 在有动作的轮次仍打印「已连续 6 个窗口违反 TTFT SLO（1600ms > 阈值 800ms）…并不处置这条延迟违反」 |
 | `test_unaddressed_latency_key_in_unresolved_key_set`（test_cli）| 新键进 `UNRESOLVED_SIGNAL_KEYS`，避免「延迟与 SLO 正常」前提判断漏掉它 |
 | `test_reconcile_discloses_latency_breach_beside_memory_action`（test_cli）| 端到端：OOM + 延迟连续违反的轮次，CLI 与 decision_log 同时给出动作与未处置的延迟违反 |
-| `test_batch_reduction_for_kv_still_discloses_latency_breach` | 回归：KV 临界只能降批量时，2 倍 TTFT 越线仍披露，且措辞是「按其他信号选的档」（`mitigating: true`）而非「不处置」 |
+| `test_batch_reduction_for_kv_still_discloses_latency_breach` | 回归：KV 临界只能降批量时，2 倍 TTFT 越线仍披露，且措辞是「不是按这条 SLO 选的档」（`mitigating: true`）而非「不处置」 |
 | `test_latency_selected_action_does_not_repeat_its_own_streak` | 对照：动作本身就是为延迟选的档时不重复披露，避免同一件事写两遍 |
-| `test_unaddressed_latency_notice_when_action_mitigates_queueing`（test_cli）| CLI 的「按其他信号选的档」措辞与「并不处置」措辞互斥，两档文案各归其位 |
+| `test_reconcile_discloses_itl_breach_when_action_targets_ttft`（test_cli）| 端到端：动作只为 TTFT 选档时，CLI 与 decision_log 仍点出同时越线的 ITL（6 窗 80ms > 45ms） |
+| `test_unaddressed_latency_notice_when_action_mitigates_queueing`（test_cli）| CLI 的「不是按这条 SLO 选的档」措辞与「并不处置」措辞互斥，两档文案各归其位 |
 
 **验证思路**: 在精确边界上测试（N-1 不触发、N 触发），确认连续性检查正确。
 
