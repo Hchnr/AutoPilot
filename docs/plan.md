@@ -160,7 +160,7 @@ for gpu_pool in cluster.gpu_pools:
 1. **硬约束过滤**: tp*pp > gpu_count → 排除
 2. **显存可行性**: 显存不够 → 排除
 3. **拓扑约束**: PCIe 上大 TP（>2）性能差 → 标记惩罚（不直接排除，通过 profile 的 communication_penalty 体现）
-4. **SLO 延迟预判（在评分器执行）**: 基于 profile 估算 TTFT/ITL，明显超 SLO → 排除（无论置信度高低都必须满足，低置信度只降分不免检）；生成器内的 `slo` 参数仅用于质量保留、容量余量与 GPU 数量上限剪枝
+4. **SLO 延迟预判（在评分器执行）**: 基于 profile 估算 TTFT/ITL，明显超 SLO → 排除（无论置信度高低都必须满足，低置信度只降分不免检）；生成器内的 `slo` 参数仅用于质量保留、容量余量与 GPU 数量上限剪枝。**淘汰之前先试加副本**：延迟超 SLO 时在池卡数与 `maximum_gpu_count` 允许的范围内逐个加副本、重算延迟，取满足 SLO 的最小副本数，加满上限仍不满足才排除（见 `docs/scoring.md` 的「延迟兜底」——否则放宽 `minimum_capacity_headroom` 会让副本数变少、延迟变差，方案反而消失）
 5. **GPU 数量上限**: 超过 maximum_gpu_count → 排除；池自身卡数（`pool.count`）同样是硬约束，
    生成的方案会把该值记录为 `gpu_pool_capacity`，reconcile 扩容时与预算取较小者
    （否则会建议池里根本没有卡的配置：池 8 卡、预算 16 时扩到 3 副本 × TP4 = 12 卡）
@@ -343,6 +343,9 @@ class SafeguardEngine:
   的更大 TP 方案做对照，使成本倍数只反映 TP 代价；只有副本数不同的对照时须写明
   「N 副本 vs 推荐 M 副本」并说明差异不代表 TP 自身代价）
 - Why this pp: ...
+- Why this replicas: ...（只在副本数被延迟 SLO 顶高时才出现：写明「从按容量余量推导的 N 个
+  提到 M 个」以及实际的 P95 TTFT/ITL 与 SLO 上限。没被顶高就不写这条，避免读者以为
+  副本数总是被延迟决定的）
 - Why this precision: ...
 - Why this prefix_cache: ...
 

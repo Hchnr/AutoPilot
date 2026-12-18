@@ -111,6 +111,46 @@ def _estimate_latency(
     return estimated_ttft, estimated_itl, confidence
 
 
+def _fit_replicas_to_latency(
+    plan: DeploymentPlan,
+    workload: WorkloadSummary,
+    gpu_pool,
+    profile_result,
+    constraints,
+) -> tuple[DeploymentPlan, float, float, float] | None:
+    """按池与额度上限逐个加副本，返回「满足延迟 SLO 且副本数最小」的方案.
+
+    副本数是候选生成阶段按 ``minimum_capacity_headroom`` 反推的（吞吐口径），
+    延迟只是评分阶段的事后过滤。于是当 SLO 实际由 TTFT 绑定时，工具不会再多用
+    一个副本去换延迟，而是把整条组合直接淘汰：
+
+    - 池里还有卡、加一个副本就能满足 SLO，却报「无法生成任何可行部署方案」；
+    - 更荒谬的是放宽 ``minimum_capacity_headroom``（0.20 → 0.0，配置允许）反而
+      从「有方案」变成「无解」——余量目标越小，反推的副本数越少，延迟就越差。
+      实测 scenario_1 流量放大 20 倍、8 卡池：0.20 推荐 TP=1/8 副本（TTFT 770ms），
+      改成 0.0 后副本数降到 7、TTFT 864ms 超 800ms 的 SLO，工具判定全池无解，
+      而同一份配置的 8 副本就在池里可用。
+
+    加副本同时改善 TTFT（每副本并发降低，排队轮次减少）与 ITL（批内负载因子），
+    因此这里统一按两条延迟约束判断。超过池可用卡数或 ``maximum_gpu_count`` 时
+    不再继续加，返回 ``None`` 表示这条组合确实满足不了。
+    """
+    gpus_per_replica = plan.tensor_parallel * plan.pipeline_parallel
+    max_by_pool = (
+        gpu_pool.count // gpus_per_replica if gpu_pool is not None else plan.replicas
+    )
+    max_by_budget = constraints.maximum_gpu_count // gpus_per_replica
+    limit = min(max_by_pool, max_by_budget)
+    for replicas in range(plan.replicas + 1, limit + 1):
+        trial = plan.model_copy(update={"replicas": replicas})
+        ttft, itl, confidence = _estimate_latency(
+            trial, workload, gpu_pool, profile_result
+        )
+        if ttft <= constraints.p95_ttft_ms and itl <= constraints.p95_itl_ms:
+            return trial, ttft, itl, confidence
+    return None
+
+
 def _compute_cost(plan: DeploymentPlan, cluster: ClusterSpec) -> float:
     """计算每小时成本."""
     gpu_pool = next((p for p in cluster.gpu_pools if p.id == plan.gpu_pool), None)
@@ -187,6 +227,19 @@ def score_and_rank(
         est_ttft, est_itl, confidence = _estimate_latency(
             plan, workload, gpu_pool, profile_result
         )
+
+        # 延迟超 SLO 时先试「加副本」（池/额度还有余量的话），而不是直接淘汰：
+        # 副本数是按容量余量目标反推的，延迟只是事后过滤，见 _fit_replicas_to_latency。
+        upscaled_from: int | None = None
+        if est_ttft > constraints.p95_ttft_ms or est_itl > constraints.p95_itl_ms:
+            base_replicas = plan.replicas
+            fitted = _fit_replicas_to_latency(
+                plan, workload, gpu_pool, profile_result, constraints
+            )
+            if fitted is not None:
+                plan, est_ttft, est_itl, confidence = fitted
+                upscaled_from = base_replicas
+
         plan.estimated_p95_ttft_ms = est_ttft
         plan.estimated_p95_itl_ms = est_itl
         plan.confidence = confidence
@@ -278,6 +331,15 @@ def score_and_rank(
 
         # 生成 rationale
         plan.rationale = _generate_rationale(plan, workload, cluster)
+        if upscaled_from is not None:
+            # 副本数是延迟 SLO 顶上去的，产物里必须写明，否则读者会以为它是按
+            # 容量/并发推导出来的，换池或调 SLO 后无法解释副本数为何变。
+            plan.rationale["replicas"] = (
+                f"副本数从按容量余量推导的 {upscaled_from} 个提到 {plan.replicas} 个，"
+                f"以把 P95 TTFT 压到 {est_ttft:.0f}ms、ITL 压到 {est_itl:.0f}ms"
+                f"（SLO 上限 {constraints.p95_ttft_ms:.0f}ms / "
+                f"{constraints.p95_itl_ms:.0f}ms）"
+            )
 
         scored.append(plan)
 

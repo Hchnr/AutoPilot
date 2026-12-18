@@ -1095,9 +1095,12 @@ class TestMaxNumSeqsRationale:
             cluster,
         )
         assert ranked
-        plan = ranked[0]
         decided = _decide_max_num_seqs(workload, 48)
-        assert plan.max_num_seqs < decided  # 前提：确实被显存收敛
+        # 同分方案里既有被显存收敛的批量、也有未被收敛的：本用例只关心前者的文案，
+        # 因此按「确实被收敛」挑，而不是假定推荐方案一定是被收敛的那个。
+        clamped = [p for p in ranked if p.max_num_seqs < decided]
+        assert clamped, "前提：确实有被显存收敛的候选"
+        plan = clamped[0]
         reason = plan.rationale["max_num_seqs"]
         assert "受显存约束" in reason
         assert str(decided) in reason
@@ -1258,3 +1261,114 @@ class TestBatchLimitAwareLatency:
             gp, pr = _resolve_profile(plan, ProfileLookup(profiles=profiles), cluster)
             ttft, _, _ = _estimate_latency(plan, busy, gp, pr)
             assert (ttft <= threshold) is within
+
+
+class TestLatencyDrivenReplicas:
+    """延迟超 SLO 时应先加副本，而不是把整条组合淘汰.
+
+    副本数在候选生成阶段按 ``minimum_capacity_headroom`` 反推（吞吐口径），
+    延迟只是评分阶段的事后过滤。于是 SLO 由 TTFT 绑定时，旧实现会：
+    池里还有卡、加一个副本就能满足 SLO，却直接报「无法生成任何可行部署方案」。
+    """
+
+    @staticmethod
+    def _busy_workload(workload, concurrency: float):
+        """每副本并发 64/副本数，配 max_num_seqs=8 → 排队轮次随副本数下降."""
+        return workload.model_copy(
+            update={"estimated_concurrency": concurrency, "peak_concurrency": concurrency}
+        )
+
+    @staticmethod
+    def _wide_cluster(cluster, count: int):
+        pool = cluster.gpu_pools[0].model_copy(update={"count": count})
+        return cluster.model_copy(update={"gpu_pools": [pool]})
+
+    def _run(self, profiles, cluster, workload_summary, slo):
+        return score_and_rank(
+            [_make_plan(replicas=1, max_num_seqs=8)],
+            workload_summary,
+            slo,
+            ProfileLookup(profiles=profiles),
+            cluster,
+        )
+
+    def _slo(self, **constraints) -> SloConfig:
+        return SloConfig(
+            objective=SloObjective(
+                primary="minimize_hourly_cost", secondary="maximize_goodput"
+            ),
+            constraints=SloConstraints(**constraints),
+        )
+
+    def test_replicas_raised_until_ttft_fits(self, profiles, cluster, workload):
+        """64 并发 / 批次上限 8：1 副本排队 8 轮超 SLO，加副本后应在池内可行."""
+        busy = self._busy_workload(workload, 64.0)
+        slo = self._slo(p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=16)
+        ranked = self._run(profiles, self._wide_cluster(cluster, 16), busy, slo)
+
+        assert len(ranked) == 1
+        plan = ranked[0]
+        assert plan.replicas > 1
+        assert plan.estimated_p95_ttft_ms <= slo.constraints.p95_ttft_ms
+        # 只加到刚好够用：再少一个副本就超 SLO
+        tighter = plan.model_copy(update={"replicas": plan.replicas - 1})
+        from autopilot.planner.scorer import _estimate_latency, _resolve_profile
+
+        gp, pr = _resolve_profile(tighter, ProfileLookup(profiles=profiles), cluster)
+        ttft, _, _ = _estimate_latency(tighter, busy, gp, pr)
+        assert ttft > slo.constraints.p95_ttft_ms
+
+    def test_upscaled_plan_counted_in_cost(self, profiles, cluster, workload):
+        """加副本后的成本必须按实际副本数计（不能仍按 1 副本报成本）."""
+        busy = self._busy_workload(workload, 64.0)
+        slo = self._slo(p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=16)
+        plan = self._run(profiles, self._wide_cluster(cluster, 16), busy, slo)[0]
+        gpus = plan.replicas * plan.tensor_parallel * plan.pipeline_parallel
+        assert plan.estimated_hourly_cost == pytest.approx(gpus * 3.5)
+
+    def test_upscale_is_explained_in_rationale(self, profiles, cluster, workload):
+        """产物里必须写明副本数是被延迟 SLO 顶上来的，否则读者以为它按容量推导."""
+        busy = self._busy_workload(workload, 64.0)
+        slo = self._slo(p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=16)
+        plan = self._run(profiles, self._wide_cluster(cluster, 16), busy, slo)[0]
+        assert "副本数从按容量余量推导的 1 个提到" in plan.rationale["replicas"]
+
+    def test_no_upscale_beyond_pool(self, profiles, cluster, workload):
+        """池里没有余量时不能凭空加副本：8 卡池 / TP=4 最多 2 副本，超 SLO 仍淘汰."""
+        from autopilot.planner.diagnostics import CandidateDiagnostics
+
+        busy = self._busy_workload(workload, 64.0)
+        slo = self._slo(p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=16)
+        diagnostics = CandidateDiagnostics()
+        ranked = score_and_rank(
+            [_make_plan(replicas=1, max_num_seqs=8)],
+            busy,
+            slo,
+            ProfileLookup(profiles=profiles),
+            cluster,
+            diagnostics,
+        )
+
+        # 2 副本 × 32 并发 / 上限 8 = 4 轮排队，仍超 800ms
+        assert ranked == []
+        assert diagnostics.rejected_ttft == 1
+
+    def test_no_upscale_beyond_gpu_budget(self, profiles, cluster, workload):
+        """额度（maximum_gpu_count）比池更紧时以额度为上限."""
+        from autopilot.planner.diagnostics import CandidateDiagnostics
+
+        busy = self._busy_workload(workload, 64.0)
+        slo = self._slo(p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=4)
+        diagnostics = CandidateDiagnostics()
+        ranked = score_and_rank(
+            [_make_plan(replicas=1, max_num_seqs=8)],
+            busy,
+            slo,
+            ProfileLookup(profiles=profiles),
+            self._wide_cluster(cluster, 16),
+            diagnostics,
+        )
+
+        # 额度只够 1 副本（TP=4），无法靠加副本改善延迟
+        assert ranked == []
+        assert diagnostics.rejected_ttft == 1

@@ -477,6 +477,64 @@ class TestCli:
         assert plan["enable_chunked_prefill"] is False
         assert plan["max_num_batched_tokens"] >= model["max_model_len"]
 
+    def test_relaxing_capacity_headroom_keeps_a_plan(self, tmp_path):
+        """回归: 放宽 minimum_capacity_headroom 不能让方案凭空消失.
+
+        scenario_1 流量放大 20 倍、单池 8 卡时，副本数由
+        ``ceil(吞吐需求 / (1 - minimum_capacity_headroom))`` 反推：0.20 得到 8 副本
+        （TP=1，P95 TTFT 770ms 达标），改成配制允许的 0.0 后只剩 7 副本，
+        TTFT 涨到 864ms 超 SLO，整条组合被淘汰——工具报「无法生成任何可行部署
+        方案」，而满足 SLO 的 8 副本就在同一个池里。延迟超 SLO 时应先加副本。
+        """
+        records = [
+            line
+            for line in (EXAMPLES / "traffic.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if line.strip()
+        ]
+        # 换算成「同一时间跨度内 20 倍请求」，峰值 rps 随之放大 20 倍
+        traffic = tmp_path / "traffic_x20.jsonl"
+        traffic.write_text("\n".join(records * 20) + "\n", encoding="utf-8")
+
+        cluster = yaml.safe_load(
+            (EXAMPLES / "cluster.yaml").read_text(encoding="utf-8")
+        )
+        cluster["gpu_pools"] = [cluster["gpu_pools"][0]]
+        cluster_path = tmp_path / "cluster_one_pool.yaml"
+        cluster_path.write_text(yaml.safe_dump(cluster), encoding="utf-8")
+
+        base_slo = yaml.safe_load((EXAMPLES / "slo.yaml").read_text(encoding="utf-8"))
+        plans = {}
+        for headroom in (0.20, 0.0):
+            slo = json.loads(json.dumps(base_slo))
+            slo["constraints"]["minimum_capacity_headroom"] = headroom
+            slo["constraints"]["maximum_gpu_count"] = 8
+            slo_path = tmp_path / f"slo_headroom_{headroom}.yaml"
+            slo_path.write_text(yaml.safe_dump(slo), encoding="utf-8")
+            output = tmp_path / f"plan_{headroom}"
+            args = self._scenario_plan_args(EXAMPLES, str(output))
+            args[args.index("--traffic") + 1] = str(traffic)
+            args[args.index("--cluster") + 1] = str(cluster_path)
+            args[args.index("--slo") + 1] = str(slo_path)
+            result = CliRunner().invoke(main, args)
+            assert result.exit_code == 0, result.output
+            plans[headroom] = yaml.safe_load(
+                (output / "deployment_plan.yaml").read_text(encoding="utf-8")
+            )
+
+        relaxed = plans[0.0]
+        assert (
+            relaxed["replicas"],
+            relaxed["tensor_parallel"],
+            relaxed["pipeline_parallel"],
+        ) == (
+            plans[0.20]["replicas"],
+            plans[0.20]["tensor_parallel"],
+            plans[0.20]["pipeline_parallel"],
+        )
+        assert relaxed["estimated_p95_ttft_ms"] <= base_slo["constraints"]["p95_ttft_ms"]
+
     def test_plan_warns_when_p99_context_exceeds_window(self, tmp_path):
         """回归: P99 上下文超出 max_model_len 时，终端摘要必须点名.
 

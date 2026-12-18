@@ -74,6 +74,22 @@ needed_replicas       = max(needed_by_concurrency, needed_by_throughput)
 
 结果限制在 `[1, pool.count / (TP × PP)]` 范围内，并受 `max_gpu_count` 进一步约束。
 
+#### 延迟兜底：先加副本，再淘汰
+
+上面的口径反推的是「满足容量余量目标」的副本数，延迟（TTFT/ITL）在评分阶段才判定。
+于是当 SLO 实际由延迟绑定时——例如放宽 `minimum_capacity_headroom` 让反推的副本数
+变少、每副本并发升高——旧实现会把整条组合直接淘汰，哪怕池里还有卡、加一个副本就能
+达标。实测：scenario_1 流量放大 20 倍、单池 8 卡，`minimum_capacity_headroom: 0.20`
+推荐 TP=1 / 8 副本（P95 TTFT 770ms）；改成配置允许的 `0.0` 后副本数降到 7、
+TTFT 涨到 864ms 超 800ms 的 SLO，工具报「无法生成任何可行部署方案」——
+**放宽约束反而让方案消失**，而满足 SLO 的 8 副本就在同一个池里。
+
+因此评分阶段一旦发现 TTFT 或 ITL 超 SLO，先在 `[replicas + 1, min(pool.count, max_gpu_count) / (TP × PP)]`
+内逐个加副本并重算延迟，取**满足 SLO 的最小副本数**；加满上限仍不满足才淘汰
+（此时瓶颈真的是池/额度，诊断里的「TTFT 超 SLO」才成立）。被抬高的副本数会写进
+产物的 `Why this replicas`，说明它「从按容量余量推导的 N 个提到 M 个」，否则读者会
+以为副本数仍由容量推导，换池或调 SLO 后无法解释它为何变化。
+
 ## 评分
 
 ### 基于 Profile 的延迟估算
