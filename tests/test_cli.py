@@ -817,6 +817,9 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert "无法进一步缩容" in result.output
         assert "可接受范围" not in result.output
+        # 单副本已给出确切原因，不应再补一条「可能被冷却期/错误率门禁/KV 拦下」
+        # 的猜测式提示：真实原因并不在猜测列表里，重复且误导排查方向。
+        assert "请核对原因" not in result.output
 
     def test_verbose_flag_adjusts_log_level(self, tmp_path):
         """-vv 时日志级别为 DEBUG（覆盖 verbose 分支）."""

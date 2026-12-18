@@ -505,7 +505,14 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
                 f"未达 {need} 窗口确认阈值：本次不操作，继续观察。"
             )
             noticed = True
-    pending_low = summary.get("pending_low_util_windows", 0)
+    # 单副本无法缩容 / 缩容被 KV 投影拦下这两种原因在上方已有专门文案，
+    # 再补一条「可能被冷却期、错误率门禁或 KV 投影约束拦下：请核对原因」既重复，
+    # 又把真实原因（副本数已为 1 / KV 投影超出预算）排除在猜测列表之外，
+    # 反而误导排查方向。
+    low_util_explained = bool(
+        summary.get("low_util_unactionable") or summary.get("low_util_blocked_by_kv")
+    )
+    pending_low = 0 if low_util_explained else summary.get("pending_low_util_windows", 0)
     if pending_low >= CONSECUTIVE_WINDOWS_SCALE_DOWN:
         click.echo(
             f"⚠️ 已连续 {pending_low} 个窗口 GPU 利用率偏低（已达 "

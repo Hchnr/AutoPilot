@@ -1477,6 +1477,40 @@ class TestErrorRateHealth:
         assert "184% of the KV budget" in report
         assert "No action needed" not in report
 
+    def test_low_util_suppressed_when_scaling_up(self):
+        """回归: 已建议加副本时不得再建议「换更小的池省钱」.
+
+        实测：副本 1、GPU 全程 15%、TTFT 连续违反（max_num_seqs 已在可调下限）→
+        主建议 scale_replicas 1→2，同时 Unresolved Signals 声明 GPU 持续偏低、
+        请人工换更小的 GPU 池。两条建议方向相反，同一份报告里无法同时执行。
+        """
+        plan = _build_plan("bf16", "auto").model_copy(
+            update={"replicas": 1, "max_num_seqs": 16}
+        )
+        telemetry = _make_telemetry(count=6, gpu_util=0.15, ttft=1500)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+        assert actions[0].to_value == 2
+        assert "low_util_unactionable" not in analysis
+
+    def test_low_util_unactionable_not_duplicated_in_report(self):
+        """回归: 单副本不可缩容只报一次，不再叠加泛化的「no scale-down」条目."""
+        plan = _build_plan("bf16", "auto").model_copy(update={"replicas": 1})
+        telemetry = _make_telemetry(count=5, gpu_util=0.10)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=actions,
+                analysis_summary=analysis,
+                current_plan=plan.model_dump(),
+            )
+        )
+        assert "already at a single replica" in report
+        assert "no scale-down was made this cycle" not in report
+
     def test_low_util_multi_replica_still_scales_down(self, current_plan):
         """对照: 副本数 >1 时低利用仍产出缩容操作，不加标记."""
         telemetry = _make_telemetry(count=5, gpu_util=0.10)

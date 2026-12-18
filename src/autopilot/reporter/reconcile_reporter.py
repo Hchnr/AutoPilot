@@ -515,7 +515,13 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                 "No action this cycle — observation continues. This is not a "
                 "statement that the deployment is healthy.\n"
             )
-    pending_low = analysis.get("pending_low_util_windows", 0)
+    # 单副本无法缩容 / 被 KV 投影拦下已有专门条目（见上），此处不再重复一条
+    # 「no scale-down was made」——同一份 Unresolved Signals 里同一件事写两遍，
+    # 读者会以为是两个不同的问题。
+    low_util_explained = bool(
+        analysis.get("low_util_unactionable") or analysis.get("low_util_blocked_by_kv")
+    )
+    pending_low = 0 if low_util_explained else analysis.get("pending_low_util_windows", 0)
     if pending_low >= 5:
         notes.append(
             f"**GPU utilization low for {pending_low} consecutive window(s) "

@@ -358,7 +358,20 @@ def decide_actions(
         else:
             # 副本数已为 1，无法进一步缩容：同样是「有信号但不可执行」，
             # 需显式标记供输出层如实提示人工评估，而非误报部署健康。
-            analysis["low_util_unactionable"] = True
+            # 但若本轮已经因为延迟违反要**加副本**，再补一句「GPU 持续偏低、请换更
+            # 小的池省钱」就是同一份报告里的反向建议：实测副本 1、GPU 全程 15%、
+            # TTFT 连续违反时，CLI 同时打印「scale_replicas 1 -> 2」与「GPU 利用率
+            # 持续偏低…请人工评估更换更小的 GPU 池」，decision_log 的 Unresolved
+            # Signals 也照旧声明 not healthy，运维无法同时执行这两条。
+            scaling_up = any(
+                action.action == "scale_replicas"
+                and isinstance(action.from_value, int)
+                and isinstance(action.to_value, int)
+                and action.to_value > action.from_value
+                for action in candidates
+            )
+            if not scaling_up:
+                analysis["low_util_unactionable"] = True
 
     # 「KV 偏高但无自动缓解手段」必须等候选列表成型后再判定：只要本轮存在任何真正
     # 降显存的建议（降批量 / 切更低占用 dtype / 扩容 / 换更大显存池），「没有任何
