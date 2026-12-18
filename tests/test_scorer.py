@@ -618,6 +618,63 @@ class TestLargerTpRationale:
         assert "性价比不足" not in note
         assert "综合得分更低" in note
 
+    def test_larger_tp_worse_latency_is_stated_as_regression(self):
+        """回归: 更大 TP 的 P95 TTFT 反而更差时，理由须写「变差」而不是「未见改善」.
+
+        实测 scenario_2（长生成）推荐 TP=4（158.39ms），同一池同副本的 TP=8 估算
+        171.92ms、成本 2.0 倍：旧文案写「P95 TTFT 未见改善，性价比不足」，读者会
+        以为两者持平；实际是成本翻倍且延迟倒退 14ms，方向与产物里的两个估算值相反。
+        """
+        from autopilot.planner.scorer import _explain_larger_tp
+
+        recommended = _make_plan(tensor_parallel=4)
+        recommended.estimated_hourly_cost = 14.0
+        recommended.estimated_p95_ttft_ms = 158.39
+        larger = _make_plan(tensor_parallel=8)
+        larger.estimated_hourly_cost = 28.0
+        larger.estimated_p95_ttft_ms = 171.92
+
+        note = _explain_larger_tp(recommended, [recommended, larger])
+        assert "P95 TTFT 反而变差约 14ms" in note
+        assert "158ms → 172ms" in note
+        # 持平的说法会掩盖倒退方向
+        assert "未见改善" not in note
+        # 更贵且更慢，性价比结论仍然成立
+        assert "2.0 倍" in note
+        assert "性价比不足" in note
+
+    def test_larger_tp_sub_ms_delta_not_rounded_to_zero_gain(self):
+        """回归: 差值不足 1ms 时写「未见改善」，不能写「仅改善约 0ms」."""
+        from autopilot.planner.scorer import _explain_larger_tp
+
+        recommended = _make_plan(tensor_parallel=4)
+        recommended.estimated_hourly_cost = 14.0
+        recommended.estimated_p95_ttft_ms = 285.0
+        larger = _make_plan(tensor_parallel=8)
+        larger.estimated_hourly_cost = 28.0
+        larger.estimated_p95_ttft_ms = 284.6
+
+        note = _explain_larger_tp(recommended, [recommended, larger])
+        assert "未见改善" in note
+        assert "仅改善约 0ms" not in note
+        assert "变差" not in note
+
+    def test_larger_tp_improvement_still_reported_with_magnitude(self):
+        """对照: 更大 TP 确实更好时仍报出改善幅度，不误判成倒退."""
+        from autopilot.planner.scorer import _explain_larger_tp
+
+        recommended = _make_plan(tensor_parallel=4)
+        recommended.estimated_hourly_cost = 14.0
+        recommended.estimated_p95_ttft_ms = 285.12
+        larger = _make_plan(tensor_parallel=8)
+        larger.estimated_hourly_cost = 28.0
+        larger.estimated_p95_ttft_ms = 233.56
+
+        note = _explain_larger_tp(recommended, [recommended, larger])
+        assert "P95 TTFT 仅改善约 52ms" in note
+        assert "变差" not in note
+        assert "未见改善" not in note
+
     def test_rationale_includes_larger_tp_note_in_ranking(self, cluster):
         """端到端: score_and_rank 会给推荐方案补上更大 TP 的说明."""
         profiles_cfg = ProfilesConfig(

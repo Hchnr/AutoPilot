@@ -413,12 +413,22 @@ def _explain_larger_tp(
 
     same_replicas = [p for p in alternatives if p.replicas == recommended.replicas]
     best = same_replicas[0] if same_replicas else alternatives[0]
-    ttft_delta = recommended.estimated_p95_ttft_ms - best.estimated_p95_ttft_ms
-    latency_note = (
-        f"P95 TTFT 仅改善约 {ttft_delta:.0f}ms"
-        if ttft_delta > 0
-        else "P95 TTFT 未见改善"
+    # 先取整再定方向：差 0.4ms 时旧实现写「仅改善约 0ms」（改善量被抹成 0），
+    # 差 −13.5ms 时写「未见改善」——后者让读者以为两者持平，实际是更大 TP 的
+    # P95 TTFT 反而更差。方向必须与产物里的两个估算值一致。
+    ttft_delta_ms = round(
+        recommended.estimated_p95_ttft_ms - best.estimated_p95_ttft_ms
     )
+    if ttft_delta_ms > 0:
+        latency_note = f"P95 TTFT 仅改善约 {ttft_delta_ms}ms"
+    elif ttft_delta_ms == 0:
+        latency_note = "P95 TTFT 未见改善"
+    else:
+        latency_note = (
+            f"P95 TTFT 反而变差约 {-ttft_delta_ms}ms"
+            f"（{recommended.estimated_p95_ttft_ms:.0f}ms → "
+            f"{best.estimated_p95_ttft_ms:.0f}ms）"
+        )
 
     if same_replicas:
         cost_note = ""

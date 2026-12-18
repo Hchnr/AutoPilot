@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 777 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 780 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -206,6 +206,9 @@ python -m mypy  # 类型检查门禁
 | `test_cheaper_same_replicas_alt_not_called_poor_value` | 同副本数但总卡数不变（PP 更小、成本 1.0 倍）时也不断言「性价比不足」，改说「综合得分更低」|
 | `test_tp_one_does_not_claim_sharding` | 回归：TP=1 时理由不得写「切分到 1 张 GPU，减少单卡显存压力」（TP=1 根本没有切分，单卡显存压力未被缓解），须说明「单卡放得下、省去跨卡通信」|
 | `test_larger_tp_keeps_sharding_reason` | TP>1 时仍说明「切分到 N 张 GPU，降低单卡显存」，并保留 NVLink 说明 |
+| `test_larger_tp_worse_latency_is_stated_as_regression` | 回归：更大 TP 的 P95 TTFT 反而更差（scenario_2 的 TP=4 158ms vs TP=8 172ms）时，理由须写「反而变差约 14ms（158ms → 172ms）」而非「未见改善」 |
+| `test_larger_tp_sub_ms_delta_not_rounded_to_zero_gain` | 回归：差值不足 1ms 时写「未见改善」，不得写「仅改善约 0ms」 |
+| `test_larger_tp_improvement_still_reported_with_magnitude` | 对照：更大 TP 确实更好时仍报出改善幅度（约 52ms），不误判成倒退 |
 
 **验证思路**: 通过构造同配置不同副本数的方案对，验证排序受目标函数权重影响。
 
