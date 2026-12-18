@@ -687,6 +687,100 @@ class TestCli:
         assert "晚于当前观测窗口" in result.output
         assert "本次冷却期不生效" in result.output
 
+    def test_reconcile_cooldown_disclosure_carries_trigger_reason(self, tmp_path):
+        """回归: 端到端锁定「冷却压制 + OOM」时产物必须写出触发原因.
+
+        orchestrator 把被压制动动作写进 analysis 时若漏掉 reason，decision_log 就
+        只剩「有信号触发了一次变更」，而摘要里的 "OOM events: N" 与它没有连接：
+        读者分不清压的是 OOM（该立刻人工换池）还是普通缩容。
+        """
+        from autopilot.reconciler.state import window_index
+
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        base = json.loads((EXAMPLES / "telemetry.jsonl").read_text(encoding="utf-8").splitlines()[0])
+        rows = [
+            dict(
+                base,
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                oom_count=1,
+                error_rate=0.001,
+                gpu_utilization=0.5,
+                kv_cache_utilization=0.4,
+                p95_ttft_ms=300,
+                p95_itl_ms=15,
+            )
+            for i in range(6)
+        ]
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+
+        recon = tmp_path / "recon"
+        recon.mkdir(parents=True, exist_ok=True)
+        (recon / "reconcile_state.json").write_text(
+            json.dumps({"last_action_window": window_index(rows[-1]["timestamp"]) - 1}),
+            encoding="utf-8",
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(recon),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "冷却期内" in result.output
+        assert "触发原因：OOM detected" in result.output
+        log = (recon / "decision_log.md").read_text(encoding="utf-8")
+        assert "suppressed by cooldown" in log
+        assert "Trigger: OOM detected" in log
+        assert "within acceptable parameters" not in log
+
+    def test_pending_low_util_with_suppressed_scale_down_blames_cooldown(self, capsys):
+        """回归: 低负载缩容被冷却压制时，提示要写确切原因而不是猜测列表.
+
+        上一条被压制建议已经写明是 scale_replicas，这一条却继续猜「可能被冷却期、
+        错误率门禁或 KV 投影约束拦下」，等于把已知答案退回成待排查项。
+        """
+        summary = {
+            "pending_low_util_windows": 6,
+            "cooldown_blocked": True,
+            "cooldown_blocked_action": {
+                "action": "scale_replicas",
+                "field": "replicas",
+                "from_value": 2,
+                "to_value": 1,
+                "reason": "GPU utilization below 25% for 6 consecutive windows",
+            },
+        }
+        assert _echo_unresolved_signals(summary, has_actions=False) is True
+        out = capsys.readouterr().out
+        assert "处于冷却期未缩容" in out
+        assert "可能被" not in out
+
+    def test_pending_low_util_with_other_suppressed_action_keeps_guess_list(self, capsys):
+        """对照: 被压制的不是缩容时，不得断言「冷却期导致没缩容」."""
+        summary = {
+            "pending_low_util_windows": 6,
+            "cooldown_blocked": True,
+            "cooldown_blocked_action": {
+                "action": "change_gpu_pool",
+                "field": "gpu_pool",
+                "from_value": "h800-sxm",
+                "to_value": "",
+                "reason": "OOM detected (3 events in the last 5 windows)",
+            },
+        }
+        assert _echo_unresolved_signals(summary, has_actions=False) is True
+        out = capsys.readouterr().out
+        assert "可能被冷却期、错误率门禁或 KV 投影约束拦下" in out
+        assert "处于冷却期未缩容" not in out
+
     def test_reconcile_elevated_error_rate_reports_not_healthy(self, tmp_path):
         """回归: 延迟正常但错误率偏高时不得报「可接受范围」，应提示人工排查.
 
@@ -849,6 +943,28 @@ class TestCli:
         assert "冷却期内" in out
         assert "scale_replicas" in out
         assert "replicas 1 -> 2" in out
+
+    def test_cooldown_notice_discloses_trigger_reason(self, capsys):
+        """回归: CLI 冷却提示须带上触发原因，与 decision_log 的 Trigger 同口径.
+
+        OOM 没有 pending_* 兜底披露，只说「有信号被压制」时终端读者看不出压的
+        是 OOM（该立刻人工换池）还是普通缩容（可以等）。
+        """
+        summary = {
+            "cooldown_blocked": True,
+            "cooldown_blocked_action": {
+                "action": "change_gpu_pool",
+                "field": "gpu_pool",
+                "from_value": "h800-sxm",
+                "to_value": "",
+                "reason": "OOM detected (10 events in the last 5 windows)",
+            },
+        }
+        assert _echo_unresolved_signals(summary, has_actions=False) is True
+        out = capsys.readouterr().out
+        assert "冷却期内" in out
+        assert "需人工指定目标池" in out
+        assert "触发原因：OOM detected (10 events in the last 5 windows)" in out
 
     def test_cooldown_notice_without_action_detail(self, capsys):
         """对照: 旧产物摘要缺 cooldown_blocked_action 时提示不缺省报错."""

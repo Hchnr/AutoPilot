@@ -54,6 +54,7 @@ Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。�
 > - 只有窗口序号**相邻**（步长 1）才计入连续窗口。中间缺窗口（采集中断、漏行）会中断连续计数，避免把相隔数小时的记录拼接成「持续违反 15 分钟」。
 > - 信号已出现但连续窗口数未达确认阈值时，输出层标记为「确认中」（`pending_ttft_violations` / `pending_itl_violations` / `pending_low_util_windows`），既不操作，也不声称部署健康。
 > - **已达确认阈值但被压制**（冷却期、错误率门禁、无可行动作）的轮次同样写入上述键：streak 数只存在于被丢弃的 `action.reason` 里，若不补披露，读者反而看不到违规已持续多久。报告写「已达 N 窗口确认阈值，但本次未执行任何操作」，而非「无需调整」。
+> - **被压制的 `action.reason` 要整句带出，而不只是字段名与数字。** `pending_ttft_violations` / `pending_itl_violations` / `pending_low_util_windows` 只兜底了这三类信号：OOM 缓解动作（降并发 → 换 KV dtype → 换池）一旦被冷却压制，摘要里只剩一行 `OOM events: N`，正文只剩「有信号触发了一次变更」，读者分不清压的是 OOM（该立刻人工换池）还是普通缩容。因此 `analysis_summary.cooldown_blocked_action` 现携带 `reason`，CLI 写「（触发原因：…）」、`decision_log.md` 写 `Trigger: …`；低负载那一档在确认「被压制的就是 `scale_replicas`」后直接写明「处于冷却期未缩容」，不再退回「可能被冷却期、错误率门禁或 KV 投影约束拦下」的猜测列表。
 > - **趋势需要至少 3 个窗口。** 趋势用前后两段均值比较：1 个窗口切不出前后段，2 个窗口各段只有 1 个点，任何抖动都会被读成趋势。因此窗口数 < 3 时 `analysis_summary` 里的 `trend` 为 `unknown`（不是 `stable`），`decision_log.md` 写 `trend=unknown` 并说明「a trend needs at least 3 windows」。把「没数据」写成 `stable` 会让读者以为积压已经稳定。
 
 ### 操作映射
@@ -239,7 +240,7 @@ OOM        → 激进降低 max_num_seqs（× 0.6，下限与规划器一致：M
 
 > **被冷却压制的信号不等于「部署健康」。** 当某周期检测到触发信号、但操作因处于冷却期被阻断时，CLI 与 `decision_log.md` 会明确提示「检测到需调整的信号，但处于冷却期内，本次不操作」，而**不会**声称「当前部署在可接受范围内」。否则同一条违反 SLO 的 telemetry 第二次 reconcile 会被误报为健康。守卫通过 `blocked_by_cooldown` 标志把该状态透传给输出层。
 >
-> 被压制建议的渲染与主路径同口径：`change_gpu_pool` 的目标池留空待人工选定，CLI 与报告均写「（需人工指定目标池）/ (target requires manual selection)」，不显示空箭头（`h800-sxm -> ）`）。
+> 被压制建议的渲染与主路径同口径：`change_gpu_pool` 的目标池留空待人工选定，CLI 与报告均写「（需人工指定目标池）/ (target requires manual selection)」，不显示空箭头（`h800-sxm -> ）`）。被压制建议还带上 `action.reason`：CLI 写「（触发原因：…）」、`decision_log.md` 写 `Trigger: …`，因为 OOM 缓解动作没有 `pending_*` 兜底披露，只留字段名时正文看不出这一轮压的是 OOM 还是缩容。
 
 > **冷却历史被丢弃必须披露。** 若状态文件记录的 `last_action_window` 晚于当前 telemetry 窗口（时钟回拨、telemetry 回放或状态文件陈旧），该历史会被忽略并写入 `analysis_summary.state_ignored_reason="future_window"`（含 `state_last_action_window` / `current_window`）。CLI 与 `decision_log.md` 会显式提示「已忽略该历史状态，本次冷却期不生效，可能与上次操作重复」，因为此时本次操作不受跨周期冷却保护，运维需要复核是否重复执行。
 

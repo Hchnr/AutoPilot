@@ -393,6 +393,10 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
                     f"{blocked.get('field')} {blocked.get('from_value')} -> "
                     f"{blocked.get('to_value')}）"
                 )
+            # 触发原因与 decision_log 同口径写出：OOM 没有 pending_* 兜底披露，
+            # 只说「有信号被压制」时，运维看不出压的是 OOM 还是普通缩容。
+            if blocked.get("reason"):
+                detail += f"（触发原因：{blocked['reason']}）"
         click.echo(
             "检测到需调整的信号，但处于上次操作的冷却期内：本次不操作，"
             f"后续周期重试。{detail}"
@@ -581,11 +585,27 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
     )
     pending_low = 0 if low_util_explained else summary.get("pending_low_util_windows", 0)
     if pending_low >= CONSECUTIVE_WINDOWS_SCALE_DOWN:
-        click.echo(
-            f"⚠️ 已连续 {pending_low} 个窗口 GPU 利用率偏低（已达 "
-            f"{CONSECUTIVE_WINDOWS_SCALE_DOWN} 窗口确认阈值），但本次未缩容"
-            "（可能被冷却期、错误率门禁或 KV 投影约束拦下）：请核对原因后再决定是否人工介入。"
+        blocked = summary.get("cooldown_blocked_action") or {}
+        # 只有当被压制的建议就是「缩容」时，冷却期才是这次没缩容的确切原因；
+        # 被压制的是别的动作（比如换池）时，仍按未知原因提示人工核对。
+        cooldown_explains = bool(
+            summary.get("cooldown_blocked") and blocked.get("action") == "scale_replicas"
         )
+        if cooldown_explains:
+            # 原因已知（上一条被压制建议已写明是缩容、且触发原因是低负载）：
+            # 再补「可能被冷却期/错误率/投影拦下」的猜测列表，等于把已知答案
+            # 退回成待排查项，运维会去做无意义的人工核对。
+            click.echo(
+                f"⚠️ 已连续 {pending_low} 个窗口 GPU 利用率偏低（已达 "
+                f"{CONSECUTIVE_WINDOWS_SCALE_DOWN} 窗口确认阈值），但本次处于冷却期"
+                "未缩容（见上一条被压制建议）：冷却期结束后会重新评估，通常无需人工介入。"
+            )
+        else:
+            click.echo(
+                f"⚠️ 已连续 {pending_low} 个窗口 GPU 利用率偏低（已达 "
+                f"{CONSECUTIVE_WINDOWS_SCALE_DOWN} 窗口确认阈值），但本次未缩容"
+                "（可能被冷却期、错误率门禁或 KV 投影约束拦下）：请核对原因后再决定是否人工介入。"
+            )
         noticed = True
     elif pending_low:
         click.echo(

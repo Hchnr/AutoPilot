@@ -381,6 +381,12 @@ def reconcile_workflow(
                 "field": blocked.field,
                 "from_value": blocked.from_value,
                 "to_value": blocked.to_value,
+                # 触发原因必须一起留下：被压制的动作是唯一写着「为什么该改」的载体，
+                # 只留字段名与数字时，产物里只剩「有信号触发了一次变更」——可能是
+                # OOM、KV 临界、TTFT/ITL 违反，也可能只是缩容。OOM 恰恰是没有
+                # pending_* 兜底披露的那个信号（它一旦被压制，摘要里只剩一行
+                # "OOM events: N"），读者因此无法判断要不要立刻人工执行同样的变更。
+                "reason": blocked.reason,
             }
     # 错误率异常（即使延迟/SLO 正常）：延迟指标健康不代表服务健康，37% 请求
     # 失败却被报「在可接受范围内」会误导运维。不自动产出配置操作，仅标记供

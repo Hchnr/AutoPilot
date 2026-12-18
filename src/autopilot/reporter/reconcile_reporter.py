@@ -368,6 +368,7 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         # 被压制的建议一并披露：运维需要知道压的是什么才能决定是否人工执行。
         blocked = analysis.get("cooldown_blocked_action")
         detail = ""
+        trigger = ""
         if isinstance(blocked, dict) and blocked.get("action"):
             # change_gpu_pool 的目标池留空待人工选定，直接拼 to_value 会显示
             # 成 `-> ` 空箭头，与主路径 "（需人工指定目标池）" 口径不一致。
@@ -383,11 +384,16 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                     f"({blocked.get('field')} {blocked.get('from_value')} -> "
                     f"{blocked.get('to_value')})."
                 )
+            # 触发原因必须与「被压制的是什么」一起写：OOM 不像 TTFT/ITL 那样有
+            # pending_* 兜底披露，被压制后摘要里只剩一行 "OOM events: N"，
+            # 读者看不出「有信号触发」指的正是 OOM，也就判断不了要不要立刻人工换池。
+            if blocked.get("reason"):
+                trigger = f" Trigger: {blocked['reason']}."
         notes.append(
             "**Action suppressed by cooldown.** A signal triggered a change, "
             "but it falls within the post-action cooldown window; the "
             "suggested action will be reconsidered in a later cycle. This is "
-            "not a statement that the deployment is healthy." + detail + "\n"
+            "not a statement that the deployment is healthy." + detail + trigger + "\n"
         )
     if analysis.get("error_rate_elevated"):
         # 高错误率多为应用层/上游问题，没有安全的自动配置操作，但绝不能静默：

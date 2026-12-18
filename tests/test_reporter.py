@@ -1006,6 +1006,58 @@ class TestReconcileReporter:
         assert "scale_replicas" in report
         assert "replicas 1 -> 2" in report
 
+    def test_cooldown_discloses_trigger_reason(self):
+        """回归: 冷却披露须包含触发原因（被压制动作的 reason）.
+
+        OOM 不像 TTFT/ITL 那样有 pending_* 兜底披露：动作一旦被冷却压制，摘要里
+        只剩一行 "OOM events: 12"，产物正文只有「有信号触发了一次变更」。读者
+        因此看不出触发的是 OOM（该立刻人工换池）还是普通缩容（可以等），也就
+        无法判断要不要人工提前执行。
+        """
+        reason = (
+            "OOM detected (10 events in the last 5 windows); max_num_seqs already "
+            "at floor, suggesting a larger-memory GPU pool instead"
+        )
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 6,
+                "cooldown_blocked": True,
+                "cooldown_blocked_action": {
+                    "action": "change_gpu_pool",
+                    "field": "gpu_pool",
+                    "from_value": "h800-sxm",
+                    "to_value": "",
+                    "reason": reason,
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "Trigger: OOM detected (10 events in the last 5 windows)" in report
+        assert "target requires manual selection" in report
+        assert "within acceptable parameters" not in report
+
+    def test_cooldown_without_reason_does_not_emit_empty_trigger(self):
+        """对照: 摘要缺 reason（旧调用方）时不得输出空的 "Trigger: ." 残句."""
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 6,
+                "cooldown_blocked": True,
+                "cooldown_blocked_action": {
+                    "action": "scale_replicas",
+                    "field": "replicas",
+                    "from_value": 1,
+                    "to_value": 2,
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "Trigger:" not in report
+        assert "replicas 1 -> 2" in report
+
     def test_elevated_error_rate_not_reported_as_healthy(self):
         """回归: 延迟正常但错误率偏高时，不得声称「在可接受范围内」.
 

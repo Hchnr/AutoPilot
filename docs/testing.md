@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 685 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 691 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -256,6 +256,12 @@ python -m mypy  # 类型检查门禁
 | `test_confirmed_streak_survives_cooldown_suppression` | 已达 3 窗阈值但被冷却压制时，`pending_ttft_violations` 仍写入并披露「已连续 3 窗违反但未执行操作」|
 | `test_confirmed_low_util_streak_survives_suppression` | 达 5 窗缩容阈值被冷却压制时，`pending_low_util_windows` 同样披露 |
 | `test_suppressed_pool_suggestion_renders_manual_selection` | 回归：被冷却压制的 `change_gpu_pool` 建议（to_value 留空待人工）在 CLI 与 decision_log 渲染为「需人工指定目标池 / target requires manual selection」，不显示空箭头 |
+| `test_cooldown_discloses_trigger_reason`（test_reporter）| 回归：冷却压制的建议必须带出 `action.reason`（`Trigger: OOM detected (10 events in the last 5 windows)`）——OOM 没有 `pending_*` 兜底披露，只留字段名时正文看不出压的是 OOM 还是缩容 |
+| `test_cooldown_without_reason_does_not_emit_empty_trigger`（test_reporter）| 对照：摘要缺 `reason`（旧调用方）时不输出空的 `Trigger: .` 残句 |
+| `test_cooldown_notice_discloses_trigger_reason`（test_cli）| 回归：CLI 冷却提示同步写「（触发原因：…）」，并保留「需人工指定目标池」 |
+| `test_pending_low_util_with_suppressed_scale_down_blames_cooldown`（test_cli）| 回归：被压制的就是 `scale_replicas` 时，低负载提示直接写明「处于冷却期未缩容」，不再退回「可能被冷却期、错误率门禁或 KV 投影约束拦下」的猜测列表 |
+| `test_pending_low_util_with_other_suppressed_action_keeps_guess_list`（test_cli）| 对照：被压制的是别的动作（换池）时不得断言「冷却期导致没缩容」 |
+| `test_reconcile_cooldown_disclosure_carries_trigger_reason`（test_cli）| 端到端：orchestrator → reporter 链路携带 `reason`，decision_log 出现 `Trigger: OOM detected` |
 | `test_trend_unknown_below_three_samples` | 回归：样本不足 3 个时 `_trend` 返回 `unknown`（1 个窗口切不出前后两段、2 个窗口各段仅 1 点），不再谎报 `stable`；3 个点起才判 `increasing` |
 | `test_analysis_marks_trend_unknown_when_windows_insufficient` | 回归：1–2 个窗口的分析摘要里 TTFT/ITL/队列深度趋势均为 `unknown` |
 | `test_unknown_trend_surfaced_with_note`（test_reporter）| 回归：窗口不足时报告写 `trend=unknown` 并追加「a trend needs at least 3 windows」说明，不会兜底成 `stable` |
