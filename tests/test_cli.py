@@ -150,6 +150,35 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert "观测跨度不足 1 秒" not in result.output
 
+    def test_plan_warns_when_declared_e2e_budget_exceeded(self, tmp_path):
+        """回归: 端到端预算被超出时，终端摘要也必须点名.
+
+        `p99_e2e_ms` 声明了却不参与候选过滤：示例场景推算 8237ms、声明 8000ms，
+        报告里有 ⚠️，但终端摘要只给 score 与置信度，读起来像「三条 SLO 都达标」。
+        """
+        out = tmp_path / "plan"
+        result = CliRunner().invoke(main, _plan_args(str(out)))
+        assert result.exit_code == 0, result.output
+        assert "推算 P99 端到端 8237ms" in result.output
+        assert "p99_e2e_ms=8000ms" in result.output
+        assert "这条预算没参与筛选" in result.output
+
+    def test_plan_no_e2e_warning_when_budget_not_declared(self, tmp_path):
+        """对照: 未显式声明 p99_e2e_ms 时不得按内置默认值告警."""
+        slo = (EXAMPLES / "slo.yaml").read_text(encoding="utf-8")
+        # 去掉显式声明的端到端预算，其余约束保留
+        trimmed = "\n".join(
+            line for line in slo.splitlines() if "p99_e2e_ms" not in line
+        )
+        slo_path = tmp_path / "slo.yaml"
+        slo_path.write_text(trimmed + "\n", encoding="utf-8")
+        out = tmp_path / "plan"
+        args = _plan_args(str(out))
+        args[args.index("--slo") + 1] = str(slo_path)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        assert "推算 P99 端到端" not in result.output
+
     def test_plan_no_default_constraint_warning_when_slo_complete(self, tmp_path):
         """对照: 示例 SLO 六项齐全时不得出现「内置默认」提示."""
         out = tmp_path / "plan"

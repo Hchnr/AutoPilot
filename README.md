@@ -168,7 +168,7 @@ TTFT/ITL 阈值优先从 `slo.yaml` 读取（`reconcile --slo`，或复用 plan 
 - Reconcile 阈值基于经验值，需要在实际部署中持续调优
 - 不支持预测性扩容，仅支持反应式调整
 - 未建模 Speculative Decoding 的额外显存开销
-- `p99_e2e_ms` 不作为硬约束：评分器不会因方案超端到端预算而淘汰它，报告里的 `Estimated P99 end-to-end latency` 是「P95 TTFT + P95 ITL × (P99 输出 token - 1)」的推算值；若显式声明了 `p99_e2e_ms` 且推算值超出，报告会明确告警（三个内置场景当前都会触发，说明其声明的端到端预算比自身 ITL/SLO 允许的下限更严）
+- `p99_e2e_ms` 不作为硬约束：评分器不会因方案超端到端预算而淘汰它，报告里的 `Estimated P99 end-to-end latency` 是「P95 TTFT + P95 ITL × (P99 输出 token - 1)」的推算值；若显式声明了 `p99_e2e_ms` 且推算值超出，`plan` 的终端摘要与报告都会明确告警（三个内置场景当前都会触发，超 1.03 / 2.15 / 3.19 倍，说明其声明的端到端预算比自身 ITL/SLO 允许的下限更严）
 - 只对 decoder-only 架构建模：`model.yaml` 的 `architecture` 只接受 `decoder_only`，MoE / encoder-decoder 会在加载期报「不支持的架构」
 
 ## 扩展：接入新的 GPU、模型或推理后端
@@ -222,7 +222,7 @@ backends:
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 704 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 706 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 ```
 
 静态检查（CI 门禁）：

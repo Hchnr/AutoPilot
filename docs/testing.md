@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 704 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 706 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -407,6 +407,7 @@ python -m mypy  # 类型检查门禁
 | `test_unverified_assumptions_disclose_backend_version_floor` / `test_backend_version_floor_omitted_when_not_declared`（test_reporter） | `backends.yaml` 的 `version` 只是声明：AutoPilot 不读实际部署版本，此前它在任何产物里都不出现，运维会以为版本已被校验（而 prefix cache / chunked prefill 的能力正是按版本假设的）。现在按方案实际用到的后端在 `## Unverified Assumptions` 里披露「declared, not verified」；字段默认值由凭空编造的 `>=0.1.0` 改为 `None`，未声明时不产生该条 |
 | `test_partial_slo_uses_same_defaults_as_reconcile_fallback`（test_loader） / `test_default_slo_source_disclosed`（test_reporter） / `test_reconcile_warns_on_default_slo_thresholds`（test_cli） | 回归：内置默认阈值曾有两套（`SloConstraints` 1000/50 vs reconcile 回退 800/45），而 CLI/报告统一宣称「内置默认阈值（TTFT 800ms / ITL 45ms）」。现在三端都引用 `models/slo.py` 的 `DEFAULT_P95_TTFT_MS` / `DEFAULT_P95_ITL_MS`：部分配置（`constraints: {}`）与无 SLO 回退得到同一组 800/45，文案数值也由常量插值，任一侧改写即失败 |
 | `test_end_to_end_latency_is_estimated_not_just_ttft_itl` / `test_declared_end_to_end_budget_violation_flagged` / `test_declared_end_to_end_budget_met_has_no_warning` / `test_unverified_assumptions_disclose_end_to_end_is_derived`（test_reporter） | 回归：`p99_e2e_ms` 此前只被透传、任何产物都不提及，报告只写 TTFT/ITL 两行，读者会以为三条 SLO 都被检查过。实测三个内置场景的推算端到端都超出自己声明的预算（8.2s>8s、63.2s>30s、47.9s>15s）。现在 `## Estimated Latency` 固定输出「P95 TTFT + P95 ITL × (P99 输出 token - 1)」推算值，显式声明预算且被超出时告警；默认 10000ms 不告警；`## Unverified Assumptions` 说明它是推算值且不参与候选淘汰 |
+| `test_plan_warns_when_declared_e2e_budget_exceeded` / `test_plan_no_e2e_warning_when_budget_not_declared`（test_cli） | 同一对照必须出现在**终端摘要**：`p99_e2e_ms` 的超出此前只写在 `decision_report.md`，摘要只给 score 与置信度，读起来像「三条 SLO 都达标」。现在示例场景会打印「推算 P99 端到端 8237ms 已超过 slo.yaml 声明的 p99_e2e_ms=8000ms」并给出「降单 token 时间或调大预算」两条路；未显式声明该字段时不按内置默认值告警 |
 | `test_plan_dry_run_without_output_option` / `test_plan_without_output_option_points_at_dry_run`（test_cli）+ `test_dry_run_needs_no_output_dir` / `test_write_output_without_output_dir_raises`（test_e2e） | 回归：`plan` 的 `--output` 曾是 required，`--dry-run` 也一样——与 README「仅打印推荐方案、不写入任何文件」矛盾：用户得先编一个输出目录，还会怀疑它是否被创建/覆盖（实际 dry-run 分支根本不碰该路径）。现在 dry-run 可省略 `--output`，非 dry-run 缺它会在**加载与计算之前**报 `缺少 --output … 请改用 --dry-run`（不是先算一遍再失败）；编排层 `plan_workflow(write_output=True, output_dir=None)` 给出 `ValueError` 而不是在 `mkdir` 处抛 `TypeError` |
 | `test_kv_critical_uses_latest_window_not_history_average` / `test_kv_spike_in_older_window_does_not_raise_alarm_now`（test_reconciler） | 回归：KV 从 55% 爬到 98% 时全程均值只有 62%，旧实现拿均值比 95%，CLI 输出「无需调整：当前部署在可接受范围内」，而报告同屏印着 `KV cache utilization: max=98%`——下一个窗口就可能 OOM。现在临界判据取最近窗口，理由写明 `98% in the latest window`；反向也不回退成 `max`（历史尖峰 98% + 之后回落 55% 时不告警），`KV 偏高`（预防性切 fp8）仍按均值 |
 

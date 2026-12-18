@@ -24,7 +24,10 @@ class SloConstraints(BaseModel):
 
     p95_ttft_ms: float = Field(default=DEFAULT_P95_TTFT_MS, gt=0)
     p95_itl_ms: float = Field(default=DEFAULT_P95_ITL_MS, gt=0)
-    # 保留字段：当前评分器未将端到端延迟作为硬约束/评分项，仅随配置透传
+    # 不做硬约束/评分项（评分器只淘汰 P95 TTFT / P95 ITL 不达标的候选），但显式
+    # 声明后会在决策报告与 plan 终端摘要里与推算的 P99 端到端逐条对照并在超出时告警：
+    # 三个内置场景的推算值（8.2s / 64s / 48s）都超出各自声明的预算，只写「透传」
+    # 会让读者以为这条 SLO 被检查过。
     p99_e2e_ms: float = Field(default=10000.0, gt=0)
 
     minimum_quality_retention: float = Field(default=0.99, ge=0, le=1)

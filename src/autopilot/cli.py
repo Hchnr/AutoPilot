@@ -229,7 +229,8 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
     click.echo(f"推荐方案置信度: {rec.confidence:.2f}（{_confidence_note(rec.confidence)}）")
     # slo.yaml 未声明的约束会取内置默认值，且直接参与候选淘汰：不提示的话，终端
     # 摘要与报告都读起来像「方案已满足你声明的 SLO」，而真实 SLO 可能差一个量级。
-    assumed = assumed_constraints(load_slo(slo))
+    slo_config = load_slo(slo)
+    assumed = assumed_constraints(slo_config)
     if assumed:
         click.echo(
             "⚠️ slo.yaml 未声明 " + "、".join(assumed)
@@ -246,6 +247,25 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
             f"按「记录数 / 1 秒」假设为均值 {workload.get('avg_rps', 0):.0f} / 峰值 "
             f"{workload.get('peak_rps', 0):.0f} req/s，并非实测值，推荐的副本数与容量"
             "可能因此偏大；请用跨度足够的 traffic 复核后再采购"
+        )
+    # p99_e2e_ms 声明了却不参与候选过滤：三个内置场景的推算值分别是 8.2s / 64s /
+    # 48s，对应声明的 8s / 30s / 15s 全部超出（scenario_2 超两倍），而终端摘要只给
+    # score 与置信度，读起来像「三条 SLO 都达标」。报告里有一条 ⚠️，但摘要才是最常
+    # 被读到的那一份，必须同样点名，并说清补救方向（压单 token 时间，而不是加卡）。
+    p99_output_tokens = float(workload.get("output_tokens_p99") or 0.0)
+    e2e_p99_ms = rec.estimated_p95_ttft_ms + rec.estimated_p95_itl_ms * max(
+        p99_output_tokens - 1.0, 0.0
+    )
+    if (
+        "p99_e2e_ms" in slo_config.constraints.model_fields_set
+        and e2e_p99_ms > slo_config.constraints.p99_e2e_ms
+    ):
+        click.echo(
+            f"⚠️ 推算 P99 端到端 {e2e_p99_ms:.0f}ms 已超过 slo.yaml 声明的 "
+            f"p99_e2e_ms={slo_config.constraints.p99_e2e_ms:g}ms（P95 TTFT + P95 ITL × "
+            f"(P99 输出 {p99_output_tokens:.0f} token − 1)）：推荐方案只按 P95 TTFT / "
+            "P95 ITL 过滤，这条预算没参与筛选；要压它得降单 token 时间（加副本或换更"
+            "快的池），或确认该预算本就不该生效并调大它"
         )
     if dry_run:
         click.echo("dry-run: 未写入任何文件")
