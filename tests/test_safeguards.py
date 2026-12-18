@@ -1,8 +1,12 @@
 """防震荡安全机制测试."""
 
+import re
+from pathlib import Path
 
 from autopilot.models.telemetry import ReconcileAction
 from autopilot.reconciler.safeguards import SafeguardEngine
+
+DOCS = Path(__file__).resolve().parent.parent / "docs"
 
 
 def _make_action(action: str = "scale_replicas", **kwargs) -> ReconcileAction:
@@ -103,6 +107,53 @@ class TestSafeguards:
             cooldown_windows=3, last_action_window=6, current_window=9
         )
         assert allowed.is_allowed(_make_action()) is True  # delta=3
+
+    def test_doc_cooldown_example_matches_safeguards(self):
+        """回归: docs 的防震荡示例须与冷却边界逐窗口一致.
+
+        文档示例写「窗口 6 操作 → 窗口 7-8 冷却期 → 窗口 9 距上次操作满 3 窗口
+        放行」，但同一段的结语曾写成「阻断其后 3 个窗口」（等价 4 窗口 / 20 分钟）：
+        按结语判断，窗口 9 也该被压制，与紧邻的示例行自相矛盾，运维照散文执行会
+        白白多等一个窗口。这里直接拿示例文本驱动 SafeguardEngine——示例写哪个
+        窗口冷却就必须被阻断、写哪个窗口放行就必须放行，散文再飘一次也会被抓到。
+        """
+        doc = (DOCS / "closed-loop-control.md").read_text(encoding="utf-8")
+        example = [line for line in doc.splitlines() if line.startswith("窗口 ")]
+        assert example, "docs/closed-loop-control.md 缺少防震荡示例"
+
+        action_window: int | None = None
+        blocked: list[int] = []
+        allowed: list[int] = []
+        for line in example:
+            windows = [int(n) for n in re.findall(r"\d+", line.split(":", 1)[0])]
+            if "操作：" in line:
+                assert len(windows) == 1
+                action_window = windows[0]
+            elif "冷却期" in line:
+                blocked.extend(range(windows[0], windows[-1] + 1))
+            elif "满 3 窗口" in line:
+                allowed.extend(windows)
+        assert action_window is not None, "示例缺少「操作」窗口"
+        assert blocked and allowed, "示例必须同时给出冷却窗口与放行窗口"
+
+        for window in blocked:
+            engine = SafeguardEngine(
+                cooldown_windows=3,
+                last_action_window=action_window,
+                current_window=window,
+            )
+            assert engine.is_allowed(_make_action()) is False, (
+                f"示例第 {window} 窗口标为冷却期，实现却放行"
+            )
+        for window in allowed:
+            engine = SafeguardEngine(
+                cooldown_windows=3,
+                last_action_window=action_window,
+                current_window=window,
+            )
+            assert engine.is_allowed(_make_action()) is True, (
+                f"示例第 {window} 窗口标为已放行，实现却阻断"
+            )
 
     def test_no_previous_action_allowed(self):
         """验证: 无之前操作时允许."""

@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 684 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 685 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -276,6 +276,7 @@ python -m mypy  # 类型检查门禁
 | `test_cooldown_blocks_action` | 冷却期内（距上次操作 <3 窗口）阻止新操作 |
 | `test_cooldown_allows_after_period` | 冷却期后（距上次操作 ≥3 窗口）允许操作 |
 | `test_cooldown_boundary_exactly_three_windows` | 冷却边界恰为 3 窗口（delta=2 阻断、delta=3 放行） |
+| `test_doc_cooldown_example_matches_safeguards` | 回归：直接读 `docs/closed-loop-control.md` 的防震荡示例驱动 `SafeguardEngine`——示例标「冷却期」的窗口（7、8）必须阻断、标「满 3 窗口」的窗口（9）必须放行；此前同段结语写成「阻断其后 3 个窗口」（等价 4 窗口）与示例自相矛盾，代码/测试全绿也发现不了 |
 | `test_no_previous_action_allowed` | 无历史操作时允许操作 |
 | `test_single_action_per_cycle` | 同一周期第二个操作被拒绝 |
 | `test_load_state_distinguishes_missing_from_corrupt` / `test_load_state_marks_non_utf8_unreadable`（test_reconciler） | 回归：`load_state()` 对「无状态文件」返回空 `StateSnapshot`，对四种损坏形态（非法 JSON、顶层非对象、字段缺失、字段非整数）分别给出 `unreadable`/`not_a_dict`/`missing_field`/`invalid_window`，非 UTF-8 归为 `unreadable`——此前全部折叠成 `None`，与首次运行无法区分 |
