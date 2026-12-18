@@ -208,6 +208,23 @@ def generate_plan_report(
     )
     if plan.enable_chunked_prefill:
         lines.append(f"- Prefill Chunk Size: {plan.prefill_chunk_size}")
+    if not plan.enable_chunked_prefill and plan.max_num_batched_tokens < model.max_model_len:
+        # 关闭 chunked prefill 时，一次前向必须装下整条 prompt：单批 token 预算就是
+        # 单条请求能用的上下文上限。而报告里的 KV 余量是按 max_model_len 讲的
+        # 「长请求会吃掉余量」——那些请求在这份配置下根本排不进 batch。
+        lines.append(
+            f"- ⚠️ **The batch budget caps the servable context, not `max_model_len`**: "
+            f"`max_num_batched_tokens` is {plan.max_num_batched_tokens} while "
+            f"`max_model_len` is {model.max_model_len}. With chunked prefill disabled a "
+            "prefill must fit in a single forward pass, so a request longer than "
+            f"{plan.max_num_batched_tokens} tokens cannot be scheduled at all (vLLM "
+            "refuses to start when `max_num_batched_tokens` < `max_model_len` and "
+            "chunked prefill is off), and the KV headroom above — sized for requests up "
+            f"to {model.max_model_len} tokens — describes requests this plan cannot "
+            f"serve. Enable chunked prefill (chunk size ≤ {plan.max_num_batched_tokens}) "
+            f"or lower `max_model_len` to {plan.max_num_batched_tokens} so the two "
+            "numbers describe the same serving window"
+        )
     lines.append("")
 
     # Scoring Breakdown

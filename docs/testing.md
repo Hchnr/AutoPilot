@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 731 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 733 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -407,6 +407,7 @@ python -m mypy  # 类型检查门禁
 | `test_unverified_assumptions_disclose_backend_version_floor` / `test_backend_version_floor_omitted_when_not_declared`（test_reporter） | `backends.yaml` 的 `version` 只是声明：AutoPilot 不读实际部署版本，此前它在任何产物里都不出现，运维会以为版本已被校验（而 prefix cache / chunked prefill 的能力正是按版本假设的）。现在按方案实际用到的后端在 `## Unverified Assumptions` 里披露「declared, not verified」；字段默认值由凭空编造的 `>=0.1.0` 改为 `None`，未声明时不产生该条 |
 | `test_partial_slo_uses_same_defaults_as_reconcile_fallback`（test_loader） / `test_default_slo_source_disclosed`（test_reporter） / `test_reconcile_warns_on_default_slo_thresholds`（test_cli） | 回归：内置默认阈值曾有两套（`SloConstraints` 1000/50 vs reconcile 回退 800/45），而 CLI/报告统一宣称「内置默认阈值（TTFT 800ms / ITL 45ms）」。现在三端都引用 `models/slo.py` 的 `DEFAULT_P95_TTFT_MS` / `DEFAULT_P95_ITL_MS`：部分配置（`constraints: {}`）与无 SLO 回退得到同一组 800/45，文案数值也由常量插值，任一侧改写即失败 |
 | `test_end_to_end_latency_is_estimated_not_just_ttft_itl` / `test_declared_end_to_end_budget_violation_flagged` / `test_declared_end_to_end_budget_met_has_no_warning` / `test_unverified_assumptions_disclose_end_to_end_is_derived`（test_reporter） | 回归：`p99_e2e_ms` 此前只被透传、任何产物都不提及，报告只写 TTFT/ITL 两行，读者会以为三条 SLO 都被检查过。实测三个内置场景的推算端到端都超出自己声明的预算（8.2s>8s、63.2s>30s、47.9s>15s）。现在 `## Estimated Latency` 固定输出「P95 TTFT + P95 ITL × (P99 输出 token - 1)」推算值，显式声明预算且被超出时告警；默认 10000ms 不告警；`## Unverified Assumptions` 说明它是推算值且不参与候选淘汰 |
+| `test_plan_flags_batch_budget_capping_servable_context` / `test_plan_no_batch_budget_warning_when_chunked_prefill_on`（test_cli） | 关闭 chunked prefill 时一次前向要装下整条 prompt，`max_num_batched_tokens` 才是可服务的上下文上限（scenario_2 是 6104 vs `max_model_len=32768`，vLLM 该组合直接拒绝启动），而报告里的显存余量告警正按「32768 token 的请求会到来」讲，两边自相矛盾。现终端与报告都点明并给出两条出路；对照要求开 chunked prefill 时不告警 |
 | `test_plan_warns_when_memory_gb_contradicts_gpu_type` / `test_plan_no_memory_warning_when_memory_matches_type`（test_cli）+ `TestGpuPoolMemoryTypeConsistency`（test_loader） | `cluster.yaml` 里 `gpu_type`（如 `L40S-48GB`）与 `memory_gb`（如 80）描述同一张卡，但前者决定吞吐 / 延迟画像、后者决定显存可行性 / `max_num_seqs` / 余量：复制一个池只改型号名，估算就同时用了两块卡，「按 80GB 判装得下」的方案落到 48GB 卡上即 OOM。现从型号名解析容量并逐一比对，终端与报告都点名；对照要求一致时、型号名不带容量时都不告警 |
 | `test_docs_plan_backends_example_loads`（test_loader） | 文档示例同样要能被吃下：`docs/plan.md` §7.1 把一段 backends YAML 当作「能力配置驱动」的范例，示例里却写着 `speculative_decoding: false`——而 `features` 只允许候选生成器真正读取的键，照抄示例直接得到「不支持的 feature: ['speculative_decoding']」，一句规划都跑不出来。现在测试从文档里抽出 `backends:` 代码块喂给 `load_backends`，示例再漂移即失败（对照：`test_backends_yaml_unread_feature_key_is_rejected` 仍要求未知键在加载期报错） |
 | `test_plan_excludes_fp8_on_sm80_gpu` / `test_plan_allows_fp8_on_hopper_gpu` / `test_plan_warns_when_gpu_arch_is_unknown`（test_cli） | backends.yaml 的 `fp8 requires gpu_arch >= sm_89` 此前只是 `constraints: list[str]` 里的一行自由文本、从未被解析：A100（sm_80）上照样推荐 fp8 权重 / fp8 KV，vLLM 到引擎初始化才失败。现在按 `estimator/gpu_arch.py` 的型号表剪枝，无解信息里出现「要求 fp8 但该 GPU 架构低于 sm_89」；H800（sm_90）同配置仍可规划出 `precision=fp8`；型号未收录（如 MI300X-192GB）时不猜，只告警一次「没有校验 fp8」 |

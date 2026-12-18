@@ -330,6 +330,24 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
             "请确认 memory_gb 是这块卡的真实显存，改完重跑"
         )
 
+    # 关闭 chunked prefill 时，一次前向必须装下整条 prompt：max_num_batched_tokens
+    # 就是单条请求能用的上下文上限，而不是 max_model_len。scenario_2（长生成场景）
+    # 的推荐配置是 max_num_batched_tokens=6104 / max_model_len=32768 / chunked
+    # prefill 关闭——vLLM 在该组合下直接拒绝启动，即便能启动，超过 6104 token 的
+    # 请求也排不进 batch，而上面那条显存余量告警正是按「32768 token 的请求会到来」
+    # 讲的：两句话互相矛盾，读者只会以为长请求能跑、只是吃余量。
+    if not rec.enable_chunked_prefill and rec.max_num_batched_tokens < model_spec.max_model_len:
+        click.echo(
+            f"⚠️ 关闭 chunked prefill 时单批 token 预算就是可服务的上下文上限："
+            f"max_num_batched_tokens={rec.max_num_batched_tokens} 而 "
+            f"max_model_len={model_spec.max_model_len}，超过 "
+            f"{rec.max_num_batched_tokens} token 的请求排不进任何一次前向（vLLM 在 "
+            "chunked prefill 关闭且预算小于 max_model_len 时直接拒绝启动），上面按 "
+            f"{model_spec.max_model_len} token 讲的显存余量对应的是这些服务不了的请求；"
+            f"要么开启 chunked prefill（chunk ≤ {rec.max_num_batched_tokens}），要么把 "
+            f"max_model_len 降到 {rec.max_num_batched_tokens}，让两个数字描述同一个窗口"
+        )
+
     # p99_e2e_ms 声明了却不参与候选过滤：三个内置场景的推算值分别是 8.2s / 64s /
     # 48s，对应声明的 8s / 30s / 15s 全部超出（scenario_2 超两倍），而终端摘要只给
     # score 与置信度，读起来像「三条 SLO 都达标」。报告里有一条 ⚠️，但摘要才是最常

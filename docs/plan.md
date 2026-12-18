@@ -117,6 +117,13 @@ safety_margin = 10% of subtotal (权重 + KV + 运行时开销)
 - PP 场景下层需要能整除 pp
 
 **假设和风险说明**:
+- 关闭 chunked prefill 时，单批 token 预算（`max_num_batched_tokens`）就是**可服务的
+  上下文上限**，而不是 `max_model_len`：一次前向必须装下整条 prompt，超过预算的
+  请求排不进 batch（vLLM 在「chunked prefill 关闭且预算 < max_model_len」时直接
+  拒绝启动）。预算由 P90 输入 × max_num_seqs 推出并夹在 [2048, 16384]，与
+  `max_model_len` 无关，因此两者同时出现时终端与报告都会点明「显存余量讲的长请求
+  在这份配置下服务不了」，并给出两条出路（开 chunked prefill，或把 max_model_len
+  降到预算之内）
 - `memory_gb` 与 `gpu_type` 名字里的容量必须指同一张卡：前者决定装不装得下、
   `max_num_seqs` 上界与显存余量，后者决定吞吐 / 延迟画像与（fp8 的）算力档位。
   两者矛盾时（复制一个池只改型号名，例如 `L40S-48GB` 留着 H800 的
