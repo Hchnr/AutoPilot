@@ -52,6 +52,7 @@ Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。�
 >
 > - 同一窗口内的多行记录（导出重试/重复采集）只保留**最新**一行，合并条数写入 `analysis_summary.duplicate_windows_merged`，并在 CLI 与 `decision_log.md` 显式提示。否则一次观测就能凑满「3 个连续窗口」，绕过防震荡确认。
 > - 只有窗口序号**相邻**（步长 1）才计入连续窗口。中间缺窗口（采集中断、漏行）会中断连续计数，避免把相隔数小时的记录拼接成「持续违反 15 分钟」。
+> - **OOM 时效同样按窗口序号算，不按行数。** 「最近 `RECENT_OOM_WINDOWS`（5）个窗口内是否发生 OOM」用窗口序号差判断，`oom_historical.windows_since_last_oom` 也是窗口差；「最近 N 个窗口无 OOM」里的 N 取**时间上连续**观测到的窗口数（`_trailing_window_span`）。按「最后 N 行」算会把缺口抹平：一次 OOM 之后缺 45 个窗口、再补两行干净数据时，旧实现仍判「2 events in the last 5 windows」并给出要重启的换池建议，而那次 OOM 实际在 47 个窗口（约 4 小时）之前。
 > - 信号已出现但连续窗口数未达确认阈值时，输出层标记为「确认中」（`pending_ttft_violations` / `pending_itl_violations` / `pending_low_util_windows`），既不操作，也不声称部署健康。
 > - **已达确认阈值但被压制**（压制来源只有冷却期这一条：`SafeguardEngine.is_allowed` 只有冷却与「单次单操作」两条规则，错误率偏高只挂提示、从不拦动作）的轮次同样写入上述键：streak 数只存在于被丢弃的 `action.reason` 里，若不补披露，读者反而看不到违规已持续多久。报告写「已达 N 窗口确认阈值，但本次未执行任何操作」，而非「无需调整」。
 > - **被压制的 `action.reason` 要整句带出，而不只是字段名与数字。** `pending_ttft_violations` / `pending_itl_violations` / `pending_low_util_windows` 只兜底了这三类信号：OOM 缓解动作（降并发 → 换 KV dtype → 换池）一旦被冷却压制，摘要里只剩一行 `OOM events: N`，正文只剩「有信号触发了一次变更」，读者分不清压的是 OOM（该立刻人工换池）还是普通缩容。因此 `analysis_summary.cooldown_blocked_action` 现携带 `reason`，CLI 写「（触发原因：…）」、`decision_log.md` 写 `Trigger: …`；低负载那一档在确认「被压制的就是 `scale_replicas`」后直接写明「处于冷却期未缩容」，不再退回「可能被冷却期、错误率门禁或 KV 投影约束拦下」的猜测列表。

@@ -4,6 +4,7 @@ import math
 from collections.abc import Callable, Sequence
 
 from autopilot.models.telemetry import TelemetryRecord
+from autopilot.reconciler.state import window_index
 
 # 趋势用前后两段均值比较，样本太少时比较没有意义（1 个窗口连前后段都切不出来，
 # 2 个窗口各段只有 1 个点，任何抖动都会被读成趋势）。此时报告必须写「不判定」，
@@ -75,7 +76,7 @@ def analyze_telemetry(records: list[TelemetryRecord]) -> dict:
         "errors": {
             "total_oom": sum(oom_counts),
             "last_oom_index": _last_index(oom_counts, lambda v: v > 0),
-            "windows_since_last_oom": _windows_since_last(oom_counts, lambda v: v > 0),
+            "windows_since_last_oom": _windows_since_last_oom(records, oom_counts),
             "avg_error_rate": sum(error_rates) / n,
             "max_error_rate": max(error_rates),
         },
@@ -90,14 +91,22 @@ def _last_index(values: Sequence[float], predicate: Callable[[float], bool]) -> 
     return None
 
 
-def _windows_since_last(
-    values: Sequence[float], predicate: Callable[[float], bool]
+def _windows_since_last_oom(
+    records: Sequence[TelemetryRecord], oom_counts: Sequence[int]
 ) -> int | None:
-    """返回距最后一个满足条件的窗口的窗口数（当前窗口为 0）；全不满足时 None."""
-    index = _last_index(values, predicate)
+    """返回距最后一次 OOM 的**窗口数**（当前窗口为 0）；全程无 OOM 时 None.
+
+    必须按窗口序号（时间）算，不能按记录条数：telemetry 允许缺窗（采集中断 /
+    导出漏行），decision_engine 的「连续违反」也早就按窗口序号判连续。按记录条数
+    会把缺窗的间隔算成 0——实测一次 OOM 之后缺了 46 个窗口、紧跟 2 个干净窗口，
+    报告仍写「最近一次在 5 个窗口前」「2 events in the last 5 windows」，运维无从
+    判断那次 OOM 是刚才还是几个小时之前。
+    """
+    index = _last_index(list(oom_counts), lambda v: v > 0)
     if index is None:
         return None
-    return len(values) - 1 - index
+    return window_index(records[-1].timestamp) - window_index(records[index].timestamp)
+
 
 
 def _trend(values: list[float]) -> str:

@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 775 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 777 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -443,6 +443,7 @@ python -m mypy  # 类型检查门禁
 | Reconcile 跨周期 cooldown | 状态持久化生效，连续调用第二次被冷却阻断 |
 | `test_backend_without_chunked_prefill_lifts_budget_to_window`（test_candidate_generator）+ `test_backend_without_chunked_prefill_ok_when_window_fits` 与 `test_every_candidate_is_startable`（含 `no_chunk_backend` 参数化）+ `test_plan_lifts_batch_budget_when_backend_cannot_chunk`（test_cli） | 上一轮让「后端支持分块」时自动开分块，但 TensorRT-LLM 一类**不支持**分块的仍然产出 `max_num_batched_tokens=6104` / `max_model_len=32768` / 分块关闭——vLLM 直接拒绝启动，且该配置不参与打分，读者拿到的是一份起不来的推荐。现改为把预算按窗口定容（`max_num_batched_tokens = max_model_len`，预算是被窗口定容的下界而非上限，且不参与延迟/吞吐估算，分数与容量结论不变）。回归：不支持分块 + 32768 窗口必须预算 ≥ 窗口且 chunked=False；对照（2048 窗口）预算不被无谓抬高、分块保持关闭；(窗口 × 输入长/短 × 后端支持/不支持) 的不变量要求「关闭分块的候选其预算必须 ≥ 模型窗口」；场景二端到端跑不支持分块的后端仍规划成功且预算覆盖窗口 |
 | `TestLatencyDrivenReplicas`（test_scorer）+ `test_relaxing_capacity_headroom_keeps_a_plan`（test_cli） | 副本数由 `minimum_capacity_headroom` 反推（吞吐/并发口径都要除以 `1 - headroom`），延迟只是评分阶段的事后过滤：把余量从 0.20 放宽到配置允许的 0.0，反推的副本数反而变少、每副本并发变高，TTFT 从 770ms 涨到 864ms 超 800ms SLO，整条组合被淘汰——工具报「无法生成任何可行部署方案」，而满足 SLO 的 8 副本就在同一个池里。现改为延迟超 SLO 时先在池卡数与 `maximum_gpu_count` 允许范围内逐个加副本重算，取满足 SLO 的最小副本数，加满上限仍不满足才淘汰，并把这件事写进 `Why this replicas`。回归：加副本后按实际副本数计成本、只加到刚好够用（少一个副本就超 SLO）、池上限与额度上限都不能突破（两个负向对照断言 `rejected_ttft` 计数）、端到端断言 headroom 0.20 与 0.0 得到同一套推荐配置 |
+| `test_oom_recency_measured_in_windows_not_rows` + `test_recent_oom_window_count_matches_observed_coverage`（test_reconciler） | OOM 时效按「最后 N 行记录」算，缺窗时两头都判错：14:10 一次 OOM 之后缺 45 个窗口、18:00/18:05 两窗干净，旧实现把「最后 5 行」当成「最近 5 个窗口」，输出 `change_gpu_pool`（risk=high、需重启）并写「2 events in the last 5 windows」，而那次 OOM 实际在 47 个窗口（约 4 小时）之前；反向则把 20 个窗口的间隔说成「5 个窗口前」。现改为按 `window_index` 差值判断，`recent_window_count` 只声明时间上连续观测到的窗口数。回归：缺窗时 `windows_since_last_oom == 47` 且不产出任何动作、缺口不被算进「最近 N 个窗口」的覆盖（写 2 窗而非 3 窗） |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。

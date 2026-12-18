@@ -1522,6 +1522,80 @@ class TestErrorRateHealth:
         assert "1 event in the last 5 windows" in actions[0].reason
         assert "oom_historical" not in fresh_analysis
 
+    def test_oom_recency_measured_in_windows_not_rows(self):
+        """回归: OOM 距今几个窗口必须按窗口序号算，不能按「最后 N 行记录」算.
+
+        telemetry 允许缺窗（采集中断 / 导出漏行），「连续违反」的判定早就按窗口
+        序号算。实测一次 OOM 之后缺了 46 个窗口、紧跟 2 个干净窗口，旧实现把
+        「最后 5 行」当成「最近 5 个窗口」，输出
+        `change_gpu_pool h800-sxm -> (需人工指定目标池)`（risk=high，需重启）并写
+        「2 events in the last 5 windows」——实际上那 2 次 OOM 发生在约 4 小时前，
+        最近两个窗口完全干净。
+        """
+        telemetry = [
+            TelemetryRecord(
+                timestamp=timestamp,
+                request_rate=0.4,
+                queue_depth=1,
+                p95_ttft_ms=300,
+                p95_itl_ms=15,
+                gpu_utilization=0.5,
+                kv_cache_utilization=0.4,
+                oom_count=oom,
+                error_rate=0.001,
+            )
+            for timestamp, oom in (
+                ("2026-06-20T14:00:00Z", 0),
+                ("2026-06-20T14:05:00Z", 0),
+                ("2026-06-20T14:10:00Z", 2),
+                # 缺 45 个窗口：14:15 - 17:55 没有数据
+                ("2026-06-20T18:00:00Z", 0),
+                ("2026-06-20T18:05:00Z", 0),
+            )
+        ]
+        plan = _build_plan("fp8", "auto")
+        analysis = analyze_telemetry(telemetry)
+
+        assert analysis["errors"]["windows_since_last_oom"] == 47
+        assert decide_actions(plan, telemetry, analysis) == []
+        historical = analysis["oom_historical"]
+        assert historical["total_events"] == 2
+        assert historical["windows_since_last_oom"] == 47
+        assert historical["recent_window_count"] == 5
+
+    def test_recent_oom_window_count_matches_observed_coverage(self):
+        """回归: 缺窗时不能把缺口算进「最近 N 个窗口」的观测覆盖.
+
+        三条记录落在窗口 0、100、101（OOM 在后两条），旧实现按行数写
+        「2 events in the last 3 windows」，把 99 个窗口之前那条 14:00 的记录也
+        算成「最近窗口」之一；实际观测覆盖只有窗口 100-101 两窗，前面 99 窗未知。
+        """
+        telemetry = [
+            TelemetryRecord(
+                timestamp=timestamp,
+                request_rate=0.4,
+                queue_depth=1,
+                p95_ttft_ms=300,
+                p95_itl_ms=15,
+                gpu_utilization=0.5,
+                kv_cache_utilization=0.4,
+                oom_count=oom,
+                error_rate=0.001,
+            )
+            for timestamp, oom in (
+                ("2026-06-20T14:00:00Z", 0),
+                ("2026-06-20T22:00:00Z", 1),
+                ("2026-06-20T22:05:00Z", 1),
+            )
+        ]
+        plan = _build_plan("fp8", "auto")
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+
+        assert len(actions) == 1
+        assert "2 events in the last 2 windows" in actions[0].reason
+        assert "3 windows" not in actions[0].reason
+
     def test_latest_window_error_spike_is_not_averaged_away(self):
         """回归: 最新窗口错误率 60%、其余 19 窗干净时不得被判为健康.
 

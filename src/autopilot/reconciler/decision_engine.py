@@ -129,18 +129,36 @@ def decide_actions(
     # OOM 是瞬时事件：只有最近窗口内的 OOM 才值得现在改配置。全程累计会让十几窗
     # 之前、之后一直平稳的一次 OOM 永久触发换池建议（risk=high，需重启），而报告
     # 只写「OOM events: 2」不写发生在第几窗，读者无法判断该不该执行。
-    oom_recent = sum(r.oom_count for r in telemetry[-RECENT_OOM_WINDOWS:])
+    # 「最近 N 个窗口」按窗口序号算，不能按「最后 N 行记录」算：telemetry 允许缺窗
+    # （采集中断 / 导出漏行），按行数会把缺窗的间隔抹掉——实测一次 OOM 之后缺了
+    # 46 个窗口、紧跟 2 个干净窗口，仍被判成「2 events in the last 5 windows」，
+    # 触发一次要重启的换池；反向（OOM 之前缺窗）又会把间隔算进「最近窗口」。
+    current_window = windows[-1]
+    oom_recent = sum(
+        record.oom_count
+        for record, window in zip(telemetry, windows, strict=True)
+        if current_window - window < RECENT_OOM_WINDOWS
+    )
+    # 数据实际覆盖的窗口数可能小于 RECENT_OOM_WINDOWS（采集刚上线 / 中间缺窗），
+    # 此时不能说「最近 5 个窗口」，只能声明真正连续观测到的那几个：缺口之前的记录
+    # 不属于「最近窗口」。
+    covered_windows = min(RECENT_OOM_WINDOWS, _trailing_window_span(windows))
     oom_recent_phrase = (
         f"{oom_recent} event{'s' if oom_recent != 1 else ''} in the last "
-        f"{min(RECENT_OOM_WINDOWS, len(telemetry))} windows"
+        f"{covered_windows} window{'s' if covered_windows != 1 else ''}"
     )
     if total_oom > 0 and oom_recent == 0:
+        windows_since_last_oom = analysis.get("errors", {}).get(
+            "windows_since_last_oom"
+        )
         analysis["oom_historical"] = {
             "total_events": total_oom,
-            "windows_since_last_oom": analysis.get("errors", {}).get(
-                "windows_since_last_oom"
+            "windows_since_last_oom": windows_since_last_oom,
+            "recent_window_count": (
+                min(RECENT_OOM_WINDOWS, windows_since_last_oom)
+                if windows_since_last_oom is not None
+                else covered_windows
             ),
-            "recent_window_count": min(RECENT_OOM_WINDOWS, len(telemetry)),
         }
     # 队列深度趋势：持续增长佐证拥塞，用于提升扩容置信度
     queue_trend = analysis.get("queue_depth", {}).get("trend", "stable")
@@ -595,6 +613,20 @@ def dedupe_same_window(
     if not merged:
         return telemetry, 0
     return list(by_window.values()), merged
+
+
+def _trailing_window_span(windows: list[int]) -> int:
+    """从末尾统计「时间上真正连续」的窗口数（步长 1，遇到缺窗即停）.
+
+    与 ``_trailing_streak`` 同一个理由：列表里相邻的两行不一定是相邻窗口。缺口
+    白天那条记录不属于「最近窗口」，不能拿来充当观测覆盖。
+    """
+    span = 1
+    for index in range(len(windows) - 1, 0, -1):
+        if windows[index] - windows[index - 1] != 1:
+            break
+        span += 1
+    return span
 
 
 def _trailing_streak(
