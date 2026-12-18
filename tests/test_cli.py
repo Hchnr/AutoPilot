@@ -120,6 +120,36 @@ class TestCli:
         report = (out / "decision_report.md").read_text(encoding="utf-8")
         assert "Assumed from built-in defaults" in report
 
+    def test_plan_warns_when_rps_basis_is_assumed(self, tmp_path):
+        """回归: 观测跨度不足 1 秒时，终端也要声明速率是假设值.
+
+        所有记录同一时间戳时速率只能按「记录数 / 1 秒」假设：3 条同刻请求 = 3
+        req/s。该假设此前只写进 decision_report.md，终端摘要只给 score 与置信度，
+        读起来像「推荐配置已按实测吞吐算过」，而副本数与容量都可能因此偏大。
+        """
+        records = "\n".join(
+            '{"timestamp_ms": 1735732800000, "input_tokens": 600,'
+            ' "output_tokens": 200}'
+            for _ in range(3)
+        )
+        traffic = tmp_path / "traffic.jsonl"
+        traffic.write_text(records + "\n", encoding="utf-8")
+        out = tmp_path / "plan"
+        args = _plan_args(str(out))
+        args[args.index("--traffic") + 1] = str(traffic)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        assert "观测跨度不足 1 秒" in result.output
+        assert "记录数 / 1 秒" in result.output
+        assert "并非实测值" in result.output
+
+    def test_plan_no_rps_assumption_warning_for_measured_span(self, tmp_path):
+        """对照: 跨度足够（示例 trace）时不得出现速率假设提示."""
+        out = tmp_path / "plan"
+        result = CliRunner().invoke(main, _plan_args(str(out)))
+        assert result.exit_code == 0, result.output
+        assert "观测跨度不足 1 秒" not in result.output
+
     def test_plan_no_default_constraint_warning_when_slo_complete(self, tmp_path):
         """对照: 示例 SLO 六项齐全时不得出现「内置默认」提示."""
         out = tmp_path / "plan"
@@ -1832,6 +1862,32 @@ class TestCliErrors:
         assert "traffic.jsonl" in result.output
         assert "Traceback" not in result.output
         assert "validation error" not in result.output
+
+    def test_no_solution_with_unknown_rps_span_points_at_traffic(self, tmp_path):
+        """回归: 观测跨度不足 1 秒导致无解时，报错要指向 traffic 而非加卡/补画像.
+
+        所有记录同一时间戳时，速率只能按「记录数 / 1 秒」假设：50 条同刻请求会被
+        读成 50 req/s，于是几乎所有组合都「TTFT 超 SLO」而判无解。此时照旧只报
+        「显存放不下 / TTFT 超 SLO / 请先补齐画像」，运维会去加卡或换池，而真正
+        该做的是换一份跨度足够的 traffic——报告路径已声明该假设，无解时却没有
+        报告可读，只能写进这条报错。
+        """
+        records = "\n".join(
+            '{"timestamp_ms": 1735732800000, "input_tokens": 800,'
+            ' "output_tokens": 200}'
+            for _ in range(50)
+        )
+        traffic_path = tmp_path / "traffic.jsonl"
+        traffic_path.write_text(records + "\n")
+
+        args = _plan_args(str(tmp_path / "plan"))
+        args[args.index("--traffic") + 1] = str(traffic_path)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code != 0
+        assert "无法生成任何可行部署方案" in result.output
+        assert "观测跨度不足 1 秒" in result.output
+        assert "记录数 / 1 秒" in result.output
+        assert "Traceback" not in result.output
 
     def test_unmatched_profiles_points_at_missing_calibration(self, tmp_path):
         """回归: 画像一条都匹配不上时，无解报错要指出结论建立在默认画像上."""

@@ -161,6 +161,18 @@ def plan_workflow(
                 "请检查模型与后端的 supported_precisions 是否有交集、"
                 "后端 tp_values/pp_values 是否与模型 num_kv_heads/num_layers 兼容"
             )
+        if workload.rps_span_unknown:
+            # 观测跨度不足 1 秒（含所有记录同时间戳）时，速率是「记录数 / 1 秒」的
+            # 假设值：50 条同刻请求会被读成 50 req/s，于是几乎所有组合都「TTFT 超
+            # SLO」而无解。此时指路「补画像 / 换池 / 加卡」都是在错误前提上给建议，
+            # 真正该做的是换一份跨度足够的 traffic。报告路径已声明该假设（见
+            # plan_reporter），但无解时根本没有报告可读，只能写进这条报错。
+            message += (
+                "；注意本次 traffic 的观测跨度不足 1 秒（含所有记录同一时间戳），"
+                f"请求速率只能按「记录数 / 1 秒」假设为 {workload.avg_rps:.0f} req/s，"
+                "并非实测值：容量需求与 SLO 结论都可能被大幅高估，"
+                "请先用跨度足够的 traffic 重跑，再判断是缺卡、缺画像还是要放宽 SLO"
+            )
         if profile_lookup is not None and profile_lookup.default_hits:
             # 结论建立在保守默认画像上时，先补校准数据再谈换池/加卡：默认画像的吞吐
             # 只有实测的几分之一，据此扩容会系统性买多卡。

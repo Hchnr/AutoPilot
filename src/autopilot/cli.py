@@ -235,6 +235,18 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
             "⚠️ slo.yaml 未声明 " + "、".join(assumed)
             + "：候选按这些内置默认值过滤，与实际 SLO 不符时请补全后重跑"
         )
+    # 观测跨度不足 1 秒（含所有记录同时间戳）时，速率是「记录数 / 1 秒」的假设值：
+    # 60 条同刻请求会被读成 60 req/s，据此得出的副本数与容量都会偏大。这条假设
+    # 此前只写在 decision_report.md 里，而终端摘要通常才是被真正读到的部分——只看
+    # score 与置信度会以为推荐配置是按实测吞吐算出来的。
+    workload = result.workload_summary
+    if workload.get("rps_span_unknown"):
+        click.echo(
+            "⚠️ 本次 traffic 的观测跨度不足 1 秒（含所有记录同一时间戳）：请求速率只能"
+            f"按「记录数 / 1 秒」假设为均值 {workload.get('avg_rps', 0):.0f} / 峰值 "
+            f"{workload.get('peak_rps', 0):.0f} req/s，并非实测值，推荐的副本数与容量"
+            "可能因此偏大；请用跨度足够的 traffic 复核后再采购"
+        )
     if dry_run:
         click.echo("dry-run: 未写入任何文件")
     else:

@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 701 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 704 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -376,6 +376,8 @@ python -m mypy  # 类型检查门禁
 | `test_sub_second_span_is_not_treated_as_measured_rps`（test_workload_analyzer） | 跨度 1ms 的两条请求曾被算成 2000 RPS（实测折算），导致 plan 把所有组合判成 TTFT 超 SLO 并报「无可行方案」；跨度为 `MIN_MEASURABLE_SPAN_MS` 以下时应退化为 2 RPS 并标记 `rps_span_unknown`，恰好 1s 时按实测且不标记 |
 | `test_rps_span_unknown_disclosed` / `test_rps_basis_note_absent_when_span_measured`（test_reporter） | 跨度为 0 时报告必须声明「RPS 是假设值而非实测」并给出「用真实时间戳重新导出 trace」的补救动作；正常 trace 不得出现该声明 |
 | `test_zero_span_traffic_flags_assumed_rps`（test_e2e） | 端到端：同时间戳 trace 走完整 plan 流程后，`workload_summary.rps_span_unknown` 为真且 `decision_report.md` 带该声明 |
+| `test_no_solution_with_unknown_rps_span_points_at_traffic`（test_cli） | 回归：50 条同刻记录被读成 50 req/s、80/94 个组合「TTFT 超 SLO」而判无解时，报错只写「显存放不下 / 请先补齐画像」，运维会去加卡换池。现在无解报错必须补一句「观测跨度不足 1 秒、速率按记录数 / 1 秒假设、容量与 SLO 结论可能被高估、先用跨度足够的 traffic 重跑」 |
+| `test_plan_warns_when_rps_basis_is_assumed` / `test_plan_no_rps_assumption_warning_for_measured_span`（test_cli） | 同一假设在**有解**时的终端摘要也必须出现（此前只有 `decision_report.md` 有）：同刻 3 条记录 → 摘要打印「按记录数 / 1 秒假设为均值 3 / 峰值 3 req/s、并非实测值」；示例 trace（有正跨度）不得出现该行 |
 | `test_reconcile_echoes_applied_thresholds_and_snapshot_source` / `test_reconcile_echoes_explicit_slo_thresholds`（test_cli） | 终端摘要必须打印「生效阈值 + 来源」：快照场景显示 800/45ms 与「plan 快照」，显式 `--slo`（2000/60ms）显示该文件的数值与「显式 --slo 文件」 |
 | `test_applied_thresholds_and_source_reported` / `test_threshold_line_absent_without_recorded_thresholds`（test_reporter） | `decision_log.md` 对 explicit/snapshot/default 三态都写出生效阈值与可读来源；产物未记录 `slo_thresholds` 时不得凭空编造阈值行 |
 | `test_partial_slo_keeps_snapshot_threshold` / `test_partial_slo_discloses_inherited_threshold` / `test_partial_slo_without_snapshot_warns_on_assumed_threshold`（test_cli） | 回归：只写 `p95_ttft_ms` 的 `--slo` 文件曾把其余阈值整体退回内置默认——快照 ITL=30ms、实测 40ms 的真实违反被判成「可接受范围」。现在逐字段合并：TTFT 用文件值、ITL 沿用快照 30ms 并给出扩容动作；继承值在终端与 `decision_log.md` 都标明「来自 plan 快照」；无快照时继承的是内置默认，按告警（⚠️）披露 |
