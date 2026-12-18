@@ -1004,6 +1004,28 @@ class TestReconcileReporter:
         assert "No action needed" not in report
         assert "single replica" in report
 
+    def test_low_util_does_not_advise_smaller_pool_under_memory_pressure(self):
+        """回归: 同周期有 OOM / KV 高位时不得建议「换更小更便宜的池」.
+
+        实测 OOM 12 次、GPU 全程 10%、副本数 1 的报告里，Action 1 的理由是
+        「larger-memory GPU pool」，Unresolved Signals 却写着「smaller/cheaper
+        GPU pool」——同一屏两条方向相反的换池建议。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 5,
+                "low_util_unactionable": True,
+                "errors": {"total_oom": 12},
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "memory pressure" in report
+        assert "not advisable" in report
+        assert "evaluate a smaller/cheaper GPU pool manually" not in report
+        assert "No action needed" not in report
+
     def test_kv_dtype_quality_blocked_not_reported_as_healthy(self):
         """回归: 切 fp8 被质量约束拦下时，decision_log 必须披露而非保持沉默.
 
@@ -1049,7 +1071,10 @@ class TestReconcileReporter:
         assert "within acceptable parameters" not in report
         assert "No action needed" not in report
         assert "no automated relief available" in report
-        assert "single replica" in report
+        # 两个信号并存即存在显存压力：成本提示改用「不建议换更小的池」的措辞，
+        # 不再反向建议换更便宜的池（KV 那条已建议换更大显存的池）。
+        assert "memory pressure" in report
+        assert "evaluate a smaller/cheaper GPU pool manually" not in report
 
     def test_error_rate_does_not_mask_kv_unactionable(self):
         """回归: 错误率偏高与 KV 偏高不可缓解同时成立时，两条提示都要输出.

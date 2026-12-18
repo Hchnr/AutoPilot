@@ -821,6 +821,45 @@ class TestCli:
         # 的猜测式提示：真实原因并不在猜测列表里，重复且误导排查方向。
         assert "请核对原因" not in result.output
 
+    def test_reconcile_low_util_with_oom_does_not_advise_smaller_pool(self, tmp_path):
+        """回归: OOM 与低利用同周期出现时，建议方向不得自相矛盾.
+
+        OOM 触发的主建议是「换更大显存的池」（此处 MAX_NUM_SEQS 已在下限，走
+        change_gpu_pool），而低利用文案照旧写「换更小的池省钱」——同一屏两条
+        方向相反的换池建议，运维无法判断该往哪个方向换。
+        """
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 0.4, "queue_depth": 5, '
+                '"p95_ttft_ms": 500, "p95_itl_ms": 30, '
+                '"gpu_utilization": 0.10, "kv_cache_utilization": 0.60, '
+                '"oom_count": 2, "error_rate": 0.001'
+                "}"
+                for i in range(6)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "显存压力" in result.output
+        assert "如需节省成本请人工评估更换更小的 GPU 池" not in result.output
+
     def test_verbose_flag_adjusts_log_level(self, tmp_path):
         """-vv 时日志级别为 DEBUG（覆盖 verbose 分支）."""
         result = CliRunner().invoke(main, ["-vv", *_plan_args(str(tmp_path / "p"))])

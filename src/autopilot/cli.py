@@ -467,10 +467,25 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         )
         noticed = True
     if summary.get("low_util_unactionable"):
-        click.echo(
-            "⚠️ GPU 利用率持续偏低，但副本数已为 1，无法进一步缩容："
-            "如需节省成本请人工评估更换更小的 GPU 池。"
+        # 同周期已有显存压力时，本次主建议通常是「换更大显存的池」（OOM / KV 高位），
+        # 此时再建议「换更小的池省钱」就是两条方向相反的换池建议。实测 OOM 12 次、
+        # GPU 全程 10%、副本 1 时，CLI 上一行是 change_gpu_pool、下一行是「换更小的
+        # GPU 池」，运维无法判断该往哪个方向换。
+        memory_pressure = bool(
+            summary.get("kv_high_unactionable")
+            or summary.get("kv_dtype_quality_blocked")
+            or summary.get("errors", {}).get("total_oom", 0)
         )
+        if memory_pressure:
+            click.echo(
+                "⚠️ GPU 利用率持续偏低，但本周期存在显存压力（OOM 或 KV 接近上限）："
+                "此时不建议换用更小的 GPU 池，请先解决显存问题，之后再评估成本优化。"
+            )
+        else:
+            click.echo(
+                "⚠️ GPU 利用率持续偏低，但副本数已为 1，无法进一步缩容："
+                "如需节省成本请人工评估更换更小的 GPU 池。"
+            )
         noticed = True
     blocked = summary.get("low_util_blocked_by_kv")
     if blocked:

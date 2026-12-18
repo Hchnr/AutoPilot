@@ -434,12 +434,30 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         )
     if analysis.get("low_util_unactionable"):
         # 低利用但副本数已为 1：无法缩容，不能声称部署健康（成本信号仍在）。
-        notes.append(
-            "**GPU utilization persistently low, but the deployment is "
-            "already at a single replica.** Scale-down is not possible; "
-            "evaluate a smaller/cheaper GPU pool manually if cost savings "
-            "matter. This is not a statement that the deployment is healthy.\n"
+        # 但同周期已有显存压力（OOM / KV 高位）时，本报告的主建议往往是**换更大
+        # 显存的池**；此处若照旧写「换更小更便宜的池省钱」，同一屏就是两条方向
+        # 相反、都指向换池的建议（实测 OOM 12 次 + GPU 10% 时，Action 1 的理由是
+        # larger-memory GPU pool，Unresolved Signals 却说 smaller/cheaper）。
+        memory_pressure = bool(
+            analysis.get("kv_high_unactionable")
+            or analysis.get("kv_dtype_quality_blocked")
+            or analysis.get("errors", {}).get("total_oom", 0)
         )
+        if memory_pressure:
+            notes.append(
+                "**GPU utilization persistently low, but this cycle also shows "
+                "memory pressure (OOM or KV cache near its limit).** Moving to a "
+                "smaller/cheaper GPU pool is not advisable until that memory "
+                "pressure is resolved — evaluate cost optimization afterwards. "
+                "This is not a statement that the deployment is healthy.\n"
+            )
+        else:
+            notes.append(
+                "**GPU utilization persistently low, but the deployment is "
+                "already at a single replica.** Scale-down is not possible; "
+                "evaluate a smaller/cheaper GPU pool manually if cost savings "
+                "matter. This is not a statement that the deployment is healthy.\n"
+            )
     blocked = analysis.get("low_util_blocked_by_kv")
     if blocked:
         # 成本信号与容量信号冲突：缩容会把单副本 KV 占用按 replicas/(replicas-1)
