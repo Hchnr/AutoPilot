@@ -150,6 +150,58 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert "观测跨度不足 1 秒" not in result.output
 
+    def test_plan_reports_memory_headroom_is_not_worst_case(self, tmp_path):
+        """回归: 终端要打出显存余量并说明它不是最坏情况上界.
+
+        余量按 min(P99 输入 + P99 输出, max_model_len) 估算：示例场景 5465 token/
+        序列 对 max_model_len 32768，接近窗口的请求单序列 KV 是假设值的 6 倍，几条
+        并发的长上下文请求就能吃光余量并 OOM。终端此前既不打印余量也不提这层口径，
+        只看到 score 与置信度会以为「余量 78% 很安全」。
+        """
+        result = CliRunner().invoke(main, _plan_args(str(tmp_path / "plan")))
+        assert result.exit_code == 0, result.output
+        assert "显存余量 77.8% 不是最坏情况上界" in result.output
+        assert "按 5465 token/序列 估算" in result.output
+        assert "6.0 倍" in result.output
+        assert "OOM" in result.output
+
+    def test_plan_no_worst_case_note_when_sized_at_full_window(self, tmp_path):
+        """对照: 上下文已按 max_model_len 封顶时，不得再声称「不是最坏情况上界」."""
+        model_text = (EXAMPLES / "model.yaml").read_text(encoding="utf-8")
+        model_path = tmp_path / "model.yaml"
+        model_path.write_text(
+            model_text.replace("max_model_len: 32768", "max_model_len: 4096"),
+            encoding="utf-8",
+        )
+        slo_text = (EXAMPLES / "slo.yaml").read_text(encoding="utf-8")
+        slo_path = tmp_path / "slo.yaml"
+        slo_path.write_text(
+            slo_text.replace("p95_ttft_ms: 800", "p95_ttft_ms: 5000"),
+            encoding="utf-8",
+        )
+        traffic = tmp_path / "traffic.jsonl"
+        traffic.write_text(
+            "\n".join(
+                json.dumps(
+                    {
+                        "timestamp_ms": 1735732800000 + i * 800,
+                        "input_tokens": 3000,
+                        "output_tokens": 2000,
+                    }
+                )
+                for i in range(30)
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        args = _plan_args(str(tmp_path / "plan"))
+        args[args.index("--model") + 1] = str(model_path)
+        args[args.index("--slo") + 1] = str(slo_path)
+        args[args.index("--traffic") + 1] = str(traffic)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        assert "不是最坏情况上界" not in result.output
+
     def test_plan_warns_when_p99_context_exceeds_window(self, tmp_path):
         """回归: P99 上下文超出 max_model_len 时，终端摘要必须点名.
 
