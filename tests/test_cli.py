@@ -686,6 +686,63 @@ class TestCli:
         assert "重跑 plan" in result.output
         assert "无需调整" not in result.output
 
+    def test_reconcile_plan_with_peak_but_no_avg_rps_does_not_crash(self, tmp_path):
+        """回归: plan 只写了 planned_peak_rps 时，reconcile 不得崩成裸 traceback.
+
+        `planned_avg_rps` 在 schema 里是可选的（默认 None），手写或精简过的 plan
+        常常只留峰值。此前报告与终端都用 `{beyond.get('planned_avg_rps', 0):.2f}`
+        格式化：`.get(..., 0)` 对「键存在但值为 None」返回 None，于是
+        `TypeError: unsupported format string passed to NoneType.__format__`，
+        整个 reconcile 以 traceback 收场（连 ClickException 都不是），产物也写不
+        出来。
+        """
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        plan_path = plan_out / "deployment_plan.yaml"
+        plan_path.write_text(
+            "\n".join(
+                line
+                for line in plan_path.read_text().splitlines()
+                if not line.startswith("planned_avg_rps:")
+            )
+            + "\n"
+        )
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 5.0, "queue_depth": 1, '
+                '"p95_ttft_ms": 300, "p95_itl_ms": 15, '
+                '"gpu_utilization": 0.5, "kv_cache_utilization": 0.4, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i in range(6)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_path),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "Traceback" not in result.output
+        assert "观测负载远超规划假设" in result.output
+        # 没有均值就只报峰值，不许把 None 印成 0 或「均值 0.00 req/s」
+        assert "req/s 峰值规划的" in result.output
+        assert "均值" not in result.output
+        log = (tmp_path / "recon" / "decision_log.md").read_text()
+        assert "is out of date" in log
+        assert "(avg" not in log
+
     def test_reconcile_rejects_plan_with_batch_budget_below_seqs(self, tmp_path):
         """回归: 单批 token 预算 < max_num_seqs 的 plan 要报错，而不是报「可接受」."""
         plan_out = tmp_path / "plan"

@@ -150,6 +150,15 @@ OOM        → 激进降低 max_num_seqs（× 0.6，下限与规划器一致：M
 > `load_beyond_plan` 也计入「延迟/SLO 正常」这句前提判断，只有它不成立时那句话才
 > 能说出口。
 >
+> **可选字段缺失要能降级，不能崩。** `planned_avg_rps` / `planned_peak_rps` 在
+> schema 里都是 `float | None`，手写或精简过的 plan 可能只留峰值。格式化那行时必须
+> 用 `is not None` 判断，而不是 `beyond.get('planned_avg_rps', 0)`——键存在但值为
+> `None` 时 `.get` 的默认值不生效，`f"{None:.2f}"` 会抛
+> `TypeError: unsupported format string passed to NoneType.__format__`，整个
+> reconcile 以裸 traceback 收场、产物一个都不落。缺均值时只报峰值即可；同一个键在
+> 报告开头的 `Telemetry Analysis Summary` 早已按「可为 None」处理，两处口径必须
+> 一致。
+>
 > **错误率偏高不自动改配置。** 延迟/SLO 指标正常但平均错误率超过 5% 时，不产出
 > 任何自动操作——高错误率多源于应用层或上游故障，盲目扩容/降并发可能加重故障。
 > 但输出层会明确提示「错误率偏高、请人工排查」，而**不会**声称「当前部署在可接受

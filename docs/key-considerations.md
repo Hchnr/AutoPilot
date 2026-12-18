@@ -601,6 +601,15 @@ input_value=...] For further information visit https://errors.pydantic.dev/...`�
 dtype、换更大显存池）就不置位；缩容与减半 TP 会抬高单卡占用，不算缓解。同类判定都
 应遵守这条：先收集全部候选，再下「做不到」的结论。
 
+**可选字段要走 `is not None`，不能靠 `.get(key, 默认值)`**：`planned_avg_rps` /
+`planned_peak_rps` 在 schema 里都是 `float | None`，手写或精简过的 plan 只留峰值时，
+`beyond.get('planned_avg_rps', 0)` 会返回 `None`（键存在、值为 None，默认值不生效），
+`f"{None:.2f}"` 直接抛 `TypeError: unsupported format string passed to
+NoneType.__format__`，reconcile 以裸 traceback 收场、一个产物都不落。同一个键在报告
+开头的 `Telemetry Analysis Summary` 里早已按「可为 None」写成条件分支，两处口径必须
+一致：缺均值就只报峰值。判据：字段在 schema 里可选，读取处就必须处理 None——尤其不
+能因为「我们的 planner 总是写这两个字段」而假定它有值。
+
 **「已是最低占用」是对 dtype 的判断，被约束拦下时就不是**：`kv_high_unactionable` 的
 两处文案都断言「生效的 KV dtype 已是最低占用」，可它此前只看「候选为空」。实测
 `minimum_quality_retention: 0.999` 让 planner 只能推荐 bf16（2 字节/token），KV 持续
@@ -820,7 +829,7 @@ Unresolved Signals 也是空的——延迟越线一个字都不剩，读者会�
 **被拒绝的建议**：Prefix Cache 单阈值判断 — AI 最初只检查 `prefix_reuse_rate > 0.3`，在场景二中 9% 覆盖率 + 50% 复用率会错误启用。修正为覆盖率 × 复用率双重检查。
 
 **验证策略**：
-- 734 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+- 736 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 - 对抗性测试（空数据、极端输入）
 - 固定种子属性测试（`tests/test_invariants.py`）：随机变异 40 组配置/40 组遥测，统一校验「可行方案真的满足 SLO/显存/卡数上限」「动作不空转、扩容不越池容量与预算」「冷却期不重复动作」「健康声明不得与风险信号同屏」——逐条用例只能覆盖写测试时想到的场景，性质断言能兜住后续改动
 - 人工审查决策报告的推理自洽性

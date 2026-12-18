@@ -618,11 +618,16 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         # plan 的副本数/容量余量/延迟估算都是按 traffic 的速率算的。观测到 30 倍
         # 速率时，终端只打「无需调整：当前部署在可接受范围内」等于把「输入过期」
         # 说成了「已经调好」，运维拿着这句话就不会去重跑 plan。
+        # planned_avg_rps 可选（schema 默认 None，手写/精简过的 plan 常常没有）：
+        # `{None:.2f}` 会抛 TypeError，整个 reconcile 变成裸 traceback。
+        planned_avg = beyond.get("planned_avg_rps")
+        planned_avg_text = (
+            f"、均值 {planned_avg:.2f} req/s" if planned_avg is not None else ""
+        )
         click.echo(
             f"⚠️ 观测负载远超规划假设：telemetry 峰值 "
             f"{beyond.get('observed_peak_rps', 0):.2f} req/s，而本方案是按 "
-            f"{beyond.get('planned_peak_rps', 0):.2f} req/s 峰值"
-            f"（均值 {beyond.get('planned_avg_rps', 0):.2f} req/s）规划的，"
+            f"{beyond.get('planned_peak_rps', 0):.2f} req/s 峰值{planned_avg_text}规划的，"
             f"相差 {beyond.get('ratio', 0):.0f} 倍——"
             "报告里的副本数、容量余量与延迟估算都只对那个更小的负载成立："
             + (

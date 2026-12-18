@@ -2046,6 +2046,30 @@ class TestWindowGranularity:
         )
         assert "Observed load is far above the planning assumption" not in report
 
+    def test_plan_with_peak_but_no_avg_rps_does_not_crash(self, current_plan):
+        """回归: 只有峰值没有均值时，报告不得用 `{None:.2f}` 崩掉.
+
+        `planned_avg_rps` 是可选字段；`beyond.get('planned_avg_rps', 0)` 在「键存在
+        但值为 None」时返回 None，`f"{None:.2f}"` 直接抛
+        `TypeError: unsupported format string passed to NoneType.__format__`。
+        同一段话在报告开头的 `_unresolved_notes` 里已经按「均值可为 None」处理，
+        两处口径必须一致：缺均值就只报峰值。
+        """
+        plan = current_plan.model_copy(
+            update={"planned_avg_rps": None, "planned_peak_rps": 0.5}
+        )
+        telemetry = _make_growing_queue_telemetry()
+        analysis = analyze_telemetry(telemetry)
+        decide_actions(plan, telemetry, analysis)
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=[], analysis_summary=analysis, current_plan=plan.model_dump()
+            )
+        )
+        assert "is out of date" in report
+        assert "sized for 0.50 req/s," in report
+        assert "(avg" not in report
+
     def test_plan_without_planned_rps_skips_load_comparison(self, current_plan):
         """旧 plan 文件没有规划速率：不得凭空比较或告警."""
         assert current_plan.planned_peak_rps is None

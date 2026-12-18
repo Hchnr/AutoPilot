@@ -521,12 +521,19 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                 "`plan` with traffic that matches the observed rate before treating "
                 "the deployment as correctly sized. "
             )
+        # planned_avg_rps 是可选字段（schema 里默认 None）：只在 plan 里写了峰值、
+        # 没写均值时，`{None:.2f}` 会直接抛 TypeError——reconcile 打印的是裸
+        # traceback。同一段话在报告开头已经按「均值可为 None」处理，这里必须一致。
+        planned_avg = beyond.get("planned_avg_rps")
+        planned_avg_text = (
+            f" (avg {planned_avg:.2f} req/s)" if planned_avg is not None else ""
+        )
         notes.append(
             f"**Plan input is out of date ({beyond.get('ratio', 0):.0f}× the planned "
             f"peak).** Telemetry peaks at {beyond.get('observed_peak_rps', 0):.2f} "
             f"req/s while this plan was sized for "
-            f"{beyond.get('planned_peak_rps', 0):.2f} req/s (avg "
-            f"{beyond.get('planned_avg_rps', 0):.2f} req/s), so the replica count, "
+            f"{beyond.get('planned_peak_rps', 0):.2f} req/s{planned_avg_text}, so the "
+            "replica count, "
             "capacity headroom and latency estimates in this report describe a much "
             "smaller workload. " + conclusion + "This is not a statement that the "
             "deployment is healthy.\n"

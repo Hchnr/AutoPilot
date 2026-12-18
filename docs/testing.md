@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 734 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 736 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -407,6 +407,7 @@ python -m mypy  # 类型检查门禁
 | `test_unverified_assumptions_disclose_backend_version_floor` / `test_backend_version_floor_omitted_when_not_declared`（test_reporter） | `backends.yaml` 的 `version` 只是声明：AutoPilot 不读实际部署版本，此前它在任何产物里都不出现，运维会以为版本已被校验（而 prefix cache / chunked prefill 的能力正是按版本假设的）。现在按方案实际用到的后端在 `## Unverified Assumptions` 里披露「declared, not verified」；字段默认值由凭空编造的 `>=0.1.0` 改为 `None`，未声明时不产生该条 |
 | `test_partial_slo_uses_same_defaults_as_reconcile_fallback`（test_loader） / `test_default_slo_source_disclosed`（test_reporter） / `test_reconcile_warns_on_default_slo_thresholds`（test_cli） | 回归：内置默认阈值曾有两套（`SloConstraints` 1000/50 vs reconcile 回退 800/45），而 CLI/报告统一宣称「内置默认阈值（TTFT 800ms / ITL 45ms）」。现在三端都引用 `models/slo.py` 的 `DEFAULT_P95_TTFT_MS` / `DEFAULT_P95_ITL_MS`：部分配置（`constraints: {}`）与无 SLO 回退得到同一组 800/45，文案数值也由常量插值，任一侧改写即失败 |
 | `test_end_to_end_latency_is_estimated_not_just_ttft_itl` / `test_declared_end_to_end_budget_violation_flagged` / `test_declared_end_to_end_budget_met_has_no_warning` / `test_unverified_assumptions_disclose_end_to_end_is_derived`（test_reporter） | 回归：`p99_e2e_ms` 此前只被透传、任何产物都不提及，报告只写 TTFT/ITL 两行，读者会以为三条 SLO 都被检查过。实测三个内置场景的推算端到端都超出自己声明的预算（8.2s>8s、63.2s>30s、47.9s>15s）。现在 `## Estimated Latency` 固定输出「P95 TTFT + P95 ITL × (P99 输出 token - 1)」推算值，显式声明预算且被超出时告警；默认 10000ms 不告警；`## Unverified Assumptions` 说明它是推算值且不参与候选淘汰 |
+| `test_reconcile_plan_with_peak_but_no_avg_rps_does_not_crash`（test_cli）+ `test_plan_with_peak_but_no_avg_rps_does_not_crash`（test_reconciler） | `planned_avg_rps` 是可选字段，只写峰值的 plan 会让 `beyond.get('planned_avg_rps', 0)` 取到 `None`（键存在但值为 None 时默认值不生效），`f"{None:.2f}"` 抛 `TypeError: unsupported format string passed to NoneType.__format__`：reconcile 以裸 traceback 收场、产物不落盘。现在缺均值只报峰值，报告与 CLI 同口径（报告开头那段本就已按可为 None 处理） |
 | `test_reconcile_quality_blocked_kv_does_not_claim_dtype_is_lowest`（test_cli）+ `test_quality_constraint_blocks_kv_fp8_switch`（test_reconciler） | 切 fp8 被 `minimum_quality_retention` 拦下时，"生效的 KV dtype 已是最低占用" 是假话：0.999 只能推荐 bf16（2 字节/token），旧实现同时置 `kv_dtype_quality_blocked` 与 `kv_high_unactionable`，终端连印两行（先「已是最低占用…请人工评估扩容或更换更大显存的 GPU 池」，再「切 fp8 被质量约束拦下」），decision_log 两条 note 并列，两条建议互相排斥。现质量拦截只保留专属披露键，`kv_dtype_quality_blocked` 仍在 `UNRESOLVED_SIGNAL_KEYS` 里，不会退回「可接受范围」 |
 | `test_plan_flags_batch_budget_capping_servable_context` / `test_plan_no_batch_budget_warning_when_chunked_prefill_on`（test_cli） | 关闭 chunked prefill 时一次前向要装下整条 prompt，`max_num_batched_tokens` 才是可服务的上下文上限（scenario_2 是 6104 vs `max_model_len=32768`，vLLM 该组合直接拒绝启动），而报告里的显存余量告警正按「32768 token 的请求会到来」讲，两边自相矛盾。现终端与报告都点明并给出两条出路；对照要求开 chunked prefill 时不告警 |
 | `test_plan_warns_when_memory_gb_contradicts_gpu_type` / `test_plan_no_memory_warning_when_memory_matches_type`（test_cli）+ `TestGpuPoolMemoryTypeConsistency`（test_loader） | `cluster.yaml` 里 `gpu_type`（如 `L40S-48GB`）与 `memory_gb`（如 80）描述同一张卡，但前者决定吞吐 / 延迟画像、后者决定显存可行性 / `max_num_seqs` / 余量：复制一个池只改型号名，估算就同时用了两块卡，「按 80GB 判装得下」的方案落到 48GB 卡上即 OOM。现从型号名解析容量并逐一比对，终端与报告都点名；对照要求一致时、型号名不带容量时都不告警 |
