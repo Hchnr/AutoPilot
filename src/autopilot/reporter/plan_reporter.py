@@ -265,6 +265,20 @@ def generate_plan_report(
     lines.append(f"- Total GPUs: {total_gpus}")
     lines.append(f"- Estimated hourly cost: ${plan.estimated_hourly_cost:.2f}")
     lines.append(f"- Estimated monthly cost: ${plan.estimated_hourly_cost * 720:.0f}")
+    # 单价填 0（on-prem / 尚未询价）时三行成本全是 0：读起来像「免费」，实际是
+    # 「没有价格」。同一份 0 还会让 minimize_hourly_cost 目标在所有候选上取同一个
+    # 常数，排名退化为只看延迟 / 吞吐 / 质量——不点明的话，报告里「最省钱」这句话
+    # 和它下面的成本列互相印证，恰好是最容易被当真的错误结论。
+    if plan.estimated_hourly_cost <= 0:
+        lines.append(
+            "- ⚠️ **Cost is unknown, not free**: the GPU pool's "
+            "`hourly_cost_per_gpu` is 0 (or every pool in the cluster is), so the "
+            "hourly/monthly figures above are a missing price rather than a measured "
+            "cost. `minimize_hourly_cost` then scores every candidate identically and "
+            "the ranking is decided by latency / throughput / quality alone — with all "
+            "prices at 0 the built-in scenarios even recommend a different plan. Fill "
+            "in real per-GPU prices and re-run before using these numbers to buy anything"
+        )
     lines.append("")
 
     # Decision Rationale

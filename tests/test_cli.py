@@ -202,6 +202,38 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert "不是最坏情况上界" not in result.output
 
+    def test_plan_warns_when_gpu_price_is_zero(self, tmp_path):
+        """回归: 单价填 0 时终端必须说明成本是「没有价格」而非「免费」.
+
+        hourly_cost_per_gpu 为 0（on-prem / 尚未询价）会让 minimize_hourly_cost
+        在所有候选上退化成同一个常数：排名实际只由延迟 / 吞吐 / 质量决定。实测把
+        scenario_1 两个池的单价置 0 后，推荐方案从 TP=4 PP=1（score=0.840）翻成
+        PP=2（0.895），终端与报告却只写「$0.00 / 小时、月 $0」。
+        """
+        cluster_text = (EXAMPLES / "cluster.yaml").read_text(encoding="utf-8")
+        cluster_path = tmp_path / "cluster.yaml"
+        cluster_path.write_text(
+            cluster_text.replace("hourly_cost_per_gpu: 3.5", "hourly_cost_per_gpu: 0.0")
+            .replace("hourly_cost_per_gpu: 1.5", "hourly_cost_per_gpu: 0.0"),
+            encoding="utf-8",
+        )
+        args = _plan_args(str(tmp_path / "plan"))
+        args[args.index("--cluster") + 1] = str(cluster_path)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        assert "所有 GPU 池的 hourly_cost_per_gpu 都是 0" in result.output
+        assert "不是「免费」，而是「没有价格」" in result.output
+        report = (tmp_path / "plan" / "decision_report.md").read_text(encoding="utf-8")
+        assert "Cost is unknown, not free" in report
+
+    def test_plan_no_price_warning_when_price_measured(self, tmp_path):
+        """对照: 池有真实单价时不得出现「没有价格」的告警."""
+        result = CliRunner().invoke(main, _plan_args(str(tmp_path / "plan")))
+        assert result.exit_code == 0, result.output
+        assert "没有价格" not in result.output
+        report = (tmp_path / "plan" / "decision_report.md").read_text(encoding="utf-8")
+        assert "Cost is unknown, not free" not in report
+
     def test_plan_warns_when_p99_context_exceeds_window(self, tmp_path):
         """回归: P99 上下文超出 max_model_len 时，终端摘要必须点名.
 

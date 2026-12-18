@@ -5,7 +5,7 @@ import logging
 import click
 
 from autopilot import __version__
-from autopilot.loader import load_model_spec, load_slo
+from autopilot.loader import load_cluster, load_model_spec, load_slo
 from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 from autopilot.orchestrator import plan_workflow, reconcile_workflow
 from autopilot.reconciler.decision_engine import (
@@ -277,6 +277,26 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
             f"token，接近窗口的请求单序列 KV 约为假设值的 {kv_ratio:.1f} 倍，几条并发的"
             "长上下文请求就能吃光余量并 OOM；长上下文占比不低时请按它重定 KV 池，或"
             "限制可服务的上下文长度"
+        )
+
+    # cluster.yaml 的 hourly_cost_per_gpu 填 0（on-prem、还没询价）时，成本列、
+    # 「月成本 $0」与 minimize_hourly_cost 目标一起退化成常数：所有候选成本分相同，
+    # 排名实际只由延迟 / 吞吐 / 质量决定，「最省钱」无从谈起。实测把 scenario_1 两个
+    # 池的单价置 0 后，推荐方案从 TP=4 PP=1（score=0.840）翻成 PP=2（0.895）——一个
+    # 连单段画像都没有的流水线配置上了榜首，而终端与报告都只写「$0.00 / 小时、月 $0」。
+    cluster_spec = load_cluster(cluster)
+    prices = {pool.id: pool.hourly_cost_per_gpu for pool in cluster_spec.gpu_pools}
+    if prices.get(rec.gpu_pool, 0.0) == 0:
+        scope = (
+            "cluster.yaml 里所有 GPU 池的 hourly_cost_per_gpu 都是 0"
+            if all(price == 0 for price in prices.values())
+            else f"推荐池 {rec.gpu_pool} 的 hourly_cost_per_gpu 是 0"
+        )
+        click.echo(
+            f"⚠️ {scope}：成本列与「月成本 $0」不是「免费」，而是「没有价格」——"
+            "minimize_hourly_cost 目标在所有候选上退化为同一个常数，排名实际只由"
+            "延迟 / 吞吐 / 质量决定，「最省钱」的结论不成立（内置场景实测：单价置 0 "
+            "后推荐方案直接换成另一个配置）；请填真实单价后重跑，再拿成本做采购依据"
         )
 
     # p99_e2e_ms 声明了却不参与候选过滤：三个内置场景的推算值分别是 8.2s / 64s /
