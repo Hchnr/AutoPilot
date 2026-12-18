@@ -193,6 +193,16 @@ OOM        → 激进降低 max_num_seqs（× 0.6，下限与规划器一致：M
 > dtype、换更大显存池算缓解；缩容、减半 TP 会抬高单卡占用，不算），被冷却期压制的
 > 缓解手段也不会被说成「不存在」。
 >
+> **「扩容」这条建议也要先看池里还剩几张卡。** 该标记的文案里还写着
+> `consider scaling out or moving to a larger-memory pool`，但扩容要的是卡：实测池容量
+> 4 卡、plan 为 replicas=1 × TP4（正好占满），报告同屏印着 `GPU Pool Capacity: 4 GPUs`
+> 与 `consider scaling out`——再开一个副本要 4 张卡，池里一张都没有。现在
+> `decide_actions` 把 `gpu_footprint`（`used` / `capacity` / `spare` /
+> `gpus_per_replica`）写进 `analysis_summary`，输出层按 `spare ≥ gpus_per_replica`
+> 分档：够一个副本才说「池里还空着 N 张，扩容或换更大显存的池都可以」；不够就改写为
+> 「扩容当前不可行：已占满池内 4 张卡中的 4 张，再开一个副本还要 4 张——当天能做的只有
+> 换更大显存的池（或先扩池）」。
+>
 > **「dtype 已是最低占用」只在 dtype 真的最低时才能说。** 该标记的文案断言「生效的
 > KV dtype 已是最低占用」，所以只应在每 token 占用已不高于 fp8（1 字节）时置位。
 > 实测 `minimum_quality_retention: 0.999` → planner 只能给 bf16 权重（2 字节/token），

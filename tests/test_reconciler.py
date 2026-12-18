@@ -1305,6 +1305,54 @@ class TestErrorRateHealth:
         assert analysis.get("kv_high_unactionable") is True
         assert "low_util_unactionable" not in analysis
 
+    def test_kv_unactionable_remedy_respects_pool_spare_capacity(self):
+        """回归: 「scale out」这条缓解建议要看池里还剩几张卡.
+
+        plan 为 replicas=1 × TP4、池容量 4 卡（正好占满）时，同一份报告上方印着
+        `GPU Pool Capacity: 4 GPUs`，下方却写「consider scaling out」——再开一个
+        副本要 4 张卡，池里一张都没有。现在 analysis 带上 gpu_footprint，池满时
+        改写为「只剩换更大显存的池」。
+        """
+        plan = _build_plan("fp8", "auto").model_copy(update={"gpu_pool_capacity": 4})
+        telemetry = _make_telemetry(count=5, kv_util=0.92)
+        analysis = analyze_telemetry(telemetry)
+        decide_actions(plan, telemetry, analysis)
+        assert analysis.get("kv_high_unactionable") is True
+        footprint = analysis["gpu_footprint"]
+        assert footprint == {
+            "used": 8,
+            "capacity": 4,
+            "spare": 0,
+            "gpus_per_replica": 4,
+        }
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=[],
+                analysis_summary=analysis,
+                current_plan=plan.model_dump(),
+            )
+        )
+        assert "scaling out is not available" in report
+        assert "consider scaling out or moving" not in report
+
+    def test_kv_unactionable_remedy_keeps_scale_out_with_spare_gpus(self):
+        """对照: 池里还剩得下一个副本（16 卡池占 8 卡）时保留「可扩容」这条路径."""
+        plan = _build_plan("fp8", "auto").model_copy(update={"gpu_pool_capacity": 16})
+        telemetry = _make_telemetry(count=5, kv_util=0.92)
+        analysis = analyze_telemetry(telemetry)
+        decide_actions(plan, telemetry, analysis)
+        footprint = analysis["gpu_footprint"]
+        assert footprint["spare"] == 8
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=[],
+                analysis_summary=analysis,
+                current_plan=plan.model_dump(),
+            )
+        )
+        assert "spare GPU(s)" in report
+        assert "scaling out is not available" not in report
+
     def test_kv_critical_batch_reduction_is_not_labelled_unactionable(self):
         """回归: 本轮已有降批量的缓解手段时，不得再声称「无自动缓解手段」.
 

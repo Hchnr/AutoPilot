@@ -601,10 +601,29 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         noticed = True
     if summary.get("kv_high_unactionable"):
         kv_avg = summary.get("kv_cache_utilization", {}).get("avg", 0)
+        # 「扩容」要先看池里还剩几张卡：plan 正好占满池容量时，摘要上方的
+        # 「池容量 N 卡」与「人工评估扩容」互相矛盾——再开一个副本要 TP × PP 张
+        # 卡，池里一张都没有。
+        footprint = summary.get("gpu_footprint") or {}
+        spare = footprint.get("spare")
+        per_replica = footprint.get("gpus_per_replica")
+        if spare is None or per_replica is None:
+            remedy = "必要时人工评估扩容或更换更大显存的 GPU 池。"
+        elif spare >= per_replica:
+            remedy = (
+                f"池里还空着 {spare} 张卡，再开一个副本需要 {per_replica} 张，"
+                "扩容或换更大显存的池都可以。"
+            )
+        else:
+            remedy = (
+                f"扩容当前不可行：本部署已占满池内 "
+                f"{footprint.get('capacity', 0)} 张卡中的 "
+                f"{footprint.get('used', 0)} 张，再开一个副本还要 "
+                f"{per_replica} 张——当天能做的只有换更大显存的池（或先扩池）。"
+            )
         click.echo(
             f"⚠️ KV cache 利用率持续偏高（均值 {kv_avg:.0%}），但生效的 KV dtype "
-            "已是最低占用，无自动可执行的缓解手段：请关注容量风险，"
-            "必要时人工评估扩容或更换更大显存的 GPU 池。"
+            f"已是最低占用，无自动可执行的缓解手段：请关注容量风险，{remedy}"
         )
         noticed = True
     quality_blocked = summary.get("kv_dtype_quality_blocked")

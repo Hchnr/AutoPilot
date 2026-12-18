@@ -479,6 +479,19 @@ def decide_actions(
         # 「KV 已 92%」误报为部署健康。
         analysis["kv_high_unactionable"] = True
 
+    # 本部署在池里的占位与剩余额度。输出层多条「请人工扩容 / scale out」建议都要
+    # 先知道池里还剩几张卡：实测池容量 4 卡、plan 为 replicas=1 × TP4（正好占满）
+    # 时，报告同屏写着 `GPU Pool Capacity: 4 GPUs` 与「consider scaling out」，
+    # 而再开一个副本要 4 张卡，池里一张都没有。这里只补事实，判断留给输出层。
+    if plan.gpu_pool_capacity is not None:
+        used_gpus = plan.replicas * plan.tensor_parallel * plan.pipeline_parallel
+        analysis["gpu_footprint"] = {
+            "used": used_gpus,
+            "capacity": plan.gpu_pool_capacity,
+            "spare": max(plan.gpu_pool_capacity - used_gpus, 0),
+            "gpus_per_replica": plan.tensor_parallel * plan.pipeline_parallel,
+        }
+
     # 最近窗口刚越过高水位、但全程均值还没到：「持续偏高 → 换 fp8」那条看的是长期
     # 占用，此刻不该据此改 dtype；可这不等于健康。实测 9 个窗口 KV 50%→92%（均值
     # 70%）、延迟与 GPU 均正常时，报告一边印着「KV max=92%」，一边给出

@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 745 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 749 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -395,6 +395,7 @@ python -m mypy  # 类型检查门禁
 | `test_current_deployment_shows_pp_and_pool_capacity` / `test_current_deployment_omits_capacity_for_legacy_plan`（test_reporter） | `Current Deployment` 必须列出 PP 与 GPU 池容量（总卡数 = 副本 × TP × PP，扩容上限取预算/池容量较小者）；旧产物无 `gpu_pool_capacity` 时不写该行 |
 | `test_concurrency_uses_documented_per_token_serving_time`（test_workload_analyzer） | 并发估算可被 `ASSUMED_DECODE_MS_PER_TOKEN` / `ASSUMED_PREFILL_MS_PER_TOKEN` 精确复现，且这两个对外披露的数值固定为 20ms / 0.5ms——改常量必须同步报告与文档 |
 | `test_concurrency_line_states_serving_time_assumption` / `test_unverified_assumptions_disclose_per_token_serving_time`（test_reporter） | 并发数字旁必须写明「按 20ms decode + 0.5ms prefill 假设推得」，`## Unverified Assumptions` 必须说明该假设同时决定 `max_num_seqs`（并发 × 1.5）以及真实延迟更高时批量与并发都会更大 |
+| `test_kv_unactionable_remedy_respects_pool_spare_capacity` / `test_kv_unactionable_remedy_keeps_scale_out_with_spare_gpus`（test_reconciler）+ `test_reconcile_kv_relief_does_not_offer_scale_out_when_pool_is_full` / `test_reconcile_kv_relief_offers_scale_out_when_gpus_remain`（test_cli） | 回归：`kv_high_unactionable` 的文案固定写「consider scaling out or moving to a larger-memory pool」，却不看池里还剩几张卡。实测池容量 4 卡、plan 为 replicas=1 × TP4（正好占满）时，报告同屏印着 `GPU Pool Capacity: 4 GPUs` 与 `consider scaling out`——再开一个副本要 4 张卡，池里一张都没有。现在 `decide_actions` 写 `gpu_footprint`（`used` / `capacity` / `spare` / `gpus_per_replica`），CLI 与 `decision_log.md` 按 `spare ≥ gpus_per_replica` 分档：够一个副本才说「池里还空着 N 张，扩容或换更大显存的池都可以」，不够则改写为「扩容当前不可行……当天能做的只有换更大显存的池（或先扩池）」；对照是默认 8 卡池（方案占 4 卡）保留可扩容口径 |
 | `test_kv_critical_batch_reduction_is_not_labelled_unactionable`（test_reconciler） | KV 96% + fp8 权重（auto ≡ fp8，已是最低占用）时产出 `max_num_seqs 128 → 96`，该建议本身降 KV 占用，因此不得置 `kv_high_unactionable`、`decision_log.md` 也不得出现 `no automated relief available`（此前两者同屏自相矛盾） |
 | `test_oom_reduction_never_goes_below_planner_floor`（test_reconciler）+ `test_invariants` 中的 `adjust_max_num_seqs` 断言 | 降批量建议不得低于 `MIN_MAX_NUM_SEQS`（=16，与规划器同源）：OOM 分支曾硬编码下限 8，把 `max_num_seqs=16` 降到 9，而规划器不会产出 <16 的配置，下一轮 plan 又抬回去 → OOM→9→16→OOM 震荡；已在下限时应升级为降 KV 精度/换池（与 KV 临界分支一致） |
 | `test_quality_constraint_reroutes_floor_relief_to_pool_switch`（test_reconciler） | OOM / KV 临界 + 并发在下限的显存兜底链（切 fp8 → 换池）同样受 `minimum_quality_retention` 约束：plan 侧 0.999 约束下永远不会推荐 fp8 方案，`_memory_relief_action` 此前却无视同一约束切 fp8。修复后约束更严时跳过 dtype 切换直接落到换池兜底（缓解手段换一档，兜底链不断），reason 披露被拦；约束 ≤0.998 照常切 dtype |

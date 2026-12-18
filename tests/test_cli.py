@@ -1457,6 +1457,96 @@ class TestCli:
         assert "KV cache 利用率持续偏高" in result.output
         assert "可接受范围" not in result.output
 
+    def test_reconcile_kv_relief_does_not_offer_scale_out_when_pool_is_full(
+        self, tmp_path
+    ):
+        """回归: 池里没有余卡时，KV 高压建议不能还写「人工评估扩容」.
+
+        实测 plan 为 replicas=1 × TP4、池容量 4 卡（正好占满），KV 均值 93% 且
+        生效 dtype 已是最低占用：摘要上方的「池容量 4 卡」与「必要时人工评估扩容」
+        互相矛盾——再开一个副本要 4 张卡，池里一张都没有，当天能做的只有换更大
+        显存的池。
+        """
+        plan_out = tmp_path / "plan"
+        assert CliRunner().invoke(main, _plan_args(str(plan_out))).exit_code == 0
+        plan_file = plan_out / "deployment_plan.yaml"
+        plan_data = yaml.safe_load(plan_file.read_text(encoding="utf-8"))
+        plan_data["gpu_pool_capacity"] = 4
+        plan_file.write_text(yaml.safe_dump(plan_data, sort_keys=False), encoding="utf-8")
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 15.0, "queue_depth": 3, '
+                '"p95_ttft_ms": 300, "p95_itl_ms": 20, '
+                '"gpu_utilization": 0.5, "kv_cache_utilization": 0.92, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i in range(3)
+            )
+            + "\n"
+        )
+        out = tmp_path / "recon"
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_file),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(out),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "KV cache 利用率持续偏高" in result.output
+        assert "扩容当前不可行" in result.output
+        assert "占满池内 4 张卡中的 4 张" in result.output
+        assert "人工评估扩容或更换" not in result.output
+        log = (out / "decision_log.md").read_text(encoding="utf-8")
+        assert "scaling out is not available" in log
+        assert "consider scaling out or moving" not in log
+
+    def test_reconcile_kv_relief_offers_scale_out_when_gpus_remain(self, tmp_path):
+        """对照: 默认 8 卡池里方案只占 4 张，仍可提「扩容」这条可选路径."""
+        plan_out = tmp_path / "plan"
+        assert CliRunner().invoke(main, _plan_args(str(plan_out))).exit_code == 0
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 15.0, "queue_depth": 3, '
+                '"p95_ttft_ms": 300, "p95_itl_ms": 20, '
+                '"gpu_utilization": 0.5, "kv_cache_utilization": 0.92, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i in range(3)
+            )
+            + "\n"
+        )
+        out = tmp_path / "recon"
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(out),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "池里还空着 4 张卡" in result.output
+        assert "扩容当前不可行" not in result.output
+        log = (out / "decision_log.md").read_text(encoding="utf-8")
+        assert "spare GPU(s)" in log
+        assert "scaling out is not available" not in log
+
     def test_reconcile_quality_blocked_kv_does_not_claim_dtype_is_lowest(
         self, tmp_path
     ):

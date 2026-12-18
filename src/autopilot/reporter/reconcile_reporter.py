@@ -431,13 +431,34 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                 )
     if analysis.get("kv_high_unactionable"):
         # KV 偏高但生效 dtype 已是最低占用：无自动手段，不能声称部署健康。
+        # 「scale out」这条建议要看池里还剩几张卡：plan 正好占满池容量时，报告
+        # 同屏写着 `GPU Pool Capacity: 4 GPUs` 与「consider scaling out」，而再开
+        # 一个副本要 4 张卡——当天唯一能做的就是换更大显存的池。
         kv_avg = analysis.get("kv_cache_utilization", {}).get("avg", 0)
+        footprint = analysis.get("gpu_footprint") or {}
+        spare = footprint.get("spare")
+        per_replica = footprint.get("gpus_per_replica")
+        if spare is None or per_replica is None:
+            remedy = "consider scaling out or moving to a larger-memory pool manually."
+        elif spare >= per_replica:
+            remedy = (
+                f"this pool has {spare} spare GPU(s), so scaling out (another "
+                f"replica needs {per_replica}) is one option; a pool with more "
+                "per-GPU memory is the other."
+            )
+        else:
+            remedy = (
+                f"scaling out is not available: this deployment already holds "
+                f"{footprint.get('used', 0)} of the pool's "
+                f"{footprint.get('capacity', 0)} GPUs and another replica needs "
+                f"{per_replica}, so the only lever today is a pool with more "
+                "per-GPU memory (or a bigger pool)."
+            )
         notes.append(
             f"**KV cache utilization high ({kv_avg:.0%}) but no automated "
             "relief available.** The effective KV dtype is already the "
             "lowest-overhead option, so no automatic change can reduce "
-            "memory pressure. Watch capacity headroom; consider scaling out "
-            "or moving to a larger-memory pool manually. This is not a "
+            f"memory pressure. Watch capacity headroom; {remedy} This is not a "
             "statement that the deployment is healthy.\n"
         )
     blocked_quality = analysis.get("kv_dtype_quality_blocked")
