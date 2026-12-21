@@ -292,7 +292,7 @@ class TestCli:
         assert "precision=fp8" in result.output
 
     def test_plan_warns_when_gpu_arch_is_unknown(self, tmp_path, caplog):
-        """型号未收录时不得替用户判定，只告警一次「没有校验 fp8 支持性」."""
+        """型号未收录时不得替用户判定，fp8 权重与 fp8 KV 各告警一次."""
         cluster_path = tmp_path / "cluster.yaml"
         cluster_path.write_text(
             "gpu_pools:\n"
@@ -310,7 +310,10 @@ class TestCli:
             result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
         warnings = [r for r in caplog.records if "没有校验 fp8" in r.getMessage()]
-        assert len(warnings) == 1, [r.getMessage() for r in caplog.records]
+        assert len(warnings) == 2, [r.getMessage() for r in caplog.records]
+        messages = [r.getMessage() for r in warnings]
+        assert any("fp8 权重精度" in m for m in messages)
+        assert any("fp8 KV cache" in m for m in messages)
 
     def test_plan_flags_unmeasured_pipeline_parallel(self, tmp_path):
         """回归: PP>1 时终端必须说明「置信度 1.00」只覆盖单段画像.

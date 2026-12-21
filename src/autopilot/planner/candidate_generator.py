@@ -72,12 +72,13 @@ def _resolve_profile(
 
 
 def _warn_unknown_arch_once(
-    gpu_type: str, warned: set[str], aspect: str
+    gpu_type: str, warned: set[tuple[str, str]], aspect: str
 ) -> None:
-    """未知型号只告警一次：不替用户猜架构，也不静默放行 fp8."""
-    if gpu_type in warned:
+    """未知型号的每个未校验方面只告警一次：不替用户猜架构，也不静默放行 fp8."""
+    key = (gpu_type, aspect)
+    if key in warned:
         return
-    warned.add(gpu_type)
+    warned.add(key)
     logger.warning(
         "无法判断 %s 的 GPU 架构（未收录该型号），因此没有校验 %s 是否受支持；"
         "请自行确认，或把 gpu_type 改成已知型号",
@@ -242,7 +243,7 @@ def generate_candidates(
     """
     candidates = []
     constraints = slo.constraints
-    warned_unknown_arch: set[str] = set()
+    warned_unknown_arch: set[tuple[str, str]] = set()
 
     for pool in cluster.gpu_pools:
         for backend_name, backend in backends.backends.items():

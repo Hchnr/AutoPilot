@@ -230,6 +230,49 @@ class TestCandidateGenerator:
             )
         assert not [r for r in caplog.records if "没有校验 fp8" in r.getMessage()]
 
+    def test_unknown_gpu_warns_for_both_fp8_weight_and_kv_aspects(
+        self, model, cluster, backends, workload, slo, caplog
+    ):
+        """回归: 未知 GPU 同时命中 fp8 权重与 fp8 KV 时两个方面都要告警.
+
+        去重键此前只有 gpu_type：模型同时声明 bf16/fp8、后端支持 fp8 KV 时，
+        先触发的告警会把另一个方面的告警压掉，用户以为只有一个方面未校验。
+        按 (gpu_type, 方面) 去重后，每个方面各告警一次，同一方面在多个
+        tp/pp/kv 组合下不会刷屏。
+        """
+        unknown_pool = cluster.gpu_pools[0].model_copy(
+            update={"gpu_type": "MI300X-192GB"}
+        )
+        unknown_cluster = cluster.model_copy(update={"gpu_pools": [unknown_pool]})
+        with caplog.at_level(logging.WARNING):
+            generate_candidates(
+                model,
+                unknown_cluster,
+                backends,
+                workload,
+                MemoryEstimator(model=model),
+                slo,
+            )
+        warnings = [
+            r.getMessage() for r in caplog.records if "没有校验 fp8" in r.getMessage()
+        ]
+        assert len(warnings) == 2, warnings
+        assert any("fp8 权重精度" in m for m in warnings)
+        assert any("fp8 KV cache" in m for m in warnings)
+
+        # 对照：已知架构（H800）不应触发未知型号告警
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            generate_candidates(
+                model,
+                cluster,
+                backends,
+                workload,
+                MemoryEstimator(model=model),
+                slo,
+            )
+        assert not [r for r in caplog.records if "没有校验 fp8" in r.getMessage()]
+
     def test_tp_divides_kv_heads(self, model, cluster, backends, workload, slo):
         """验证: TP 必须整除 num_kv_heads."""
         estimator = MemoryEstimator(model=model)
