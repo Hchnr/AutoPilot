@@ -1439,6 +1439,27 @@ class TestLatencyDrivenReplicas:
         plan = self._run(profiles, self._wide_cluster(cluster, 16), busy, slo)[0]
         assert "副本数从按容量余量推导的 1 个提到" in plan.rationale["replicas"]
 
+    def test_upscale_rationale_keeps_fractional_ms_precision(
+        self, profiles, cluster, workload
+    ):
+        """回归: 延迟 SLO 顶高副本数的理由行曾用 :.0f，把 SLO 与估算值都取整.
+
+        显式声明 SLO=799.6ms / 44.7ms 时，旧理由行会写成「SLO 上限 800ms / 45ms」，
+        与用户配置不符、让人以为阈值就是整数；estimated_p95_ttft/itl 同为连续估算
+        值，一并改用 format_number，保留的小数与该计划其他产物一致。
+        """
+        from autopilot.formatting import format_number
+
+        busy = self._busy_workload(workload, 64.0)
+        slo = self._slo(p95_ttft_ms=799.6, p95_itl_ms=44.7, maximum_gpu_count=16)
+        plan = self._run(profiles, self._wide_cluster(cluster, 16), busy, slo)[0]
+        rationale = plan.rationale["replicas"]
+        assert f"P95 TTFT 压到 {format_number(plan.estimated_p95_ttft_ms)}ms" in rationale
+        assert f"ITL 压到 {format_number(plan.estimated_p95_itl_ms)}ms" in rationale
+        assert "SLO 上限 799.6ms / 44.7ms" in rationale
+        # 对照：取整后的 SLO 上限不出现（否则无法判断离线上限多远）
+        assert "SLO 上限 800ms / 45ms" not in rationale
+
     def test_no_upscale_beyond_pool(self, profiles, cluster, workload):
         """池里没有余量时不能凭空加副本：8 卡池 / TP=4 最多 2 副本，超 SLO 仍淘汰."""
         from autopilot.planner.diagnostics import CandidateDiagnostics

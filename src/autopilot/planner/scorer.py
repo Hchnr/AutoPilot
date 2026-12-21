@@ -337,9 +337,10 @@ def score_and_rank(
             # 容量/并发推导出来的，换池或调 SLO 后无法解释副本数为何变。
             plan.rationale["replicas"] = (
                 f"副本数从按容量余量推导的 {upscaled_from} 个提到 {plan.replicas} 个，"
-                f"以把 P95 TTFT 压到 {est_ttft:.0f}ms、ITL 压到 {est_itl:.0f}ms"
-                f"（SLO 上限 {constraints.p95_ttft_ms:.0f}ms / "
-                f"{constraints.p95_itl_ms:.0f}ms）"
+                f"以把 P95 TTFT 压到 {format_number(est_ttft)}ms、"
+                f"ITL 压到 {format_number(est_itl)}ms"
+                f"（SLO 上限 {format_number(constraints.p95_ttft_ms)}ms / "
+                f"{format_number(constraints.p95_itl_ms)}ms）"
             )
 
         scored.append(plan)
