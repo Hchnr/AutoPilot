@@ -39,6 +39,17 @@ class TestLoadYaml:
         with pytest.raises(InputLoadError, match="映射"):
             load_yaml(p)
 
+    def test_yaml_set_root_rejected_as_non_mapping(self, tmp_path):
+        """回归: ``!!set`` 的根节点也是 MappingNode，能通过 compose 阶段检查，
+        但 safe_load 构造结果是 set。此前用 assert 收尾会泄漏裸 AssertionError，
+        而不是带文件路径的 InputLoadError。"""
+        p = tmp_path / "set.yaml"
+        p.write_text("!!set\n? a\n? b\n", encoding="utf-8")
+        with pytest.raises(InputLoadError, match="顶层应为映射") as exc_info:
+            load_yaml(p)
+        assert str(p) in str(exc_info.value)
+        assert "set" in str(exc_info.value)
+
     def test_bad_syntax_reports_path(self, tmp_path):
         p = tmp_path / "bad.yaml"
         p.write_text("a: [1, 2\n", encoding="utf-8")

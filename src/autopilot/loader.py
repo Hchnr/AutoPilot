@@ -290,7 +290,13 @@ def load_yaml(path: str | Path) -> dict:
         # safe_load 的 constructor 阶段才会抛 ConstructorError（同属 YAMLError），
         # 非法日期等标量构造会抛 ValueError，不在这里包装会泄漏裸 traceback。
         raise InputLoadError(f"解析 YAML 失败: {path}: {e}") from e
-    assert isinstance(data, dict)  # 顶层 MappingNode 已确认
+    # 顶层是 MappingNode 不等于构造结果是 dict：``!!set`` 的节点也是 MappingNode，
+    # safe_load 返回 set；此前用 assert，畸形输入会以裸 AssertionError 泄漏，
+    # 而不是带路径的 InputLoadError。
+    if not isinstance(data, dict):
+        raise InputLoadError(
+            f"YAML 顶层应为映射(dict): {path} (实际 {type(data).__name__})"
+        )
     return data
 
 

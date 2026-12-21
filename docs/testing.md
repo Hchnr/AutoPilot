@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 935 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 936 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -509,6 +509,7 @@ python -m mypy  # 类型检查门禁
 | `test_latency_slo_float_error_boundary_not_violation`（test_reconciler） | 回归：reconcile 的 TTFT/ITL 违反连续窗口统计用严格 `>`，未设浮点容差：上游 percentile 聚合给出的 `800.0000000000001ms` / `45.00000000000001ms` 报告按两位小数打印仍是 800ms / 45ms，与阈值相同却连续 3 窗被判违反并触发降批/扩容，与规划器 `_within_limit` 口径分叉。现统一走 `_exceeds_latency_slo`（与规划器同容差，阈值上的浮点噪声视为达标）；明确越线 800.001 / 45.001 仍各自触发 TTFT/ITL 动作 |
 | `test_declared_end_to_end_budget_float_error_boundary_not_flagged`（test_reporter） | 回归：plan 报告估算 P99 端到端延迟用严格 `>` 对照 `p99_e2e_ms`，`300 + 15.000000000000002 × 799 = 12285.000000000002` 被 `format_number` 打印为 12285ms，却对预算 12285 输出「12285ms > p99_e2e_ms = 12285.0ms」自相矛盾的超额告警。现通过 `_exceeds_p99_budget` 与规划器/reconcile 共用同容差口径；明确越线 15.0001（12285.08ms）仍告警 |
 | `test_output_dir_occupied_by_file_raises_value_error`（test_reconciler） / `test_parent_occupied_by_file_raises_value_error`（test_reconciler） | 回归：`save_last_action_window` 与 `_atomic_write_text` 写入失败时在 except 分支清理临时文件，若父路径被普通文件占用，`tmp.unlink(missing_ok=True)` 抛 `NotADirectoryError` 掩盖原始写入 `OSError`，从 ValueError 契约中泄漏裸 traceback。现清理失败也吞掉 `OSError`，两处均稳定转成带路径上下文的 `ValueError` |
+| `test_yaml_set_root_rejected_as_non_mapping`（test_loader） | 回归：`load_yaml` 用 `yaml.compose` 检查顶层节点是否为 `MappingNode`，但 `!!set` 的根节点同样是 `MappingNode`、`safe_load` 却构造出 Python `set`，随后 `assert isinstance(data, dict)` 泄漏裸 `AssertionError`（无文件路径、非 `InputLoadError`，`-O` 下更难排查）。现改为显式类型检查并抛出带实际路径与类型的 `InputLoadError`；对照普通映射与列表根节点仍按原有口径加载/拒绝 |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。
