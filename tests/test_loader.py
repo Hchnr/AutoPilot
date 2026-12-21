@@ -1223,6 +1223,52 @@ class TestBackendsConfigStructure:
         with pytest.raises(ValueError, match="未知顶层字段"):
             load_backends(p)
 
+    def test_mixed_type_unknown_top_level_keys_rejected_cleanly(self, tmp_path):
+        """回归: 顶层同时出现字符串与整数未知键时 sorted() 抛 TypeError
+        （'<' not supported between str and int），CLI 未捕获会泄漏裸 traceback."""
+        from autopilot.loader import load_backends
+
+        p = tmp_path / "backends.yaml"
+        p.write_text(
+            "backends:\n  vllm:\n    supported_precisions: [bf16]\n"
+            "    tp_values: [1]\n    pp_values: [1]\n"
+            "foo: 1\n2: 3\n"
+        )
+        with pytest.raises(ValueError, match="未知顶层字段") as exc_info:
+            load_backends(p)
+        assert str(p) in str(exc_info.value)
+        assert "2" in str(exc_info.value)
+
+    def test_non_string_key_in_backend_spec_rejected_cleanly(self, tmp_path):
+        """回归: YAML 里的 ``1:`` 键会原样进入 ``BackendSpec(**spec)``，
+        Python 抛 TypeError（keywords must be strings），此前直接裸 traceback."""
+        from autopilot.loader import load_backends
+
+        p = tmp_path / "backends.yaml"
+        p.write_text(
+            "backends:\n  vllm:\n    1: oops\n"
+            "    supported_precisions: [bf16]\n"
+            "    tp_values: [1]\n    pp_values: [1]\n"
+        )
+        with pytest.raises(ValueError, match="非字符串字段名") as exc_info:
+            load_backends(p)
+        assert str(p) in str(exc_info.value)
+        assert "1" in str(exc_info.value)
+
+    def test_string_keys_in_backend_spec_still_load(self, tmp_path):
+        """对照: 合法字符串键（含嵌套 features）不应被上述校验误拒."""
+        from autopilot.loader import load_backends
+
+        p = tmp_path / "backends.yaml"
+        p.write_text(
+            "backends:\n  vllm:\n"
+            "    supported_precisions: [bf16]\n"
+            "    tp_values: [1]\n    pp_values: [1]\n"
+            "    features: {prefix_cache: true}\n"
+        )
+        cfg = load_backends(p)
+        assert cfg.backends["vllm"].features == {"prefix_cache": True}
+
     def test_empty_backends_rejected(self, tmp_path):
         """回归: 空后端集合下游必然无法生成方案，应在加载期给出明确错误."""
         from autopilot.loader import load_backends

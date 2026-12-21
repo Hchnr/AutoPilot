@@ -147,7 +147,7 @@ class BackendsConfig(StrictInputModel):
         此前这些情况会以裸 ``AttributeError``/``TypeError`` 崩溃或静默产生空
         后端集合，导致真实使用打印 traceback 或与原因无关的错误。
         """
-        unknown = sorted(set(data) - {"backends"})
+        unknown = sorted(str(k) for k in set(data) - {"backends"})
         if unknown:
             raise ValueError(
                 f"含未知顶层字段: {unknown}，仅支持 ['backends']"
@@ -169,6 +169,16 @@ class BackendsConfig(StrictInputModel):
                 raise ValueError(
                     f"backend {name!r} 的配置应为映射(dict)，"
                     f"实际 {type(spec).__name__}"
+                )
+            # YAML 的 ``1:`` / ``true:`` 会被解析为非字符串键；``BackendSpec(**spec)``
+            # 遇到非字符串关键字会直接抛 TypeError（"keywords must be strings"），
+            # CLI 只捕获 RuntimeError/ValueError，会向用户泄漏裸 traceback，故在此拒绝。
+            non_str_keys = [k for k in spec if not isinstance(k, str)]
+            if non_str_keys:
+                raise ValueError(
+                    f"backend {name!r} 的配置含非字符串字段名: "
+                    f"{sorted(repr(k) for k in non_str_keys)}"
+                    "（YAML 中如 1:、true: 会解析为非字符串键，请检查缩进或改写为字符串键）"
                 )
             # 方案里的 backend 名称取自映射键；若 spec 又显式写了不同的 name，
             # 旧实现用 ``{**spec, "name": name}`` 把它静默覆盖掉，用户以为生效的
