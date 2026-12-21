@@ -50,6 +50,24 @@ def _resolve_profile(
     return gpu_pool, result
 
 
+def _within_limit(value: float, limit: float) -> bool:
+    """估算值是否不超过 SLO 上限（恰等于上限时的浮点误差视为达标）.
+
+    延迟由多个浮点因子连乘得到：如 ITL = 24ms × 1.35 = 32.400000000000006，
+    数学上恰好等于 32.4ms 的 SLO，严格 ``>`` 却会把唯一候选判为超限淘汰。
+    """
+    if value <= limit:
+        return True
+    return math.isclose(value, limit, rel_tol=1e-12, abs_tol=1e-9)
+
+
+def _at_least(value: float, threshold: float) -> bool:
+    """估算值是否达到下限（恰等于下限时的浮点误差视为达标）."""
+    if value >= threshold:
+        return True
+    return math.isclose(value, threshold, rel_tol=1e-12, abs_tol=1e-9)
+
+
 def _estimate_latency(
     plan: DeploymentPlan,
     workload: WorkloadSummary,
@@ -147,7 +165,9 @@ def _fit_replicas_to_latency(
         ttft, itl, confidence = _estimate_latency(
             trial, workload, gpu_pool, profile_result
         )
-        if ttft <= constraints.p95_ttft_ms and itl <= constraints.p95_itl_ms:
+        if _within_limit(
+            ttft, constraints.p95_ttft_ms
+        ) and _within_limit(itl, constraints.p95_itl_ms):
             return trial, ttft, itl, confidence
     return None
 
@@ -232,7 +252,9 @@ def score_and_rank(
         # 延迟超 SLO 时先试「加副本」（池/额度还有余量的话），而不是直接淘汰：
         # 副本数是按容量余量目标反推的，延迟只是事后过滤，见 _fit_replicas_to_latency。
         upscaled_from: int | None = None
-        if est_ttft > constraints.p95_ttft_ms or est_itl > constraints.p95_itl_ms:
+        if not _within_limit(
+            est_ttft, constraints.p95_ttft_ms
+        ) or not _within_limit(est_itl, constraints.p95_itl_ms):
             base_replicas = plan.replicas
             fitted = _fit_replicas_to_latency(
                 plan, workload, gpu_pool, profile_result, constraints
@@ -246,7 +268,7 @@ def score_and_rank(
         plan.confidence = confidence
 
         # 硬约束: SLO（无论置信度高低都必须满足，低置信度只降分不免检）
-        if est_ttft > constraints.p95_ttft_ms:
+        if not _within_limit(est_ttft, constraints.p95_ttft_ms):
             if diagnostics is not None:
                 diagnostics.rejected_ttft += 1
             logger.debug(
@@ -257,7 +279,7 @@ def score_and_rank(
                 constraints.p95_ttft_ms,
             )
             continue
-        if est_itl > constraints.p95_itl_ms:
+        if not _within_limit(est_itl, constraints.p95_itl_ms):
             if diagnostics is not None:
                 diagnostics.rejected_itl += 1
             logger.debug(
@@ -290,7 +312,7 @@ def score_and_rank(
             plan.estimated_memory_headroom = 0.0
 
         # 容量余量硬约束
-        if headroom < constraints.minimum_capacity_headroom:
+        if not _at_least(headroom, constraints.minimum_capacity_headroom):
             if diagnostics is not None:
                 diagnostics.rejected_capacity += 1
             logger.debug(

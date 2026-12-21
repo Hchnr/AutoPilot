@@ -1499,3 +1499,129 @@ class TestLatencyDrivenReplicas:
         # 额度只够 1 副本（TP=4），无法靠加副本改善延迟
         assert ranked == []
         assert diagnostics.rejected_ttft == 1
+
+
+def test_itl_slo_boundary_float_edge_not_rejected(cluster, workload):
+    """回归: ITL 估算恰等于 SLO 时，浮点噪声不得把唯一候选误淘汰.
+
+    profile base_itl_ms=24、PCIe 通信惩罚 1.35，数学上 ITL=32.4ms；浮点连乘
+    得到 32.400000000000006，旧实现用严格 ``>`` 判为超 SLO，候选全部淘汰后
+    工具报「无法生成任何可行部署方案」。
+    """
+    from autopilot.planner.diagnostics import CandidateDiagnostics
+
+    custom_profiles = ProfilesConfig(
+        profiles=[
+            RuntimeProfile(
+                gpu_type="H800-80GB",
+                backend="vllm",
+                precision="bf16",
+                tp=4,
+                maximum_prefill_tokens_per_second=24000,
+                maximum_decode_tokens_per_second=3600,
+                base_ttft_ms=150,
+                base_itl_ms=24,
+            )
+        ]
+    )
+    pcie_cluster = ClusterSpec(
+        gpu_pools=[
+            GpuPool(
+                id="h800",
+                gpu_type="H800-80GB",
+                count=8,
+                memory_gb=80,
+                topology="pcie",
+                hourly_cost_per_gpu=3.5,
+            )
+        ]
+    )
+    steady = workload.model_copy(
+        update={"peak_rps": 5.0, "avg_rps": 5.0, "burst_ratio": 1.0}
+    )
+    lookup = ProfileLookup(profiles=custom_profiles)
+    plan = _make_plan(replicas=1, max_num_seqs=64)
+
+    at_boundary = SloConfig(
+        objective=SloObjective(primary="minimize_hourly_cost"),
+        constraints=SloConstraints(
+            p95_ttft_ms=400, p95_itl_ms=32.4, minimum_capacity_headroom=0.0
+        ),
+    )
+    diagnostics = CandidateDiagnostics()
+    ranked = score_and_rank(
+        [plan], steady, at_boundary, lookup, pcie_cluster, diagnostics
+    )
+    assert len(ranked) == 1
+    assert ranked[0].estimated_p95_itl_ms == pytest.approx(32.4)
+    assert diagnostics.rejected_itl == 0
+
+    # 对照：阈值略低于 32.4（远超浮点误差）时必须淘汰
+    strict = SloConfig(
+        objective=SloObjective(primary="minimize_hourly_cost"),
+        constraints=SloConstraints(
+            p95_ttft_ms=400, p95_itl_ms=32.39, minimum_capacity_headroom=0.0
+        ),
+    )
+    diagnostics = CandidateDiagnostics()
+    assert score_and_rank([plan], steady, strict, lookup, pcie_cluster, diagnostics) == []
+    assert diagnostics.rejected_itl == 1
+
+
+def test_capacity_headroom_boundary_float_edge_not_rejected(cluster, workload):
+    """回归: 容量余量恰等于下限时，浮点误差不得误淘汰候选.
+
+    decode 能力 1 token/s、需求 0.8 token/s，理论余量恰为 0.20；浮点算出
+    0.19999999999999996，旧实现严格 ``<`` 判为不达标。
+    """
+    from autopilot.planner.diagnostics import CandidateDiagnostics
+
+    custom_profiles = ProfilesConfig(
+        profiles=[
+            RuntimeProfile(
+                gpu_type="H800-80GB",
+                backend="vllm",
+                precision="bf16",
+                tp=4,
+                maximum_prefill_tokens_per_second=24000,
+                maximum_decode_tokens_per_second=1,
+                base_ttft_ms=150,
+                base_itl_ms=18,
+            )
+        ]
+    )
+    tiny_decode = workload.model_copy(
+        update={
+            "peak_rps": 0.8,
+            "avg_rps": 0.8,
+            "burst_ratio": 1.0,
+            "output_tokens_p50": 1,
+        }
+    )
+    lookup = ProfileLookup(profiles=custom_profiles)
+    plan = _make_plan(replicas=1, max_num_seqs=64)
+
+    at_boundary = SloConfig(
+        objective=SloObjective(primary="minimize_hourly_cost"),
+        constraints=SloConstraints(
+            p95_ttft_ms=1000, p95_itl_ms=100, minimum_capacity_headroom=0.2
+        ),
+    )
+    diagnostics = CandidateDiagnostics()
+    ranked = score_and_rank(
+        [plan], tiny_decode, at_boundary, lookup, cluster, diagnostics
+    )
+    assert len(ranked) == 1
+    assert ranked[0].estimated_capacity_headroom == pytest.approx(0.2)
+    assert diagnostics.rejected_capacity == 0
+
+    # 对照：下限略高（远超浮点误差）时必须淘汰
+    strict = SloConfig(
+        objective=SloObjective(primary="minimize_hourly_cost"),
+        constraints=SloConstraints(
+            p95_ttft_ms=1000, p95_itl_ms=100, minimum_capacity_headroom=0.2001
+        ),
+    )
+    diagnostics = CandidateDiagnostics()
+    assert score_and_rank([plan], tiny_decode, strict, lookup, cluster, diagnostics) == []
+    assert diagnostics.rejected_capacity == 1
