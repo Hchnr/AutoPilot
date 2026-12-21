@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 845 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 847 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -481,6 +481,7 @@ python -m mypy  # 类型检查门禁
 | `test_fp8_auto_kv_uses_same_quality_retention_as_explicit_fp8`（test_candidate_generator） | 回归：fp8 权重下 `kv_cache_dtype: auto` 就是 fp8 KV（显存估算与评分去重均按此），但质量保持率只对显式 `fp8` 叠加 0.998、auto 仍按 0.995 判：阈值 0.994 时显式 fp8 被剪、auto 却保留，同一物理配置因写法相反；现按生效 KV dtype 统一累乘（0.99301），两种写法同判，并对照阈值 0.993 时均保留 |
 | `test_quality_constraint_includes_weight_precision_on_kv_fp8_switch` / `test_floor_relief_quality_gate_includes_weight_precision`（test_reconciler） | 回归：reconcile 切 fp8 KV 的两处质量门禁（KV 偏高预防性切换、并发下限显存兜底）此前只拿 KV 单项系数 0.998 与 `minimum_quality_retention` 比，忽略权重精度已有损失：fp8 权重 + fp16 KV 的方案自身保持率 0.995 在阈值 0.995 下合法（planner 等值放行），但切 fp8 KV 后合并保持率降为 0.995×0.998=0.99301 已违反约束；旧逻辑 0.995≤0.998 误放行，等于替用户接受被 planner 淘汰的配置。现与 planner 共用 `combined_quality_retention` 判定并按合并值拦截/披露（int8 权重 × fp8 KV 同理 0.98802），对照阈值 0.99 时两处均照常放行切换 |
 | `test_partial_explicit_over_declared_snapshot_not_escalated_by_other_assumed_field`（test_reporter） | 回归：`decision_log.md` 判断是否把「未由 --slo 设置」升级成 ⚠️ 告警时，曾遍历 `slo_threshold_sources` 全部字段；plan 的 `slo.yaml` 只声明了 TTFT/ITL、未写 `maximum_gpu_count` 等约束时，快照把这些字段记为 `snapshot_assumed`，即使继承的 ITL 明明是声明过的 `snapshot`，报告也升级成「内置默认从未声明，请补全 slo.yaml 重跑 plan」，与同一轮终端给出的普通 ℹ️ 提示矛盾。现只按实际展示的继承阈值来源判定（与 CLI 同口径），对照继承列表确为 `snapshot_assumed` 时仍升级 ⚠️ |
+| `test_structural_error_carries_actual_backends_path` / `test_valid_backends_still_load_without_error`（test_loader） | 回归：`load_backends` 只包装 pydantic `ValidationError`，而 `BackendsConfig.from_dict` 的结构错误（未知顶层键、`backends` 非映射/为空、backend spec 非映射）抛裸 `ValueError`：消息里没有真实 `--backends` 路径，顶层键文案还写死 `backends.yaml`，与其余 loader 统一用 `InputLoadError` 携带文件路径的约定不一致。现统一包装为带实际路径的 `InputLoadError`，并删去模型层的硬编码文件名；对照改名后的合法 backends.yaml 仍正常加载 |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。

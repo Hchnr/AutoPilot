@@ -148,12 +148,12 @@ class BackendsConfig(BaseModel):
         unknown = sorted(set(data) - {"backends"})
         if unknown:
             raise ValueError(
-                f"backends.yaml 含未知顶层字段: {unknown}，仅支持 ['backends']"
+                f"含未知顶层字段: {unknown}，仅支持 ['backends']"
                 "（请检查是否把 backends 拼写错误）"
             )
         raw = data.get("backends")
         if raw is None:
-            raise ValueError("backends.yaml 缺少 'backends' 字段")
+            raise ValueError("缺少 'backends' 字段")
         if not isinstance(raw, dict):
             raise ValueError(
                 f"backends 应为「名称 -> 后端配置」的映射(dict)，"

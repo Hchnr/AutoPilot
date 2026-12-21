@@ -1156,6 +1156,63 @@ class TestBackendsConfigStructure:
         assert result.exit_code != 0
         assert "Traceback" not in result.output
 
+    def test_structural_error_carries_actual_backends_path(self, tmp_path):
+        """回归: 结构错误此前抛裸 ValueError，消息里没有真实 --backends 路径，
+        且部分文案写死 "backends.yaml"，与其余 loader 携带路径的约定不一致."""
+        from click.testing import CliRunner
+
+        from autopilot.cli import main
+        from autopilot.loader import load_backends
+
+        p = tmp_path / "renamed_backends.yaml"
+        p.write_text("backends:\n  vllm:\n")
+        with pytest.raises(InputLoadError, match=re.escape(str(p))):
+            load_backends(p)
+
+        typo = tmp_path / "backend_typo.yaml"
+        typo.write_text("backend:\n  vllm:\n    supported_precisions: [bf16]\n")
+        with pytest.raises(InputLoadError) as exc:
+            load_backends(typo)
+        assert str(typo) in str(exc.value)
+        assert "backends.yaml" not in str(exc.value)
+
+        ex = tmp_path / "run"
+        ex.mkdir()
+        result = CliRunner().invoke(
+            main,
+            [
+                "plan",
+                "--model",
+                "examples/scenario_1_customer_service/model.yaml",
+                "--cluster",
+                "examples/scenario_1_customer_service/cluster.yaml",
+                "--backends",
+                str(p),
+                "--traffic",
+                "examples/scenario_1_customer_service/traffic.jsonl",
+                "--profiles",
+                "examples/scenario_1_customer_service/runtime_profiles.yaml",
+                "--slo",
+                "examples/scenario_1_customer_service/slo.yaml",
+                "--output",
+                str(ex / "out"),
+            ],
+        )
+        assert result.exit_code != 0
+        assert str(p) in result.output
+
+    def test_valid_backends_still_load_without_error(self, tmp_path):
+        """负控: 包装结构错误不影响合法 backends.yaml 的正常加载."""
+        from autopilot.loader import load_backends
+
+        p = tmp_path / "renamed_backends.yaml"
+        p.write_text(
+            "backends:\n  vllm:\n    supported_precisions: [bf16]\n"
+            "    tp_values: [1]\n    pp_values: [1]\n"
+        )
+        backends = load_backends(p)
+        assert list(backends.backends) == ["vllm"]
+
     def test_explicit_backend_name_conflicting_with_key_rejected(self, tmp_path):
         """回归: spec 里显式写的 name 与映射键不一致时会被静默覆盖成映射键，
         用户以为生效的后端名无声失效；应在加载期给出清晰错误."""

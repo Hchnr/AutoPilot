@@ -314,6 +314,12 @@ def load_backends(path: str | Path) -> BackendsConfig:
         raise InputLoadError(
             f"后端配置 字段校验失败: {path}: {_format_validation_error(e)}"
         ) from e
+    except ValueError as e:
+        # 结构错误（未知顶层键、backends 非映射/为空、backend spec 非映射、
+        # 显式 name 与映射键不一致）由 from_dict 抛裸 ValueError，消息里写死
+        # "backends.yaml"；不包装会丢失真实 --backends 路径，与其余 loader
+        # 统一通过 InputLoadError 携带路径的约定不一致。
+        raise InputLoadError(f"后端配置 字段校验失败: {path}: {e}") from e
 
 
 def load_traffic(path: str | Path) -> list[TrafficRecord]:
