@@ -743,8 +743,8 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
             continue
         elapsed = (
             f"已连续 {unaddressed.get('windows', 0)} 个窗口违反 {metric} SLO"
-            f"（最近窗口 {unaddressed.get('latest_ms', 0):.0f}ms > 阈值 "
-            f"{unaddressed.get('threshold_ms', 0):.0f}ms）"
+            f"（最近窗口 {format_number(unaddressed.get('latest_ms', 0))}ms > 阈值 "
+            f"{format_number(unaddressed.get('threshold_ms', 0))}ms）"
         )
         if unaddressed.get("mitigating"):
             click.echo(

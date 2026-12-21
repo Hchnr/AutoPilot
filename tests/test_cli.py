@@ -2076,6 +2076,25 @@ class TestCli:
         assert "change_kv_cache_dtype" in out
         assert "并不处置这条延迟违反" in out
 
+    def test_unaddressed_latency_notice_keeps_boundary_precision(self, capsys):
+        """回归: 实测 800.4ms > 阈值 800ms 时不得印成「800ms > 阈值 800ms」.
+
+        越线判定用原始浮点，终端却用 :.0f 取整，恰好在阈值上方 1ms 内时
+        读者看到的是一句自相矛盾的告警（两数相同却称越线）。
+        """
+        summary = {
+            "unaddressed_ttft_violations": {
+                "windows": 3,
+                "latest_ms": 800.4,
+                "threshold_ms": 800,
+                "action": "change_kv_cache_dtype",
+            }
+        }
+        assert _echo_unresolved_signals(summary, has_actions=True) is True
+        out = capsys.readouterr().out
+        assert "800.4ms > 阈值 800ms" in out
+        assert "800ms > 阈值 800ms" not in out
+
     def test_unaddressed_latency_notice_when_action_mitigates_queueing(self, capsys):
         """回归: 动作顺带降排队但不是按延迟选的档时，措辞要区分"不处置"与"档位无关".
 

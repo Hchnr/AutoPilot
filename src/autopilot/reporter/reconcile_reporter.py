@@ -1,6 +1,6 @@
 """Reconcile 报告生成器."""
 
-from autopilot.formatting import format_percent
+from autopilot.formatting import format_number, format_percent
 from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 from autopilot.models.telemetry import ReconcileAction, ReconcileResult
 from autopilot.reconciler.analyzer import MIN_TREND_SAMPLES
@@ -70,13 +70,15 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
         if "ttft" in analysis:
             ttft = analysis["ttft"]
             lines.append(
-                f"- TTFT: avg={ttft.get('avg', 0):.0f}ms, max={ttft.get('max', 0):.0f}ms, "
+                f"- TTFT: avg={format_number(ttft.get('avg', 0))}ms, "
+                f"max={format_number(ttft.get('max', 0))}ms, "
                 f"trend={ttft.get('trend', 'unknown')}"
             )
         if "itl" in analysis:
             itl = analysis["itl"]
             lines.append(
-                f"- ITL: avg={itl.get('avg', 0):.0f}ms, max={itl.get('max', 0):.0f}ms, "
+                f"- ITL: avg={format_number(itl.get('avg', 0))}ms, "
+                f"max={format_number(itl.get('max', 0))}ms, "
                 f"trend={itl.get('trend', 'unknown')}"
             )
         if "gpu_utilization" in analysis:
@@ -648,8 +650,8 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             continue
         head = (
             f"**{metric} SLO violated for {unaddressed.get('windows', 0)} "
-            f"consecutive window(s) (latest {unaddressed.get('latest_ms', 0):.0f}ms "
-            f"vs the {unaddressed.get('threshold_ms', 0):.0f}ms limit), and this "
+            f"consecutive window(s) (latest {format_number(unaddressed.get('latest_ms', 0))}ms "
+            f"vs the {format_number(unaddressed.get('threshold_ms', 0))}ms limit), and this "
             f"cycle's action (`{unaddressed.get('action', '')}`) "
         )
         if unaddressed.get("mitigating"):

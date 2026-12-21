@@ -2764,6 +2764,28 @@ class TestUnaddressedLatencyDisclosure:
         assert "does not address it" in report
         assert "Not Healthy" in report or "not a statement" in report
 
+    def test_unaddressed_latency_report_keeps_boundary_precision(
+        self, current_plan
+    ):
+        """回归: 报告里未处置延迟行也不能把 800.4ms 取整成 800ms 对上 800ms 阈值."""
+        plan = self._memory_bound_plan(current_plan)
+        telemetry = self._records(3, ttft=800.4, itl=45.0)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert [a.action for a in actions] == ["change_kv_cache_dtype"]
+        assert analysis["unaddressed_ttft_violations"]["latest_ms"] == 800.4
+        assert analysis["unaddressed_ttft_violations"]["threshold_ms"] == 800.0
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=actions,
+                analysis_summary=analysis,
+                current_plan=plan.model_dump(),
+            )
+        )
+        assert "- TTFT: avg=800.4ms, max=800.4ms" in report
+        assert "latest 800.4ms vs the 800ms limit" in report
+        assert "latest 800ms vs the 800ms limit" not in report
+
     def test_ttft_action_still_discloses_itl_breach(self, current_plan):
         """回归: 动作只为 TTFT 选档时，同时越线的 ITL 不得跟着沉默.
 
