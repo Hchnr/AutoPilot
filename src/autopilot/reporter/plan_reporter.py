@@ -14,6 +14,7 @@ from autopilot.models import (
 )
 from autopilot.models.cluster import declared_memory_gb
 from autopilot.models.slo import assumed_constraint_fields
+from autopilot.reporter.reconcile_reporter import format_percent
 
 
 def scale_out_allowance(plan: DeploymentPlan, slo: SloConfig) -> tuple[int, str]:
@@ -81,7 +82,7 @@ def assumed_constraints(slo: SloConfig) -> list[str]:
         if unit == "ms":
             shown = f"{value:g}ms"
         elif unit == "ratio":
-            shown = f"{value:.0%}"
+            shown = format_percent(value)
         else:
             shown = f"{value:g}"
         assumed.append(f"{label} {shown}")
@@ -190,7 +191,7 @@ def generate_plan_report(
         f"- Min quality retention: {slo.constraints.minimum_quality_retention}"
     )
     lines.append(
-        f"- Min capacity headroom: {slo.constraints.minimum_capacity_headroom:.0%}"
+        f"- Min capacity headroom: {format_percent(slo.constraints.minimum_capacity_headroom)}"
     )
     # 「没写」与「写成默认值」必须能区分：下面这行是唯一说明上面几个数字里
     # 哪些其实来自内置默认、并不是用户这次声明的目标。
@@ -273,7 +274,9 @@ def generate_plan_report(
     lines.append(
         f"- Estimated capacity headroom: {plan.estimated_capacity_headroom:.2%}"
     )
-    lines.append(f"- Required minimum: {slo.constraints.minimum_capacity_headroom:.0%}")
+    lines.append(
+        f"- Required minimum: {format_percent(slo.constraints.minimum_capacity_headroom)}"
+    )
     lines.append(f"- Estimated memory headroom: {plan.estimated_memory_headroom:.2%}")
     # 型号名里的显存与 memory_gb 矛盾时，上面的峰值显存/余量是按 memory_gb 算的，
     # 而吞吐 / 延迟按 gpu_type 查画像：两份数字描述的不是同一张卡。
@@ -386,7 +389,7 @@ def generate_plan_report(
             f"(GPU, backend, precision, TP={plan.tensor_parallel}) and carry no pipeline "
             "dimension, so the TTFT/ITL above and the capacity headroom come from a "
             "single-stage profile of the same GPU. Pipeline bubbles (≈"
-            f"{(plan.pipeline_parallel - 1) / plan.pipeline_parallel:.0%} efficiency loss "
+            f"{format_percent((plan.pipeline_parallel - 1) / plan.pipeline_parallel)} efficiency loss "
             "in the worst case, far less with many micro-batches in flight) are not "
             "modeled, so the capacity headroom is an upper bound; measure per-token "
             "latency and throughput on the target deployment before sizing replicas "

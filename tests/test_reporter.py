@@ -153,6 +153,30 @@ class TestPlanReporter:
         assert "the capacity headroom is an upper bound" in report
         assert "PP=2 pipeline behaviour is not separately calibrated" in report
 
+    def test_fractional_constraint_and_pipeline_loss_keep_precision(self):
+        """回归: plan 报告的百分比不能截断用户声明的约束与流水线损耗.
+
+        minimum_capacity_headroom=0.125 在摘要与 Required minimum 两处曾被
+        :.0% 印成 12%，PP=8 的 87.5% 流水线效率损失也被印成 88%；现统一
+        走 format_percent（最多两位小数、去掉尾随 0）。
+        """
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                p95_ttft_ms=800,
+                p95_itl_ms=45,
+                p99_e2e_ms=30000,
+                minimum_quality_retention=0.99,
+                minimum_capacity_headroom=0.125,
+                maximum_gpu_count=16,
+            ),
+        )
+        report = self._render(_plan(pipeline_parallel=8), slo=slo)
+        assert "- Min capacity headroom: 12.5%" in report
+        assert "- Required minimum: 12.5%" in report
+        assert "87.5% efficiency loss" in report
+        assert "Required minimum: 12%" not in report
+
     def test_pp1_plan_has_no_pipeline_note(self):
         """对照: PP=1 时画像本就描述该拓扑，不应多出告警行."""
         report = self._render(_plan())

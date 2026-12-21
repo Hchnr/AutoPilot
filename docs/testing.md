@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 796 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 797 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -296,6 +296,7 @@ python -m mypy  # 类型检查门禁
 | `test_action_reasons_keep_precision_just_above_thresholds`（test_reconciler）| 回归：动作 reason 的 `:.0%` 把 KV 临界 95.04% 印成 `critical (95%)`、把 TP 减半拦截的观测 KV 50.04% 印成 `utilization 50%`，判定越线而数字等于阈值；现统一走 `_format_percent`（最多两位小数、去尾随 0），51%→55% 既有对照仍通过 |
 | `test_unresolved_signal_percentages_keep_precision_above_thresholds`（test_cli）| 回归：报告层修复后 CLI 仍用 `:.0%` 把 5.04% 印成「均值 5%」「最近窗口错误率 5% 已超过 5% 健康阈值」；现 CLI 共用报告层 `format_percent`，覆盖错误率均值、上升提示、KV 无手段/上升、缩容被 KV 压制与容量余量塌陷等所有比例展示 |
 | `test_empty_supported_precisions_rejected_at_load`（test_loader）| 回归：`model.yaml` 的 `supported_precisions: []` 曾通过加载期逐项校验，plan 阶段才报无可行方案；现加载期即报「supported_precisions 不能为空」，非空列表对照仍通过 |
+| `test_fractional_constraint_and_pipeline_loss_keep_precision`（test_reporter）| 回归：plan 报告把用户声明的 `minimum_capacity_headroom=0.125` 印成 12%、把 PP=8 的 87.5% 效率损失印成 88%；现统一走 `format_percent`，摘要与 `Required minimum` 均为 12.5%、流水线损耗为 87.5% |
 | `test_reconcile_low_util_with_historical_oom_not_called_current_pressure`（test_cli）| 回归：CLI 端到端 20 窗仅第 3 窗 OOM 2 次、GPU 5%、副本 1，旧输出同时出现「最近 5 窗无 OOM」与「本周期存在显存压力」；现输出「无法进一步缩容」与历史 OOM 提示，且不含「本周期存在显存压力」 |
 | `test_scale_up_at_budget_treats_zero_memory_headroom_as_full`（test_reconciler）| 回归：plan 快照 `peak=80GB / headroom=0.0`（峰值等于单卡显存，合法 100% 占用）且观测 KV 30%、池 8 卡已满时，旧代码把 `headroom <= 0` 当旧产物缺字段而返回 `change_tp 4→2`（减半后需 160GB 必然 OOM）；现仅以 `peak <= 0` 标记缺失，判否并改建议 `change_gpu_pool`，理由含 "per-GPU memory already 100% used (plan estimate)" 与 "would not fit"；旧产物（peak=0）对照仍保留 `change_tp` |
 
