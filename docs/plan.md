@@ -559,7 +559,7 @@ class BackendSpec:
     constraints: list[str]  # 文档化声明：除「fp8 requires gpu_arch >= sm_89」外，
                             # 代码不解析具体表达式（fp8 权重 / fp8 KV 在 sm_80 及
                             # 以下会被生成阶段剪掉，见 estimator/gpu_arch.py；型号未
-                            # 收录时不猜，只告警一次）
+                            # 收录时不猜，权重精度或 KV dtype 任一为 fp8 都只告警一次）
 ```
 
 如需后端特有逻辑，通过 Adapter 模式扩展：

@@ -58,6 +58,21 @@ def _resolve_profile(
     )
 
 
+def _warn_unknown_arch_once(
+    gpu_type: str, warned: set[str], aspect: str
+) -> None:
+    """未知型号只告警一次：不替用户猜架构，也不静默放行 fp8."""
+    if gpu_type in warned:
+        return
+    warned.add(gpu_type)
+    logger.warning(
+        "无法判断 %s 的 GPU 架构（未收录该型号），因此没有校验 %s 是否受支持；"
+        "请自行确认，或把 gpu_type 改成已知型号",
+        gpu_type,
+        aspect,
+    )
+
+
 def _resolve_runtime_overhead(profile_result: ProfileLookupResult | None) -> float:
     """从 profile 查询结果解析运行时开销；无 profile 时回退默认值."""
     if profile_result is None:
@@ -237,13 +252,9 @@ def generate_candidates(
                         diagnostics.skipped_fp8_unsupported += 1
                     continue
                 if fp8_supported is None and precision == "fp8":
-                    if pool.gpu_type not in warned_unknown_arch:
-                        warned_unknown_arch.add(pool.gpu_type)
-                        logger.warning(
-                            "无法判断 %s 的 GPU 架构（未收录该型号），因此没有校验 fp8 "
-                            "权重精度是否受支持；请自行确认，或把 gpu_type 改成已知型号",
-                            pool.gpu_type,
-                        )
+                    _warn_unknown_arch_once(
+                        pool.gpu_type, warned_unknown_arch, "fp8 权重精度"
+                    )
                 for tp in backend.tp_values:
                     # TP 必须能整除 num_kv_heads
                     if model.num_kv_heads % tp != 0:
@@ -278,10 +289,17 @@ def generate_candidates(
                             if diagnostics is not None:
                                 diagnostics.considered += 1
                             # fp8 KV cache 同样要 sm_89：A100 上开 fp8 KV 会直接拒绝启动
-                            if kv_dtype == "fp8" and fp8_supported is False:
-                                if diagnostics is not None:
-                                    diagnostics.skipped_fp8_unsupported += 1
-                                continue
+                            if kv_dtype == "fp8":
+                                if fp8_supported is False:
+                                    if diagnostics is not None:
+                                        diagnostics.skipped_fp8_unsupported += 1
+                                    continue
+                                if fp8_supported is None:
+                                    _warn_unknown_arch_once(
+                                        pool.gpu_type,
+                                        warned_unknown_arch,
+                                        "fp8 KV cache",
+                                    )
                             # 质量约束: 权重精度 + KV dtype 的损失累乘
                             quality_retention = PRECISION_QUALITY_RETENTION.get(
                                 precision, 1.0

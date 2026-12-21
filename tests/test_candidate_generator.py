@@ -1,5 +1,7 @@
 """候选方案生成器测试."""
 
+import logging
+
 import pytest
 
 from autopilot.estimator.memory import MemoryEstimator
@@ -184,6 +186,49 @@ class TestCandidateGenerator:
         assert candidates
         for c in candidates:
             assert c.kv_sizing_context_tokens == 8192
+
+    def test_unknown_gpu_warns_for_fp8_kv_cache_without_fp8_weights(
+        self, model, cluster, backends, workload, slo, caplog
+    ):
+        """回归: 未知 GPU 只对 fp8 权重告警，bf16 权重 + fp8 KV 静默放行.
+
+        fp8 KV cache 与 fp8 权重同样要求 sm_89：已知 sm_80 会被剪掉，型号未收录时
+        策略是「不猜，告警一次后继续」。此前告警只在 precision == "fp8" 时触发，
+        模型只声明 bf16 时终端没有任何提示，用户不知道 fp8 KV 支持性未校验。
+        """
+        bf16_model = model.model_copy(update={"supported_precisions": ["bf16"]})
+        unknown_pool = cluster.gpu_pools[0].model_copy(
+            update={"gpu_type": "MI300X-192GB"}
+        )
+        unknown_cluster = cluster.model_copy(update={"gpu_pools": [unknown_pool]})
+        with caplog.at_level(logging.WARNING):
+            candidates = generate_candidates(
+                bf16_model,
+                unknown_cluster,
+                backends,
+                workload,
+                MemoryEstimator(model=bf16_model),
+                slo,
+            )
+        assert any(
+            c.precision == "bf16" and c.kv_cache_dtype == "fp8" for c in candidates
+        )
+        warnings = [r for r in caplog.records if "没有校验 fp8" in r.getMessage()]
+        assert len(warnings) == 1, [r.getMessage() for r in caplog.records]
+        assert "fp8 KV cache" in warnings[0].getMessage()
+
+        # 对照：已知架构（H800）不应触发未知型号告警
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            generate_candidates(
+                bf16_model,
+                cluster.model_copy(update={"gpu_pools": [cluster.gpu_pools[0]]}),
+                backends,
+                workload,
+                MemoryEstimator(model=bf16_model),
+                slo,
+            )
+        assert not [r for r in caplog.records if "没有校验 fp8" in r.getMessage()]
 
     def test_tp_divides_kv_heads(self, model, cluster, backends, workload, slo):
         """验证: TP 必须整除 num_kv_heads."""
