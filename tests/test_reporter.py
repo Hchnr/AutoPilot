@@ -341,6 +341,29 @@ class TestPlanReporter:
         recomputed = float(ttft) + float(itl) * float(tokens)
         assert abs(recomputed - float(shown_result)) < 0.005, (line, recomputed)
 
+    def test_end_to_end_formula_keeps_precision_beyond_six_significant_digits(self):
+        """回归: 公式操作数按 :g 默认 6 位有效数字与两位小数 token 会失真.
+
+        158.3884 + 16.30384 × 799.333 若被印成「158.388 + 16.3038 × 799.33」，
+        读者复算与展示结果相差约 0.09ms，超过报告承诺的 0.005ms 复算容差。
+        操作数现统一保留 15 位有效数字；对照值恰为整数时仍不补 `.0`。
+        """
+        workload = _workload().model_copy(update={"output_tokens_p99": 800.333})
+        plan = _plan(estimated_p95_ttft_ms=158.3884, estimated_p95_itl_ms=16.30384)
+        report = self._render(plan, workload=workload)
+        line = next(
+            entry for entry in report.splitlines()
+            if "Estimated P99 end-to-end latency" in entry
+        )
+        assert "158.3884 + 16.30384 × 799.333)" in line
+        m = re.search(
+            r"latency: ([\d.]+)ms \(.* = ([\d.]+) \+ ([\d.]+) × ([\d.]+)\)", line
+        )
+        assert m, line
+        shown_result, ttft, itl, tokens = m.groups()
+        recomputed = float(ttft) + float(itl) * float(tokens)
+        assert abs(recomputed - float(shown_result)) < 0.005, (line, recomputed)
+
     def test_p95_latency_line_keeps_boundary_precision_against_slo(self):
         """回归: 估算值通过 SLO 过滤后，报告行取整不得让它看起来越线.
 

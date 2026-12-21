@@ -19,6 +19,17 @@ from autopilot.models.cluster import declared_memory_gb
 from autopilot.models.slo import assumed_constraint_fields
 
 
+def _format_formula_operand(value: float) -> str:
+    """端到端公式操作数保留 15 位有效数字，确保读者复算能还原展示结果.
+
+    默认 ``:g`` 只保留 6 位有效数字：158.3884 + 16.30384 × 799 会被印成
+    「158.388 + 16.3038 × 799」，读者复算与展示结果相差 0.04ms；token 数若
+    走两位小数的 ``format_number``，799.333 会变成 799.33，乘上 ITL 后误差
+    更大。``.15g`` 既保留足够精度，也照旧去掉整数的小数点并清理浮点噪声。
+    """
+    return f"{value:.15g}"
+
+
 def _exceeds_p99_budget(value: float, budget: float) -> bool:
     """估算 P99 端到端延迟是否明确超过声明预算（阈值上的浮点误差视为达标）.
 
@@ -367,8 +378,9 @@ def generate_plan_report(
     lines.append(
         f"- Estimated P99 end-to-end latency: {format_number(e2e_p99_ms)}ms "
         f"(P95 TTFT + P95 ITL × (P99 output tokens - 1) = "
-        f"{plan.estimated_p95_ttft_ms:g} + {plan.estimated_p95_itl_ms:g} × "
-        f"{format_number(max(workload.output_tokens_p99 - 1.0, 0.0))})"
+        f"{_format_formula_operand(plan.estimated_p95_ttft_ms)} + "
+        f"{_format_formula_operand(plan.estimated_p95_itl_ms)} × "
+        f"{_format_formula_operand(max(workload.output_tokens_p99 - 1.0, 0.0))})"
     )
     # 操作数与结果都用保留必要小数的写法而非 :.0f：结果若取整展示，
     # 8237.12 会印成 8237ms，与下一行越线告警的 8237.12ms > 8000ms 自相矛盾；
