@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 954 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 955 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -476,7 +476,7 @@ python -m mypy  # 类型检查门禁
 | `TestLatencyDrivenReplicas`（test_scorer）+ `test_relaxing_capacity_headroom_keeps_a_plan`（test_cli） | 副本数由 `minimum_capacity_headroom` 反推（吞吐/并发口径都要除以 `1 - headroom`），延迟只是评分阶段的事后过滤：把余量从 0.20 放宽到配置允许的 0.0，反推的副本数反而变少、每副本并发变高，TTFT 从 770ms 涨到 864ms 超 800ms SLO，整条组合被淘汰——工具报「无法生成任何可行部署方案」，而满足 SLO 的 8 副本就在同一个池里。现改为延迟超 SLO 时先在池卡数与 `maximum_gpu_count` 允许范围内逐个加副本重算，取满足 SLO 的最小副本数，加满上限仍不满足才淘汰，并把这件事写进 `Why this replicas`。回归：加副本后按实际副本数计成本、只加到刚好够用（少一个副本就超 SLO）、池上限与额度上限都不能突破（两个负向对照断言 `rejected_ttft` 计数）、端到端断言 headroom 0.20 与 0.0 得到同一套推荐配置 |
 | `test_oom_recency_measured_in_windows_not_rows` + `test_recent_oom_window_count_matches_observed_coverage`（test_reconciler） | OOM 时效按「最后 N 行记录」算，缺窗时两头都判错：14:10 一次 OOM 之后缺 45 个窗口、18:00/18:05 两窗干净，旧实现把「最后 5 行」当成「最近 5 个窗口」，输出 `change_gpu_pool`（risk=high、需重启）并写「2 events in the last 5 windows」，而那次 OOM 实际在 47 个窗口（约 4 小时）之前；反向则把 20 个窗口的间隔说成「5 个窗口前」。现改为按 `window_index` 差值判断，`recent_window_count` 只声明时间上连续观测到的窗口数。回归：缺窗时 `windows_since_last_oom == 47` 且不产出任何动作、缺口不被算进「最近 N 个窗口」的覆盖（写 2 窗而非 3 窗） |
 | `test_historical_oom_window_count_matches_observed_coverage`（test_reconciler） | 回归：历史 OOM 披露的「最近 N 窗没有 OOM」此前取 `min(5, windows_since_last_oom)`，缺窗时把 3 个从未采集的窗口说成已核查干净（写「最近 5 个窗口没有 OOM」）；现在与近期 OOM 措辞同用 `covered_windows`，报告写「none in the last 2 windows」且保留「47 windows ago」 |
-| `test_fractional_token_percentiles_keep_precision`（test_reporter）+ `test_plan_e2e_warning_shows_fractional_p99_output_tokens`（test_cli） | 回归：token 百分位由线性插值产生小数，Workload Summary、未验证假设说明与 CLI e2e 告警却按 `:.0f` 取整——场景二顶部输出 P99 印成 3954、公式操作数写 3942.1、假设行又写 3954 tokens，读者按顶部数字复算对不上，终端「(P99 输出 N token − 1)」同样取整。现统一走 `format_number`（顶部/公式/假设/终端均保留必要小数，整数仍简写不带 .0），场景产物同步为精确百分位与 3954.1 / 2977.1 tokens |
+| `test_fractional_token_percentiles_keep_precision`（test_reporter）+ `test_plan_e2e_warning_shows_fractional_p99_output_tokens`（test_cli） | 回归：token 百分位由线性插值产生小数，Workload Summary、未验证假设说明与 CLI e2e 告警却按 `:.0f` 取整——场景二顶部输出 P99 印成 3955、公式操作数写 3942.1、假设行又写 3955 tokens，读者按顶部数字复算对不上，终端「(P99 输出 N token − 1)」同样取整。现统一走 `format_number`（顶部/公式/假设/终端均保留必要小数，整数仍简写不带 .0），场景产物同步为精确百分位与 3955.1 / 2977.1 tokens |
 | `test_unknown_gpu_warns_for_fp8_kv_cache_without_fp8_weights`（test_candidate_generator） | 回归：未知 GPU 架构只在 `precision == "fp8"` 时告警一次；模型只声明 bf16、后端允许 fp8 KV 时，bf16 + fp8 KV 候选静默放行且终端无任何提示——同一份 sm_89 约束对权重告警、对 KV 不告警。现权重精度与 KV dtype 两条 fp8 路径共用 `_warn_unknown_arch_once` 按 (型号, 方面) 分别去重（文案点明未校验的是权重还是 KV）；对照已知 H800 不触发未知型号告警 |
 | `test_fp8_auto_kv_uses_same_quality_retention_as_explicit_fp8`（test_candidate_generator） | 回归：fp8 权重下 `kv_cache_dtype: auto` 就是 fp8 KV（显存估算与评分去重均按此），但质量保持率只对显式 `fp8` 叠加 0.998、auto 仍按 0.995 判：阈值 0.994 时显式 fp8 被剪、auto 却保留，同一物理配置因写法相反；现按生效 KV dtype 统一累乘（0.99301），两种写法同判，并对照阈值 0.993 时均保留 |
 | `test_quality_constraint_includes_weight_precision_on_kv_fp8_switch` / `test_floor_relief_quality_gate_includes_weight_precision`（test_reconciler） | 回归：reconcile 切 fp8 KV 的两处质量门禁（KV 偏高预防性切换、并发下限显存兜底）此前只拿 KV 单项系数 0.998 与 `minimum_quality_retention` 比，忽略权重精度已有损失：fp8 权重 + fp16 KV 的方案自身保持率 0.995 在阈值 0.995 下合法（planner 等值放行），但切 fp8 KV 后合并保持率降为 0.995×0.998=0.99301 已违反约束；旧逻辑 0.995≤0.998 误放行，等于替用户接受被 planner 淘汰的配置。现与 planner 共用 `combined_quality_retention` 判定并按合并值拦截/披露（int8 权重 × fp8 KV 同理 0.98802），对照阈值 0.99 时两处均照常放行切换 |
@@ -518,6 +518,7 @@ python -m mypy  # 类型检查门禁
 | `test_scale_up_selected_does_not_emit_scale_down_shortfall_warning`（test_cli） | 回归：同轮同时生成扩容（TTFT 违反，2→3）与缩容（低负载，2→1）候选并选中扩容时，旧实现仍在生成缩容候选阶段就写入 `scale_down_capacity_shortfall`，CLI/报告一边建议扩容，一边警告「缩容会把容量余量压到声明下限以下 / The scale-down above is justified」。现把容量投影披露延后到该缩容动作真正被守卫选中时才写入摘要；既有缩容被选中的正向用例保持通过 |
 | `test_low_util_with_actionable_kv_high_counts_as_memory_pressure`（test_reconciler）、`test_reconcile_low_util_with_actionable_kv_high_does_not_advise_smaller_pool`（test_cli） | 回归：单副本、GPU 持续低利用且 KV 偏高触发 `change_kv_cache_dtype`（自动省显存防 OOM）时，旧 `has_active_memory_pressure` 只看 rising/unactionable/quality_blocked/OOM，漏掉「KV 偏高但已有自动手段」。报告/CLI 一边建议切 fp8 省显存，一边建议人工换更小 GPU 池省钱。现把 KV 均值或最新值越过 `KV_CACHE_HIGH_THRESHOLD` 也计为显存压力，低利用提示改为「先解决显存压力再评估成本」，历史无压力场景仍保留换小池建议 |
 | `test_tp_halving_overflow_reason_keeps_precision_near_half`（test_reconciler） | 回归：KV 均值或 plan 估算单卡占用刚越过 50% 溢出差（如 `0.50000001`）时，旧理由把数值印成「observed KV cache utilization 50% / per-GPU memory already 50% used」却同时声称 TP 减半「would not fit」，50% 翻倍仅 100% 无法自圆其说。现两处格式化传入 `reference=0.5`，显示 50.000001%；既有 50.04% 与误差带内 50% 对照用例保持通过 |
+| `test_kv_action_reasons_keep_precision_within_rounding_margin`（test_reconciler） | 回归：KV 均值/最新值刚越过 90%/95% 阈值（`0.90000001` / `0.95000001`，明确超出 1e-12 容差）时，旧动作理由仍分别打印 `high (90%)` / `critical (95%)`，看起来像阈值本身触发 critical/high。现两处格式化传入对应阈值 reference，显示 `90.000001%` / `95.000001%`；既有 92% 正向与误差带内 90% 负向用例保持通过 |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。

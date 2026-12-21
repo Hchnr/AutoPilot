@@ -364,7 +364,9 @@ def decide_actions(
     # 2. KV Cache 临界（预防 OOM）
     current_kv = kv_utils[-1]
     critical_reason = (
-        f"KV cache utilization critical ({_format_percent(current_kv)} in the latest window)"
+        "KV cache utilization critical ("
+        f"{_format_percent(current_kv, reference=KV_CACHE_CRITICAL_THRESHOLD)} "
+        "in the latest window)"
     )
     if _above_ratio_threshold(current_kv, KV_CACHE_CRITICAL_THRESHOLD):
         reduced = max(int(plan.max_num_seqs * 0.75), MIN_MAX_NUM_SEQS)
@@ -497,7 +499,7 @@ def decide_actions(
                         field="kv_cache_dtype",
                         from_value=plan.kv_cache_dtype,
                         to_value="fp8",
-                        reason=f"KV cache utilization high ({_format_percent(avg_kv)}), switching to fp8 KV cache to save memory",
+                        reason=f"KV cache utilization high ({_format_percent(avg_kv, reference=KV_CACHE_HIGH_THRESHOLD)}), switching to fp8 KV cache to save memory",
                         confidence=0.75,
                     )
                 )

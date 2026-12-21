@@ -2123,6 +2123,32 @@ class TestErrorRateHealth:
         assert [action.action for action in tp_actions] == ["change_gpu_pool"]
         assert "observed KV cache utilization 50.04%" in tp_actions[0].reason
 
+    def test_kv_action_reasons_keep_precision_within_rounding_margin(self):
+        """回归: 刚越过 95%/90% 的极小余量也不得印成阈值本身.
+
+        0.95000001 / 0.90000001 均明确高于判定阈值（远超 1e-12 容差），
+        旧理由却分别打印 "critical (95%)" 与 "high (90%)"；与既有的 95.04% /
+        50.04% 回归同源，需要 reference 参数保证展示值能看出确实越线。
+        """
+        plan = _build_plan("bf16", "auto")
+        critical = _make_telemetry(count=1, kv_util=0.95000001, gpu_util=0.60)
+        critical_actions = decide_actions(
+            plan, critical, analyze_telemetry(critical)
+        )
+        assert [action.action for action in critical_actions] == [
+            "adjust_max_num_seqs"
+        ]
+        assert "critical (95.000001% in the latest window)" in critical_actions[
+            0
+        ].reason
+
+        high = _make_telemetry(count=3, kv_util=0.90000001, gpu_util=0.60)
+        high_actions = decide_actions(plan, high, analyze_telemetry(high))
+        assert [action.action for action in high_actions] == [
+            "change_kv_cache_dtype"
+        ]
+        assert "high (90.000001%)" in high_actions[0].reason
+
     def test_tp_halving_overflow_reason_keeps_precision_near_half(self):
         """回归: 刚越过 50% 显存溢出线时，理由不得把实测值舍入成 50%.
 
