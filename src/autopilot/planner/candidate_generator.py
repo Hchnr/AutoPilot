@@ -300,15 +300,19 @@ def generate_candidates(
                                         warned_unknown_arch,
                                         "fp8 KV cache",
                                     )
-                            # 质量约束: 权重精度 + KV dtype 的损失累乘
+                            # 质量约束: 权重精度 + 实际 KV dtype 的损失累乘。
+                            # auto 跟随权重精度，因此 fp8 权重 + auto 与显式 fp8 KV
+                            # 是同一份物理配置，必须按相同保持率判定，否则显式
+                            # fp8 因 0.995×0.998 被剪、auto 却按 0.995 放行。
                             quality_retention = PRECISION_QUALITY_RETENTION.get(
                                 precision, 1.0
                             )
-                            # auto 跟随权重精度，仅对显式指定的量化 KV dtype 叠加惩罚
-                            if kv_dtype != "auto":
-                                quality_retention *= KV_DTYPE_QUALITY_RETENTION.get(
-                                    kv_dtype, 1.0
-                                )
+                            effective_kv_dtype = (
+                                precision if kv_dtype == "auto" else kv_dtype
+                            )
+                            quality_retention *= KV_DTYPE_QUALITY_RETENTION.get(
+                                effective_kv_dtype, 1.0
+                            )
                             if (
                                 quality_retention
                                 < constraints.minimum_quality_retention

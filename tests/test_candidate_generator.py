@@ -752,6 +752,50 @@ class TestQualityRetentionPruning:
     def test_bf16_always_kept(self):
         assert self._precisions_for(["bf16"], 0.99) == ["bf16"]
 
+    def _candidates_for_kv_dtype(self, kv_dtypes, min_retention):
+        model = self._model(["fp8"])
+        backends = BackendsConfig.from_dict(
+            {
+                "backends": {
+                    "vllm": {
+                        "supported_precisions": ["fp8"],
+                        "supported_kv_cache_dtypes": list(kv_dtypes),
+                        "tp_values": [4],
+                        "pp_values": [1],
+                    }
+                }
+            }
+        )
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                maximum_gpu_count=8,
+                minimum_capacity_headroom=0.0,
+                minimum_quality_retention=min_retention,
+            ),
+        )
+        return generate_candidates(
+            model,
+            self._cluster(),
+            backends,
+            self._wl(),
+            MemoryEstimator(model),
+            slo,
+        )
+
+    def test_fp8_auto_kv_uses_same_quality_retention_as_explicit_fp8(self):
+        """回归: fp8 权重下 auto KV 就是 fp8 KV，质量保持率却只算权重惩罚.
+
+        0.995×0.998=0.99301：阈值 0.994 时显式 kv_cache_dtype=fp8 被剪，
+        但 kv_cache_dtype=auto 旧实现按 0.995 判定反而保留，同一份物理配置
+        因写法不同得到相反结论。现 auto 跟随权重精度后两条路径一致。
+        """
+        assert self._candidates_for_kv_dtype(["auto"], 0.994) == []
+        assert self._candidates_for_kv_dtype(["fp8"], 0.994) == []
+        # 对照：阈值放宽到 0.993 时两种写法都应保留候选
+        assert self._candidates_for_kv_dtype(["auto"], 0.993)
+        assert self._candidates_for_kv_dtype(["fp8"], 0.993)
+
 
 class TestPrefillChunkSize:
     """_decide_prefill_chunk_size 全分支覆盖.

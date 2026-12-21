@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 841 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 842 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -478,6 +478,7 @@ python -m mypy  # 类型检查门禁
 | `test_historical_oom_window_count_matches_observed_coverage`（test_reconciler） | 回归：历史 OOM 披露的「最近 N 窗没有 OOM」此前取 `min(5, windows_since_last_oom)`，缺窗时把 3 个从未采集的窗口说成已核查干净（写「最近 5 个窗口没有 OOM」）；现在与近期 OOM 措辞同用 `covered_windows`，报告写「none in the last 2 windows」且保留「47 windows ago」 |
 | `test_fractional_token_percentiles_keep_precision`（test_reporter）+ `test_plan_e2e_warning_shows_fractional_p99_output_tokens`（test_cli） | 回归：token 百分位由线性插值产生小数，Workload Summary、未验证假设说明与 CLI e2e 告警却按 `:.0f` 取整——场景二顶部输出 P99 印成 3943、公式操作数写 3942.1、假设行又写 3943 tokens，读者按顶部数字复算对不上，终端「(P99 输出 N token − 1)」同样取整。现统一走 `format_number`（顶部/公式/假设/终端均保留必要小数，整数仍简写不带 .0），场景产物同步为精确百分位与 3943.1 / 2977.1 tokens |
 | `test_unknown_gpu_warns_for_fp8_kv_cache_without_fp8_weights`（test_candidate_generator） | 回归：未知 GPU 架构只在 `precision == "fp8"` 时告警一次；模型只声明 bf16、后端允许 fp8 KV 时，bf16 + fp8 KV 候选静默放行且终端无任何提示——同一份 sm_89 约束对权重告警、对 KV 不告警。现权重精度与 KV dtype 两条 fp8 路径共用一次告警（文案点明未校验的是权重还是 KV）；对照已知 H800 不触发未知型号告警 |
+| `test_fp8_auto_kv_uses_same_quality_retention_as_explicit_fp8`（test_candidate_generator） | 回归：fp8 权重下 `kv_cache_dtype: auto` 就是 fp8 KV（显存估算与评分去重均按此），但质量保持率只对显式 `fp8` 叠加 0.998、auto 仍按 0.995 判：阈值 0.994 时显式 fp8 被剪、auto 却保留，同一物理配置因写法相反；现按生效 KV dtype 统一累乘（0.99301），两种写法同判，并对照阈值 0.993 时均保留 |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。
