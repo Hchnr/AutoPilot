@@ -2255,6 +2255,66 @@ class TestCli:
         assert "20 个窗口均值仅 4.99996%" in out
         assert "20 个窗口均值仅 5%" not in out
 
+    def test_scale_up_selected_does_not_emit_scale_down_shortfall_warning(self, tmp_path):
+        """回归: 同轮生成扩容与缩容候选时，选中扩容不得附带缩容余量警告.
+
+        副本 2、TP2、容量余量 21%，连续 6 窗 GPU 20% 但 TTFT 1500ms 越线：
+        TTFT 扩容候选（2→3）排在低负载缩容候选（2→1）之前并被选中，旧实现却
+        在生成缩容候选时就把 scale_down_capacity_shortfall 写入分析，导致 CLI
+        和报告一边给出「scale_replicas 2 -> 3」，一边写「缩容会把余量压到下限
+        以下 / The scale-down above is justified」。现仅在该缩容动作真正被选中时
+        才披露其容量投影。
+        """
+        plan_out = tmp_path / "plan"
+        assert CliRunner().invoke(main, _plan_args(str(plan_out))).exit_code == 0
+        plan_file = plan_out / "deployment_plan.yaml"
+        plan_data = yaml.safe_load(plan_file.read_text(encoding="utf-8"))
+        plan_data.update(
+            replicas=2,
+            tensor_parallel=2,
+            estimated_capacity_headroom=0.21,
+            planned_peak_rps=1.0,
+            planned_avg_rps=0.5,
+        )
+        plan_file.write_text(yaml.safe_dump(plan_data), encoding="utf-8")
+        rows = [
+            {
+                "timestamp": f"2026-06-20T10:{i * 5:02d}:00Z",
+                "request_rate": 0.1,
+                "queue_depth": 1,
+                "p95_ttft_ms": 1500,
+                "p95_itl_ms": 10,
+                "gpu_utilization": 0.2,
+                "kv_cache_utilization": 0.4,
+                "oom_count": 0,
+                "error_rate": 0.0,
+            }
+            for i in range(6)
+        ]
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
+        )
+        out = tmp_path / "recon"
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_file),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(out),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "建议操作: scale_replicas" in result.output
+        assert "replicas 2 -> 3" in result.output
+        assert "缩容会把容量余量压到声明下限以下" not in result.output
+        log = (out / "decision_log.md").read_text(encoding="utf-8")
+        assert "Scale-down drops capacity headroom below the declared minimum" not in log
+
     def test_scale_down_capacity_shortfall_is_reported_in_summary(self, capsys):
         """回归: 缩容把容量余量压到下限以下时，终端摘要必须写明投影.
 

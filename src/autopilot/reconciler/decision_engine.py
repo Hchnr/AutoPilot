@@ -297,6 +297,11 @@ def decide_actions(
     # 每个候选是哪条信号产出的：最终只输出 candidates[0]，若它是 OOM/KV/成本信号
     # 选出来的，本轮就没有任何一处为准入的延迟违反选档（见 _record_latency_breach）。
     origins: list[str] = []
+    # 低负载缩容候选与其容量投影披露：只有这条候选真正被选中时，报告才能写
+    # 「上面的缩容会突破余量下限」；若更高优先级扩容被选中，同轮仍可能生成缩容
+    # 候选，此时把它写进报告会出现「建议扩容 2→3，同屏又说缩容 2→1 很危险」。
+    scale_down_candidate: ReconcileAction | None = None
+    scale_down_shortfall: dict | None = None
 
     def _tag(origin: str) -> None:
         """把自上次标记以来新追加的候选归到 origin 名下."""
@@ -508,19 +513,18 @@ def decide_actions(
             kv_utils[-1], KV_CACHE_HIGH_THRESHOLD
         ) and not _above_ratio_threshold(avg_kv, KV_CACHE_HIGH_THRESHOLD)
         if plan.replicas > 1 and kv_has_headroom:
-            candidates.append(
-                ReconcileAction(
-                    action="scale_replicas",
-                    field="replicas",
-                    from_value=plan.replicas,
-                    to_value=plan.replicas - 1,
-                    reason=(
-                        f"GPU utilization below {_format_percent(GPU_UTIL_LOW_THRESHOLD)} for "
-                        f"{consecutive_low} consecutive windows, scaling down"
-                    ),
-                    confidence=0.70,
-                )
+            scale_down_candidate = ReconcileAction(
+                action="scale_replicas",
+                field="replicas",
+                from_value=plan.replicas,
+                to_value=plan.replicas - 1,
+                reason=(
+                    f"GPU utilization below {_format_percent(GPU_UTIL_LOW_THRESHOLD)} for "
+                    f"{consecutive_low} consecutive windows, scaling down"
+                ),
+                confidence=0.70,
             )
+            candidates.append(scale_down_candidate)
             # 缩容同时也砍供给：同样的规划负载压到 replicas-1 个副本上，容量余量
             # 按 headroom' = 1 − (1 − headroom) × replicas/(replicas−1) 塌陷。
             # plan 能出世是因为 headroom ≥ minimum_capacity_headroom；缩到 1 个副本
@@ -540,7 +544,7 @@ def decide_actions(
                 ) * plan.replicas / (plan.replicas - 1)
                 minimum_headroom = constraints.minimum_capacity_headroom
                 if projected_headroom < minimum_headroom - 1e-9:
-                    analysis["scale_down_capacity_shortfall"] = {
+                    scale_down_shortfall = {
                         "replicas": plan.replicas,
                         "target_replicas": plan.replicas - 1,
                         "planned_headroom": plan.estimated_capacity_headroom,
@@ -666,6 +670,8 @@ def decide_actions(
     # --- 取优先级最高且被守卫允许的操作 ---
     for index, action in enumerate(candidates):
         if safeguard.is_allowed(action):
+            if action is scale_down_candidate and scale_down_shortfall is not None:
+                analysis["scale_down_capacity_shortfall"] = scale_down_shortfall
             logger.info(
                 "决定执行操作: %s %s %s -> %s (risk=%s)",
                 action.action,
