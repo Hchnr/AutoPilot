@@ -7,7 +7,13 @@ def format_number(value: float) -> str:
     与「越线结论」一起展示的数值必须能看出确实越线：8000.4ms 被 ``:.0f``
     印成 8000ms 后，和 8000ms 的预算并排就变成「8000ms > 8000ms」。
     """
-    return f"{value:.2f}".rstrip("0").rstrip(".")
+    text = f"{value:.2f}"
+    # ``-0.0`` 或量级小于 0.005 的负数格式化后是 ``-0.00``，去掉尾随 0 会变成
+    # ``-0``（百分比则是 ``-0%``）：展示成负零既不是有效数值，也容易让人以为
+    # 还有微小负偏差。舍入到两位后就是 0，统一输出 ``0``。
+    if text == "-0.00":
+        text = "0.00"
+    return text.rstrip("0").rstrip(".")
 
 
 def format_percent(ratio: float) -> str:

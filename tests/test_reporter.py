@@ -467,6 +467,20 @@ class TestPlanReporter:
         # 对照：整数值仍简写为整数，不强行补 .0
         assert "P50=2000.0" not in report
 
+    def test_format_number_never_prints_negative_zero(self):
+        """回归: format_number(-0.0 / -0.001) 曾输出 ``-0``，format_percent
+        随之输出 ``-0%``；舍入到两位后就是 0，不应展示成负零."""
+        from autopilot.formatting import format_number, format_percent
+
+        assert format_number(-0.0) == "0"
+        assert format_number(-0.001) == "0"
+        assert format_percent(-0.0) == "0%"
+        assert format_percent(-0.00001) == "0%"
+        # 负控: 真正保留两位后非零的负数仍带负号
+        assert format_number(-0.006) == "-0.01"
+        assert format_percent(-0.05) == "-5%"
+        assert format_number(0.004) == "0"
+
     def test_unverified_assumptions_disclose_end_to_end_is_derived(self):
         """验证: 假设清单写明端到端是推算值，且 p99_e2e_ms 不参与候选过滤."""
         report = self._render(_plan())
