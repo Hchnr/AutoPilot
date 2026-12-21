@@ -15,7 +15,10 @@ class DeploymentPlan(BaseModel):
     本模型字段。
     """
 
-    model_config = ConfigDict(extra="forbid")
+    # 禁止非有限数值：reconcile 直接消费这些估算值，``.nan`` 会让
+    # 「estimated_capacity_headroom > 0」等比较恒为假，静默跳过缩容容量投影；
+    # ``.inf`` 则会污染报告数值与成本窗口。与其他外部输入模型保持同一口径。
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     gpu_pool: str
     gpu_type: str

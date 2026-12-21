@@ -1290,6 +1290,52 @@ class TestDeploymentPlanDtypes:
                 prefill_chunk=8192,  # 拼写偏差（应为 prefill_chunk_size）
             )
 
+    @pytest.mark.parametrize(
+        "field",
+        [
+            "score",
+            "estimated_hourly_cost",
+            "estimated_p95_ttft_ms",
+            "estimated_capacity_headroom",
+            "estimated_memory_headroom",
+        ],
+    )
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+    def test_non_finite_metric_rejected(self, field, bad):
+        """回归: plan 的估算值出现 NaN/Inf 必须在加载期拒绝.
+
+        reconcile 直接按这些字段做大小比较：estimated_capacity_headroom=.nan
+        会让「> 0」恒为假，缩容时跳过容量余量塌陷投影（与 minimum_capacity_headroom
+        约束相矛盾的沉默）；.inf 则会让成本/余量结论与报告数值全部失真。此前
+        DeploymentPlan 是唯一未禁止非有限数值的输入模型，.nan 可从 YAML 静默读入。
+        """
+        with pytest.raises(ValidationError):
+            self._plan(**{field: bad})
+
+    def test_reconcile_load_rejects_nan_headroom(self, tmp_path):
+        """回归: plan 文件里的 estimated_capacity_headroom: .nan 应加载期报错."""
+        from autopilot.loader import InputLoadError, load_deployment_plan
+
+        p = tmp_path / "plan.yaml"
+        p.write_text(
+            "gpu_pool: p\ngpu_type: H800-80GB\nbackend: vllm\nreplicas: 2\n"
+            "tensor_parallel: 1\npipeline_parallel: 1\nprecision: bf16\n"
+            "kv_cache_dtype: auto\nmax_num_seqs: 64\nmax_num_batched_tokens: 8192\n"
+            "enable_prefix_cache: false\nenable_chunked_prefill: false\n"
+            "estimated_capacity_headroom: .nan\n"
+        )
+        with pytest.raises(InputLoadError, match="estimated_capacity_headroom"):
+            load_deployment_plan(p)
+        # 对照: 有限数值同样可正常加载
+        p.write_text(
+            "gpu_pool: p\ngpu_type: H800-80GB\nbackend: vllm\nreplicas: 2\n"
+            "tensor_parallel: 1\npipeline_parallel: 1\nprecision: bf16\n"
+            "kv_cache_dtype: auto\nmax_num_seqs: 64\nmax_num_batched_tokens: 8192\n"
+            "enable_prefix_cache: false\nenable_chunked_prefill: false\n"
+            "estimated_capacity_headroom: 0.25\n"
+        )
+        assert load_deployment_plan(p).estimated_capacity_headroom == 0.25
+
     def test_reconcile_load_rejects_typo_prefill_chunk(self, tmp_path):
         """回归: plan 文件里 prefill_chunk_size 写错不应静默回退到默认 2048."""
         from autopilot.loader import load_deployment_plan
