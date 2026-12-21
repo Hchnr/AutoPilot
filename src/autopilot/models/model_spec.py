@@ -91,6 +91,17 @@ class ModelSpec(BaseModel):
     @field_validator("supported_precisions")
     @classmethod
     def validate_precisions(cls, v: list[str]) -> list[str]:
+        """精度取值必须已知且列表非空.
+
+        空列表能通过逐项校验，但「模型精度 ∩ 后端精度」恒为空，plan 只会报
+        「无法生成任何可行部署方案」——读者会去排查显存/SLO，真实原因是
+        model.yaml 没有声明任何可用精度。与 backend/cluster/profiles 的非空
+        校验保持同一口径，在加载边界说清根因。
+        """
+        if not v:
+            raise ValueError(
+                "supported_precisions 不能为空：至少需要声明一种模型支持的精度"
+            )
         for p in v:
             if p not in VALID_PRECISIONS:
                 raise ValueError(f"不支持的精度: {p}, 可选: {VALID_PRECISIONS}")

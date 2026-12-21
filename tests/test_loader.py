@@ -745,6 +745,17 @@ class TestModelSpecParameterCount:
         with pytest.raises(ValidationError):
             self._make(supported_precisions=[bad])
 
+    def test_empty_supported_precisions_rejected_at_load(self):
+        """回归: 空精度列表曾静默通过加载，plan 阶段才报「无可行方案」.
+
+        模型精度 ∩ 后端精度恒为空，真实原因是 model.yaml 没声明任何可用精度，
+        却让用户去排查显存/SLO；现与其他非空列表校验一致在加载期拒绝。
+        """
+        with pytest.raises(ValidationError, match="supported_precisions 不能为空"):
+            self._make(supported_precisions=[])
+        # 正常非空列表仍通过
+        assert self._make(supported_precisions=["bf16"]).supported_precisions == ["bf16"]
+
 
 class TestModelHeadDivisibility:
     """attention head / KV head 整除约束的加载期校验.

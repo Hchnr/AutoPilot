@@ -375,7 +375,7 @@ P99 output = 5465 tokens > max_model_len = 4096`，说明这些请求无法一�
 「该扩/该缩」的判断都建立在某个负载假设上，必须能验证这个假设仍然成立，否则控制器
 会稳定地把错误前提下的结论输出成建议。
 
-**输入结构性缺失在边界就拒绝**：`cluster.yaml` 里 `gpu_pools: []` 与空 `profiles` 同类——能通过字段校验，但候选空间从第一步就是空的。此时淘汰分布各项全为 0，报错只有「无法生成任何可行部署方案」，运维会去放宽 SLO 或加显存，而该做的是补一个 GPU 池。因此 `ClusterSpec` 直接拒绝空列表（`gpu_pools 不能为空：至少需要一个 GPU 资源池`）。另一个零组合路径是「模型与后端的 `supported_precisions` 无交集」或「后端 `tp_values`/`pp_values` 与模型 `num_kv_heads`/`num_layers` 全不兼容」——这类组合必须在输入里改，因此当 `diagnostics.considered == 0` 时，无解报错追加「候选空间为空：……请检查 supported_precisions 是否有交集、tp_values/pp_values 是否与 num_kv_heads/num_layers 兼容」。
+**输入结构性缺失在边界就拒绝**：`cluster.yaml` 里 `gpu_pools: []` 与空 `profiles` 同类——能通过字段校验，但候选空间从第一步就是空的。此时淘汰分布各项全为 0，报错只有「无法生成任何可行部署方案」，运维会去放宽 SLO 或加显存，而该做的是补一个 GPU 池。因此 `ClusterSpec` 直接拒绝空列表（`gpu_pools 不能为空：至少需要一个 GPU 资源池`）。另一个零组合路径是「模型与后端的 `supported_precisions` 无交集」或「后端 `tp_values`/`pp_values` 与模型 `num_kv_heads`/`num_layers` 全不兼容」——这类组合必须在输入里改，因此当 `diagnostics.considered == 0` 时，无解报错追加「候选空间为空：……请检查 supported_precisions 是否有交集、tp_values/pp_values 是否与 num_kv_heads/num_layers 兼容」。同一原则也适用于 `ModelSpec.supported_precisions: []`：逐项取值校验会放行空列表，但「模型精度 ∩ 后端精度」恒为空，plan 阶段只报无可行方案；现与 backend/cluster/profiles 一致在加载期拒绝并说明至少声明一种精度。
 
 **样本不足时不许报「稳定」**：`reconcile` 的趋势用前后两段均值比较（比值 > 1.15 升、< 0.85 降），这个比较在窗口数 < 3 时没有意义——1 个窗口切不出前后两段，2 个窗口各段只有 1 个点。此前的实现让 `_trend` 在样本不足时返回 `stable`，`decision_log.md` 于是写着 `trend=stable`，与同文件里「未达确认阈值不代表部署健康」的声明自相矛盾。现在样本不足返回 `unknown`，报告写 `trend=unknown` 并说明「a trend needs at least 3 windows」；分析字典里缺 `trend` 字段时兜底也是 `unknown`。阈值取 `MIN_TREND_SAMPLES`（analyzer 与 reporter 同源），避免两边各写一个数字。
 
@@ -957,7 +957,7 @@ Unresolved Signals 也是空的——延迟越线一个字都不剩，读者会�
 **被拒绝的建议**：Prefix Cache 单阈值判断 — AI 最初只检查 `prefix_reuse_rate > 0.3`，在场景二中 9% 覆盖率 + 50% 复用率会错误启用。修正为覆盖率 × 复用率双重检查。
 
 **验证策略**：
-- 795 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+- 796 个单元测试 + 端到端测试，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 - 对抗性测试（空数据、极端输入）
 - 固定种子属性测试（`tests/test_invariants.py`）：随机变异 40 组配置/40 组遥测，统一校验「可行方案真的满足 SLO/显存/卡数上限」「动作不空转、扩容不越池容量与预算」「冷却期不重复动作」「健康声明不得与风险信号同屏」——逐条用例只能覆盖写测试时想到的场景，性质断言能兜住后续改动
 - 人工审查决策报告的推理自洽性
