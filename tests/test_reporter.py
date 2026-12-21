@@ -774,9 +774,34 @@ class TestReconcileReporter:
         )
         report = generate_reconcile_report(result)
         assert "Error rate spiked in the latest window (60%" in report
-        assert "20-window average stays at 3.0%" in report
+        assert "20-window average stays at 3%" in report
         assert "**No action needed.**" not in report
         assert "within acceptable parameters" not in report
+
+    def test_latest_error_spike_just_above_threshold_keeps_precision(self):
+        """回归: 5.04% 不能四舍五入成「5%, above the 5% threshold」.
+
+        观测错误率略高于 5% 阈值时，旧输出用 ``:.0%`` 把最新值与阈值都压成
+        ``5%``，同一句里「5% 高于 5% 阈值」自相矛盾；均值也可能被压成阈值本身。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 20,
+                "error_rate_rising": {
+                    "latest_error_rate": 0.0504,
+                    "avg_error_rate": 0.045,
+                    "threshold": 0.05,
+                    "windows": 20,
+                    "windows_above": 1,
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "(5.04%, above the 5% health threshold)" in report
+        assert "20-window average stays at 4.5%" in report
+        assert "5%, above the 5%" not in report
 
     def test_load_beyond_plan_with_action_does_not_deny_change(self):
         """回归: 同周期已有动作时，报告不得再说「没有任何配置变更是合理的」.
