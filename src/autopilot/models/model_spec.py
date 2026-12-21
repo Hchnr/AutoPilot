@@ -37,6 +37,11 @@ def _parse_param_count_billion(value: str) -> float:
             f"参数量必须为正数: {value!r}（0 参数模型物理不存在，"
             "按 0 估算会让所有候选显存虚宽、置信度虚高）"
         )
+    if int(billion * 1e9) < 1:
+        raise ValueError(
+            f"参数量过小，换算为整数参数量不足 1: {value!r}（param_count 取整为 0，"
+            "同样会让所有候选显存虚宽、置信度虚高）"
+        )
     return billion
 
 

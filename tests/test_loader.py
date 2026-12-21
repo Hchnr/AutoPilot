@@ -732,6 +732,24 @@ class TestModelSpecParameterCount:
         with pytest.raises(ValidationError):
             self._make(parameter_count=bad)
 
+    @pytest.mark.parametrize(
+        "bad", ["0.0000000001B", "0.0000000009", "0.0000000005b"]
+    )
+    def test_sub_one_param_count_rejected_after_truncation(self, bad):
+        """回归: 正数十亿级参数量乘 1e9 后被 int() 截断成 0，仍能绕过 >0 校验.
+
+        例如 0.0000000001B = 0.1 个参数，billion > 0 通过，但 param_count 取整
+        为 0，与显式写 0B 的结果完全相同（权重显存按 0 算、所有候选显存虚宽）。
+        现要求取整后的整数参数量至少为 1；恰好 1 个参数的边界仍可加载。
+        """
+        with pytest.raises(ValidationError):
+            self._make(parameter_count=bad)
+
+    def test_one_param_count_boundary_still_accepted(self):
+        """对照: 0.000000001B 恰好换算为 1 个参数，不应被「不足 1」拒绝."""
+        spec = self._make(parameter_count="0.000000001B")
+        assert spec.param_count == 1
+
     @pytest.mark.parametrize("bad", ["9" * 400, "1" + "0" * 300])
     def test_overflowing_param_count_rejected_at_load(self, bad):
         """回归: 极长数字字符串能通过正则并加载, 直到 plan 才 OverflowError.

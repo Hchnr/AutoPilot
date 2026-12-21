@@ -57,7 +57,7 @@ max_model_len: 131072
 ```
 
 系统使用的关键字段：
-- `parameter_count` — 解析为数值（支持 "7B"、"70B"、"405B" 写法）
+- `parameter_count` — 解析为数值（支持 "7B"、"70B"、"405B" 写法；换算后整数参数量必须至少为 1，避免极小的正数值截断成 0 而按空权重估算）
 - `num_kv_heads` — 必须能被你想支持的 TP 值整除
 - `num_layers` — 必须能被 PP 值整除
 - `hidden_size` — 用于计算 `head_dim = hidden_size / num_attention_heads`

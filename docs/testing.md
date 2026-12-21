@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 827 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 831 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -302,6 +302,7 @@ python -m mypy  # 类型检查门禁
 | `test_recent_oom_phrase_covers_oom_window_across_gap`（test_reconciler）| 回归：窗口 16 有 OOM、窗口 20 干净且中间缺窗时，旧实现写「1 event in the last 1 window」（最后一窗其实是干净的）；现「最近 N 窗内有 OOM」的 N 会拉长到覆盖实际计入的 OOM 窗口（封顶 5），仍保留末尾连续观测覆盖口径用于历史 OOM 的「无 OOM」声明 |
 | `test_non_finite_metric_rejected` / `test_reconcile_load_rejects_nan_headroom`（test_loader）| 回归：DeploymentPlan 是唯一未禁用非有限数值的输入模型，plan 里 `estimated_capacity_headroom: .nan` 可静默读入，导致 `> 0` 恒为假、缩容时跳过容量余量塌陷投影；现 `allow_inf_nan=False` 对 score/成本/延迟/两类余量拒绝 NaN/±Inf，有限值对照正常加载 |
 | `test_overflowing_param_count_rejected_at_load`（test_loader）| 回归：`"9"*400` 与 `"1"+"0"*300` 能通过参数量正则并加载（前者 float 成 inf，后者 ×1e9 溢出），直到读取 `param_count` 才裸 `OverflowError`；现要求解析值与 ×1e9 换算均有限，加载期拒绝，405B 合法对照仍可解析 |
+| `test_sub_one_param_count_rejected_after_truncation` + `test_one_param_count_boundary_still_accepted`（test_loader）| 回归：参数量的正数校验拦不住截断为 0——`"0.0000000001B"`、`"0.0000000009"` 换算后 `int()` 得 0，与显式 `0B` 一样让所有权重显存按 0 计算、候选显存虚宽；现要求取整后的整数参数量 ≥ 1，恰好 1 个参数的边界仍可加载 |
 | `test_declared_end_to_end_budget_violation_keeps_precision`（test_reporter）| 回归：e2e=12285.3995ms、预算 12285.2ms 时告警曾被 `:.0f` 印成「12285ms > 12285.2ms」，看起来没有超额；共享 `format_number` 现让越线行保留所需小数（场景输出 8237.12/64429.49/47895.01ms），整数值仍简洁，既有 12285ms 对照不变 |
 | `test_plan_e2e_warning_keeps_precision_when_budget_rounds_to_same_ms`（test_cli）+ `test_end_to_end_formula_is_reproducible_with_fractional_operands`（test_reporter）| 回归：推算 e2e 在摘要行与 CLI 仍按 `:.0f` 取整——预算设为 8237ms 时终端打印「8237ms 已超过 … p99_e2e_ms=8237ms」自相矛盾，报告摘要 8237ms 与下一行越线告警 8237.12ms 也不一致；现两处共用 `format_number`，场景产物摘要同步为 8237.12/64429.49/47895.01ms，公式复算误差 < 0.005ms，整数值（12285ms）对照保持不变 |
 | `test_unaddressed_latency_notice_keeps_boundary_precision`（test_cli）+ `test_unaddressed_latency_report_keeps_boundary_precision`（test_reconciler）| 回归：未处置延迟告警的 `latest_ms`/`threshold_ms` 与报告 TTFT/ITL 汇总行曾按 `:.0f` 取整——实测 800.4ms 超过 800ms 阈值会印成「800ms > 阈值 800ms」，且同一报告写 `TTFT max=800ms`；现统一 `format_number`，越线行显示 `latest 800.4ms vs the 800ms limit`，场景一汇总行保留 908.33/39.83ms，整数值不变 |
