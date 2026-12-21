@@ -2779,6 +2779,53 @@ class TestCli:
         assert "⚠️" in result.output
         assert "内置默认值，从未声明" in result.output
 
+    def test_partial_slo_without_snapshot_ignores_stale_assumed_list(self, tmp_path):
+        """回归: 快照缺失/损坏时残留的 slo_assumed_constraints 不得冒充快照来源.
+
+        此时回退的是内置默认阈值；旧实现仍按 assumed 列表把来源标成
+        snapshot_assumed，终端与 decision_log 都写「沿用 plan 快照的 45ms」，
+        与 plan 快照根本不存在的事实矛盾。
+        """
+        plan, telemetry = self._write_plan(
+            tmp_path, slo_snapshot=None, itl_ms=20
+        )
+        plan.write_text(
+            plan.read_text(encoding="utf-8")
+            + "slo_assumed_constraints:\n  - p95_itl_ms\n",
+            encoding="utf-8",
+        )
+        slo = tmp_path / "partial_slo.yaml"
+        slo.write_text(
+            "objective:\n"
+            "  primary: minimize_hourly_cost\n"
+            "constraints:\n"
+            "  p95_ttft_ms: 900\n",
+            encoding="utf-8",
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan),
+                "--telemetry",
+                str(telemetry),
+                "--slo",
+                str(slo),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert (
+            f"p95 ITL = {DEFAULT_P95_ITL_MS:g}ms（内置默认值，从未声明）"
+            in result.output
+        )
+        assert "快照沿用的内置默认值" not in result.output
+        log = (tmp_path / "recon" / "decision_log.md").read_text(encoding="utf-8")
+        assert f"p95 ITL {DEFAULT_P95_ITL_MS:g}ms (built-in default)" in log
+        assert "from the plan snapshot" not in log
+
     def test_corrupt_state_file_warns_instead_of_silently_dropping_cooldown(
         self, tmp_path
     ):

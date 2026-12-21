@@ -284,7 +284,11 @@ def reconcile_workflow(
     snapshot = _load_plan_slo_snapshot(plan_path)
     # 快照里哪些阈值当年是「slo.yaml 没写、取内置默认」：它们只是被快照原样搬运，
     # 不是用户声明的目标。旧 plan 产物没有这个键 → 空集合，退回「快照即声明」的旧口径。
-    assumed_in_snapshot = _load_plan_assumed_constraints(plan_path)
+    # 快照缺失/损坏时回退的是内置默认，不存在「快照沿用的默认值」；此时仍把残留的
+    # slo_assumed_constraints 当快照来源会输出「沿用 plan 快照」的虚假出处。
+    assumed_in_snapshot = (
+        _load_plan_assumed_constraints(plan_path) if snapshot is not None else set()
+    )
     inherited_from = "snapshot" if snapshot is not None else "default"
     constraints: SloConstraints | None = snapshot.constraints if snapshot else None
     slo_source = "default"
