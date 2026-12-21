@@ -1943,6 +1943,41 @@ class TestErrorRateHealth:
         assert "-58%" in report
         assert "(minimum 20%)" in report
 
+    def test_scale_down_capacity_shortfall_at_zero_headroom(self):
+        """回归: 合法 headroom=0 的 plan 缩容时不得被当成「字段缺失」跳过披露.
+
+        新生成的 plan 会写 planned_avg_rps/planned_peak_rps；用户声明
+        minimum_capacity_headroom=0 时，容量刚好打平的方案 headroom=0 是合法值。
+        旧判定 ``headroom > 0`` 把 0 当成未知，跳过 scale_down_capacity_shortfall，
+        缩到 1 副本后余量从 0% 塌到 −100% 却只显示 risk=low 的缩容动作。
+        旧产物（无 planned 速率字段且 headroom 为默认 0）仍需保持安静。
+        """
+        plan = _build_plan("bf16", "auto").model_copy(
+            update={
+                "estimated_capacity_headroom": 0.0,
+                "planned_avg_rps": 0.14,
+                "planned_peak_rps": 0.5,
+            }
+        )
+        telemetry = _make_telemetry(count=6, kv_util=0.30, gpu_util=0.15)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(
+            p95_ttft_ms=800, p95_itl_ms=45, minimum_capacity_headroom=0.0
+        )
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+        shortfall = analysis["scale_down_capacity_shortfall"]
+        assert shortfall["planned_headroom"] == pytest.approx(0.0)
+        assert shortfall["projected_headroom"] == pytest.approx(-1.0)
+        assert shortfall["minimum_headroom"] == pytest.approx(0.0)
+
+        # 旧产物（planned 速率缺失、headroom 为默认 0）不可被误报为 0% 余量
+        legacy = _build_plan("bf16", "auto")
+        legacy_analysis = analyze_telemetry(telemetry)
+        decide_actions(legacy, telemetry, legacy_analysis, constraints=constraints)
+        assert "scale_down_capacity_shortfall" not in legacy_analysis
+
     def test_scale_down_with_ample_capacity_is_quiet(self):
         """对照: 余量充足（0.92 → 0.84）时缩容不提容量代价."""
         plan = _build_plan("bf16", "auto").model_copy(

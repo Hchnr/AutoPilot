@@ -477,7 +477,14 @@ def decide_actions(
             # 后这条约束在同一份 traffic 下不再成立（0.21 → −0.58，等于规划峰值下
             # 超载 1.58 倍），产物里却只有「risk=low / GPU 偏低，缩容省钱」。
             # 不拦这条动作（负载确实低时省钱是对的），但必须把投影写出来。
-            if constraints is not None and plan.estimated_capacity_headroom > 0:
+            # 旧 plan 的 estimated_capacity_headroom 默认 0 可能只是字段缺失；
+            # 但新生成的 plan 总会写入 planned_avg/peak_rps，此时 headroom=0 是
+            # 合法实测值（例如 minimum_capacity_headroom=0 且容量刚好打平），
+            # 缩容后投影必为负，不能因「0 不大于 0」跳过披露。
+            has_headroom_estimate = plan.estimated_capacity_headroom > 0 or (
+                plan.planned_avg_rps is not None or plan.planned_peak_rps is not None
+            )
+            if constraints is not None and has_headroom_estimate:
                 projected_headroom = 1.0 - (
                     1.0 - plan.estimated_capacity_headroom
                 ) * plan.replicas / (plan.replicas - 1)
