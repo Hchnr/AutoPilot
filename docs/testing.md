@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 922 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 924 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -500,6 +500,7 @@ python -m mypy  # 类型检查门禁
 | `test_self_referential_yaml_alias_does_not_crash` / `test_duplicate_key_inside_anchored_mapping_still_detected` / `test_nested_alias_reuse_does_not_blow_up`（test_loader） | 回归：`yaml.compose` 会把别名解析成同一个 Node 对象，重复键遍历无 visited 保护，自引用别名 `a: &x [*x]` 无限递归抛 `RecursionError`（CLI 只捕获 `RuntimeError/ValueError`，直接裸 traceback），多层别名复用还会指数级重复遍历。现按节点 id 去重只检查一次；对照锚点映射内的重复键仍正常报错，多层复用不再指数展开 |
 | `test_mixed_type_unknown_top_level_keys_rejected_cleanly` / `test_non_string_key_in_backend_spec_rejected_cleanly` / `test_string_keys_in_backend_spec_still_load`（test_loader） | 回归：`backends.yaml` 顶层同时出现字符串与整数未知键时 `sorted()` 抛 `TypeError`（`'<' not supported between str and int`）；backend 配置里写成 `1:` 这类非字符串键时 `BackendSpec(**spec)` 抛 `TypeError: keywords must be strings`——CLI 只捕获 `RuntimeError/ValueError`，用户直接看到裸 traceback。现未知键统一转字符串排序，非字符串字段名在加载期给出带路径的清晰 `ValueError`；对照合法字符串键（含 `features`）仍正常加载 |
 | `test_top_level_non_string_key_reports_clean_error`（test_loader，10 参数化用例） | 回归：`_validate_model` 用 `Model(**data)` 解包，YAML 顶层出现 `1:` / `true:` 等非字符串键时会在进入 pydantic 前抛 `TypeError: keywords must be strings`，CLI 只捕获 `RuntimeError/ValueError` 会泄漏裸 traceback，影响 model/cluster/profiles/slo/plan 全部配置加载。现改用 `model.model_validate(data)` 并由 `invalid_key` 中文提示给出带路径的 `InputLoadError`（提示键必须是字符串） |
+| `test_itl_gpu_saturation_float_edge_reduces_batch` / `test_low_gpu_threshold_float_edge_does_not_scale_down`（test_reconciler） | 回归：GPU 利用率的两个比值阈值比较仍用严格 `>`/`<`，未走 `_above_ratio_threshold` 容差口径：违反窗口 GPU 为 `0.9000000000000001`（报告印 90%）被判为饱和并触发 `scale_replicas`（副本翻倍），6 窗 GPU 为 `0.24999999999999997`（报告印 25%）被判为「低于 25%」触发 2→1 缩容，理由与显示百分比自相矛盾。现新增对称的 `_below_ratio_threshold`，两处阈值比较统一容差判据；对照 95% 仍扩容、24% 仍缩容 |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。

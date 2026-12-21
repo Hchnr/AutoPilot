@@ -2000,6 +2000,41 @@ class TestErrorRateHealth:
         assert "observed KV cache utilization 55%" in ctrl_actions[0].reason
         assert "would not fit" in ctrl_actions[0].reason
 
+    def test_itl_gpu_saturation_float_edge_reduces_batch(self, current_plan):
+        """回归: GPU 落在 90% 浮点误差带内时不得按「饱和」扩容.
+
+        实测违反窗口 GPU 为 0.9000000000000001（报告打印 90%）：旧的严格 ``>``
+        判定 gpu_saturated=True，产出 scale_replicas（副本翻倍成本翻倍），而
+        容差口径应与 KV/错误率一致，视为恰在阈值 → 走降 max_num_seqs 分支。
+        """
+        edge = _make_telemetry(count=3, itl=90, gpu_util=0.9000000000000001)
+        analysis = analyze_telemetry(edge)
+        actions = decide_actions(current_plan, edge, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "adjust_max_num_seqs"
+        assert actions[0].to_value < current_plan.max_num_seqs
+        # 对照: 明确高于 90% 时仍须按饱和扩容
+        ctrl = _make_telemetry(count=3, itl=90, gpu_util=0.95)
+        ctrl_actions = decide_actions(current_plan, ctrl, analyze_telemetry(ctrl))
+        assert [action.action for action in ctrl_actions] == ["scale_replicas"]
+        assert ctrl_actions[0].to_value == current_plan.replicas + 1
+
+    def test_low_gpu_threshold_float_edge_does_not_scale_down(self, current_plan):
+        """回归: GPU 落在 25% 浮点误差带内时不得按「低于 25%」缩容.
+
+        实测 6 窗 GPU 均为 0.24999999999999997（报告打印 25%）：旧的严格 ``<``
+        判定连续低利用率，理由却写 "GPU utilization below 25%"，与显示的 25%
+        自相矛盾，并触发 2→1 副本缩容。
+        """
+        edge = _make_telemetry(count=6, gpu_util=0.24999999999999997)
+        actions = decide_actions(current_plan, edge, analyze_telemetry(edge))
+        assert actions == []
+        # 对照: 明确低于 25% 时仍须缩容
+        ctrl = _make_telemetry(count=6, gpu_util=0.24)
+        ctrl_actions = decide_actions(current_plan, ctrl, analyze_telemetry(ctrl))
+        assert [action.action for action in ctrl_actions] == ["scale_replicas"]
+        assert ctrl_actions[0].to_value == current_plan.replicas - 1
+
     def test_action_reasons_keep_precision_just_above_thresholds(self):
         """回归: 刚越过阈值时理由里的百分比不能舍入成阈值本身.
 

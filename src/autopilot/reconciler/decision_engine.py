@@ -68,6 +68,18 @@ def _above_ratio_threshold(value: float, threshold: float) -> bool:
     return value > threshold
 
 
+def _below_ratio_threshold(value: float, threshold: float) -> bool:
+    """比值是否**明确**低于阈值（阈值上的浮点误差视为等值）.
+
+    与 ``_above_ratio_threshold`` 对称：低 GPU 利用率判据若用严格 ``<``，
+    0.24999999999999997（报告打印 25%）这类落在阈值浮点误差带内的样本会被
+    算成「低于 25%」，与报告显示的百分比自相矛盾，并可能误触发缩容。
+    """
+    if math.isclose(value, threshold, rel_tol=1e-12, abs_tol=1e-15):
+        return False
+    return value < threshold
+
+
 def _above_error_threshold(rate: float) -> bool:
     """错误率是否**明确**超过健康阈值（浮点误差内等值视为未超过）.
 
@@ -173,7 +185,7 @@ def decide_actions(
     # 「持续偏高 → 换 fp8」仍用均值，因为那条要看的是长期占用而非此刻。
     gpu_utils = [r.gpu_utilization for r in telemetry]
     consecutive_low = _trailing_streak(
-        windows, gpu_utils, lambda v: v < GPU_UTIL_LOW_THRESHOLD
+        windows, gpu_utils, lambda v: _below_ratio_threshold(v, GPU_UTIL_LOW_THRESHOLD)
     )
     total_oom = sum(r.oom_count for r in telemetry)
     # OOM 是瞬时事件：只有最近窗口内的 OOM 才值得现在改配置。全程累计会让十几窗
@@ -389,8 +401,8 @@ def decide_actions(
         # ——实测：8 个窗口里仅第 5 个窗口 GPU 95%、其余与最后 3 个违反窗口都是
         # 45%，全程 max 口径给出 scale_replicas（副本 1→2，成本翻倍），
         # 按违反窗口判定则应降 max_num_seqs。
-        gpu_saturated = (
-            max(gpu_utils[-itl_violations:]) > GPU_UTIL_HIGH_THRESHOLD
+        gpu_saturated = _above_ratio_threshold(
+            max(gpu_utils[-itl_violations:]), GPU_UTIL_HIGH_THRESHOLD
         )
         if not gpu_saturated and _can_adjust_batch(plan):
             candidates.append(
