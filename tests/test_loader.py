@@ -54,6 +54,40 @@ class TestLoadYaml:
             load_yaml(p)
         assert str(p) in str(exc_info.value)
 
+    def test_invalid_yaml_timestamp_value_reports_path(self, tmp_path):
+        """回归: 非法日期标量在 safe_load 构造阶段抛 ValueError，而非 YAMLError.
+
+        此前只捕获 yaml.YAMLError，CLI 最终只打印「month must be in 1..12」，
+        既没有「解析 YAML 失败」也没有文件路径，用户无从定位是哪份配置写错了日期。
+        """
+        p = tmp_path / "bad_date.yaml"
+        p.write_text("max_model_len: 2024-13-45\n", encoding="utf-8")
+        with pytest.raises(InputLoadError, match="解析 YAML 失败") as exc_info:
+            load_yaml(p)
+        assert str(p) in str(exc_info.value)
+
+    def test_invalid_yaml_timestamp_key_reports_path(self, tmp_path):
+        """回归: 重复键检测阶段构造非法日期键同样抛 ValueError，须转为 InputLoadError."""
+        p = tmp_path / "bad_date_key.yaml"
+        p.write_text("2024-02-30: value\n", encoding="utf-8")
+        with pytest.raises(InputLoadError, match="解析 YAML 失败") as exc_info:
+            load_yaml(p)
+        assert str(p) in str(exc_info.value)
+
+    def test_invalid_explicit_int_scalar_reports_path(self, tmp_path):
+        """回归: 显式 !!int 非法值在构造阶段抛 ValueError，须转为 InputLoadError."""
+        p = tmp_path / "bad_int.yaml"
+        p.write_text("a: !!int abc\n", encoding="utf-8")
+        with pytest.raises(InputLoadError, match="解析 YAML 失败") as exc_info:
+            load_yaml(p)
+        assert str(p) in str(exc_info.value)
+
+    def test_valid_yaml_timestamp_still_loads(self, tmp_path):
+        """对照: 合法日期标量不应被上述包装误拒."""
+        p = tmp_path / "good_date.yaml"
+        p.write_text("release_date: 2024-02-29\n", encoding="utf-8")
+        assert load_yaml(p)["release_date"].isoformat() == "2024-02-29"
+
 
 class TestLoadJsonl:
     """JSONL 加载容错."""

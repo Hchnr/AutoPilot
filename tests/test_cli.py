@@ -3101,6 +3101,28 @@ class TestCliErrors:
         assert "gpu_pools 不能为空" in result.output
         assert "Traceback" not in result.output
 
+    def test_invalid_yaml_date_reports_file_path(self, tmp_path):
+        """回归: YAML 中的非法日期标量应报「解析 YAML 失败」并带文件路径.
+
+        此前 PyYAML 构造阶段抛出的 ValueError 未被包装，CLI 只输出
+        「Error: month must be in 1..12」，丢掉了文件路径与错误上下文。
+        """
+        model_path = tmp_path / "bad_model.yaml"
+        model_path.write_text(
+            (EXAMPLES / "model.yaml").read_text(encoding="utf-8").replace(
+                "max_model_len: 32768", "max_model_len: 2024-13-45"
+            ),
+            encoding="utf-8",
+        )
+
+        args = _plan_args(str(tmp_path / "plan"))
+        args[args.index("--model") + 1] = str(model_path)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code != 0
+        assert "解析 YAML 失败" in result.output
+        assert str(model_path) in result.output
+        assert "Traceback" not in result.output
+
     def test_empty_candidate_space_gets_actionable_hint(self, tmp_path):
         """回归: 精度无交集导致一个组合都没枚举到时，报错要指向输入而非 SLO.
 

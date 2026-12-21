@@ -246,7 +246,12 @@ def load_yaml(path: str | Path) -> dict:
         raise InputLoadError(
             f"YAML 顶层应为映射(dict): {path} (实际 {type(node).__name__})"
         )
-    dups = _walk_yaml_node(node, yaml.SafeLoader(""))
+    try:
+        dups = _walk_yaml_node(node, yaml.SafeLoader(""))
+    except (yaml.YAMLError, ValueError) as e:
+        # 构造阶段除 ConstructorError 外，非法日期/显式 !!int 等标量解析会抛
+        # ValueError（如 2024-13-45）；不包装会丢失文件路径与 YAML 上下文。
+        raise InputLoadError(f"解析 YAML 失败: {path}: {e}") from e
     if dups:
         shown = "、".join(dups[:3])
         extra = f"（共 {len(dups)} 处）" if len(dups) > 3 else ""
@@ -255,10 +260,10 @@ def load_yaml(path: str | Path) -> dict:
         )
     try:
         data = yaml.safe_load(text)
-    except yaml.YAMLError as e:
+    except (yaml.YAMLError, ValueError) as e:
         # compose 阶段只做语法解析；未知/自定义标签（如 ``!custom``）要到
         # safe_load 的 constructor 阶段才会抛 ConstructorError（同属 YAMLError），
-        # 不在这里包装会作为裸 traceback 泄漏给用户。
+        # 非法日期等标量构造会抛 ValueError，不在这里包装会泄漏裸 traceback。
         raise InputLoadError(f"解析 YAML 失败: {path}: {e}") from e
     assert isinstance(data, dict)  # 顶层 MappingNode 已确认
     return data
