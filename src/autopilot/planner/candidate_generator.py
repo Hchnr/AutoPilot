@@ -511,7 +511,14 @@ def _required_replicas_by_capacity(
     # 吞吐字段在 RuntimeProfile 上有 gt=0 校验，二者恒为正
     decode_ratio = workload.peak_rps * workload.output_tokens_p50 / decode_capacity
     prefill_ratio = workload.peak_rps * workload.input_tokens_p90 / prefill_capacity
-    needed = math.ceil(max(decode_ratio, prefill_ratio) / (1.0 - min_headroom))
+    needed_value = max(decode_ratio, prefill_ratio) / (1.0 - min_headroom)
+    # 浮点连除在整数边界上可能略微向上偏（2.1 / 0.7 = 3.0000000000000004），
+    # 直接 ceil 会凭空多算一个副本（成本 +33%）。容差内吸附到整数再取整。
+    if math.isclose(
+        needed_value, round(needed_value), rel_tol=1e-12, abs_tol=1e-9
+    ):
+        needed_value = float(round(needed_value))
+    needed = math.ceil(needed_value)
     return max(needed, 1)
 
 

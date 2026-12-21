@@ -578,6 +578,90 @@ class TestReplicasSizedByCapacityDemand:
             == 4
         )
 
+    def test_integer_capacity_boundary_does_not_add_extra_replica(
+        self, model, cluster, backends
+    ):
+        """回归: 容量反推副本数恰为整数时，浮点误差不得多买一个副本.
+
+        decode 需求 25.2 rps × 300 token = 7560 token/s、单副本能力 3600、
+        min_headroom=0.3，数学上 2.1 / 0.7 = 3 副本恰好达标；浮点算出
+        3.0000000000000004，旧实现 ceil 成 4 副本（成本 +33%）。
+        """
+        from autopilot.models import ProfilesConfig, RuntimeProfile
+
+        profiles = ProfilesConfig(
+            profiles=[
+                RuntimeProfile(
+                    gpu_type="H800-80GB",
+                    backend="vllm",
+                    precision="bf16",
+                    tp=2,
+                    maximum_prefill_tokens_per_second=24000,
+                    maximum_decode_tokens_per_second=3600,
+                    base_ttft_ms=150,
+                    base_itl_ms=18,
+                )
+            ]
+        )
+        base_workload = WorkloadSummary(
+            input_tokens_p50=300,
+            input_tokens_p90=300,
+            input_tokens_p99=400,
+            output_tokens_p50=300,
+            output_tokens_p90=400,
+            output_tokens_p99=500,
+            avg_rps=25.2,
+            peak_rps=25.2,
+            burst_ratio=1.0,
+            prefix_reuse_rate=0.7,
+            total_requests=500,
+            requests_with_prefix=400,
+            estimated_concurrency=8.0,
+            is_prefill_heavy=False,
+            is_latency_sensitive=True,
+            has_time_pattern=False,
+        )
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                p95_ttft_ms=800,
+                p95_itl_ms=45,
+                minimum_capacity_headroom=0.3,
+                maximum_gpu_count=8,
+            ),
+        )
+        lookup = ProfileLookup(profiles=profiles)
+
+        def target_replicas(workload: WorkloadSummary) -> int:
+            candidates = generate_candidates(
+                model,
+                cluster,
+                backends,
+                workload,
+                MemoryEstimator(model=model),
+                slo,
+                lookup,
+            )
+            targets = [
+                c
+                for c in candidates
+                if c.gpu_pool == "h800"
+                and c.backend == "vllm"
+                and c.precision == "bf16"
+                and c.tensor_parallel == 2
+                and c.pipeline_parallel == 1
+            ]
+            assert targets
+            return targets[0].replicas
+
+        assert target_replicas(base_workload) == 3
+
+        # 对照：需求小幅抬高到 25.3 rps，理论 3.012 副本，必须取 4
+        above = base_workload.model_copy(
+            update={"avg_rps": 25.3, "peak_rps": 25.3}
+        )
+        assert target_replicas(above) == 4
+
 
 class TestProfileRuntimeOverhead:
     """回归: 运行时开销应取 profile 的 runtime_memory_overhead_gb，而非固定默认 7GB.
