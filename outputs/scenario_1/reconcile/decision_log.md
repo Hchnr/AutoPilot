@@ -5,8 +5,8 @@
 - Windows analyzed: 6
 - TTFT: avg=908ms, max=1100ms, trend=increasing
 - ITL: avg=40ms, max=43ms, trend=stable
-- GPU utilization: avg=83%, max=90%
-- KV cache utilization: avg=86%, max=92%
+- GPU utilization: avg=83.17%, max=90%
+- KV cache utilization: avg=85.83%, max=92%
 - Queue depth: avg=17.5, max=25, trend=increasing
 - Request rate: avg=17.67, max=21.00
 - OOM events: 0, error rate: 0.0020

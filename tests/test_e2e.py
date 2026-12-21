@@ -747,7 +747,7 @@ class TestErrorRateAlongsideAction:
         assert result.analysis_summary["error_rate_elevated"] is True
         log = (recon_out / "decision_log.md").read_text(encoding="utf-8")
         assert "## Unresolved Signals" in log
-        assert "Elevated error rate (37.0%)" in log
+        assert "Elevated error rate (37%)." in log
 
 
 class TestMemoryDetailsReportsPP:

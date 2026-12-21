@@ -827,6 +827,57 @@ class TestReconcileReporter:
         assert "20-window average stays at 4.5%" in report
         assert "5%, above the 5%" not in report
 
+    def test_remaining_report_percentages_keep_precision(self):
+        """回归: 报告其余比例展示也曾用 :.0% / :.1% 截断小数.
+
+        GPU/KV 原始指标、Elevated error rate（5.04% 曾印成 5.0%）、KV 无手段
+        与上升（90.04% 曾印成 90%）、缩容被 KV 压制、容量余量塌陷都可能把
+        刚越线的数值舍入成阈值本身；现统一走 format_percent。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 20,
+                "gpu_utilization": {"avg": 0.2504, "max": 0.3004},
+                "kv_cache_utilization": {"avg": 0.9004, "max": 0.986},
+                "error_rate_elevated": True,
+                "errors": {"avg_error_rate": 0.0504},
+                "kv_high_unactionable": True,
+                "kv_high_rising": {
+                    "latest_kv": 0.9004,
+                    "avg_kv": 0.8404,
+                    "windows": 20,
+                    "windows_above_high": 1,
+                },
+                "low_util_blocked_by_kv": {
+                    "latest_kv": 0.9004,
+                    "avg_kv": 0.9312,
+                    "replicas": 2,
+                    "projected_kv": 0.5004,
+                    "windows": 6,
+                },
+                "scale_down_capacity_shortfall": {
+                    "planned_headroom": 0.2004,
+                    "replicas": 2,
+                    "target_replicas": 1,
+                    "projected_headroom": 0.2004,
+                    "minimum_headroom": 0.2004,
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "- GPU utilization: avg=25.04%, max=30.04%" in report
+        assert "- KV cache utilization: avg=90.04%, max=98.6%" in report
+        assert "Elevated error rate (5.04%)." in report
+        assert "Elevated error rate (5.0%)" not in report
+        assert "KV cache utilization high (90.04%)" in report
+        assert "latest window (90.04%) but not yet on average (84.04%" in report
+        assert "KV cache is at 90.04% (avg 93.12%)" in report
+        assert "roughly 50.04% of the KV budget" in report
+        assert "with 20.04% headroom at 2 replica(s)" in report
+        assert "would leave 20.04% (minimum 20.04%)" in report
+
     def test_load_beyond_plan_with_action_does_not_deny_change(self):
         """回归: 同周期已有动作时，报告不得再说「没有任何配置变更是合理的」.
 
@@ -884,7 +935,7 @@ class TestReconcileReporter:
         )
         report = generate_reconcile_report(result)
         assert "Plan input is out of date" in report
-        assert "Elevated error rate (30.0%)" in report
+        assert "Elevated error rate (30%)." in report
         # 错误率提示里「延迟与 SLO 正常」的前提已被 plan 过期推翻
         assert "Latency and SLO metrics are within bounds" not in report
 
@@ -1197,7 +1248,7 @@ class TestReconcileReporter:
         report = generate_reconcile_report(result)
         assert "Action 1: adjust_max_num_seqs" in report
         assert "## Unresolved Signals" in report
-        assert "Elevated error rate (37.0%)" in report
+        assert "Elevated error rate (37%)." in report
         assert "will not fix requests that fail" in report
         # 有动作时不能再写「延迟与 SLO 正常」——那个前提不成立
         assert "Latency and SLO metrics are within bounds" not in report
@@ -1401,7 +1452,7 @@ class TestReconcileReporter:
             },
         )
         report = generate_reconcile_report(result)
-        assert "Elevated error rate (37.0%)" in report
+        assert "Elevated error rate (37%)." in report
         assert "TTFT SLO violated for 2 consecutive" in report
         # 前提不成立时不能声称延迟指标在界内
         assert "Latency and SLO metrics are within bounds" not in report

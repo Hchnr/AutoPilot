@@ -92,14 +92,14 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
         if "gpu_utilization" in analysis:
             gpu = analysis["gpu_utilization"]
             lines.append(
-                f"- GPU utilization: avg={gpu.get('avg', 0):.0%}, "
-                f"max={gpu.get('max', 0):.0%}"
+                f"- GPU utilization: avg={format_percent(gpu.get('avg', 0))}, "
+                f"max={format_percent(gpu.get('max', 0))}"
             )
         if "kv_cache_utilization" in analysis:
             kv = analysis["kv_cache_utilization"]
             lines.append(
-                f"- KV cache utilization: avg={kv.get('avg', 0):.0%}, "
-                f"max={kv.get('max', 0):.0%}"
+                f"- KV cache utilization: avg={format_percent(kv.get('avg', 0))}, "
+                f"max={format_percent(kv.get('max', 0))}"
             )
         if "queue_depth" in analysis:
             qd = analysis["queue_depth"]
@@ -416,7 +416,7 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         err = analysis.get("errors", {}).get("avg_error_rate", 0)
         if has_actions:
             notes.append(
-                f"**Elevated error rate ({err:.1%}).** The action above only addresses "
+                f"**Elevated error rate ({format_percent(err)}).** The action above only addresses "
                 "the latency/SLO signal; it will not fix requests that fail. Error "
                 "rates this high usually indicate application or upstream faults — "
                 "investigate manually before treating this deployment as healthy.\n"
@@ -426,7 +426,7 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                 # 同周期还有延迟/容量信号（冷却期压制、未达阈值的违反、
                 # 无自动手段的容量风险）：不能声称「延迟与 SLO 正常」。
                 notes.append(
-                    f"**Elevated error rate ({err:.1%}).** Latency and SLO metrics "
+                    f"**Elevated error rate ({format_percent(err)}).** Latency and SLO metrics "
                     "are not the only problem here — other unresolved signals are "
                     "listed in this report. No automated configuration change is "
                     "recommended (high error rates usually indicate application or "
@@ -435,7 +435,7 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                 )
             else:
                 notes.append(
-                    f"**Elevated error rate ({err:.1%}).** Latency and SLO metrics are "
+                    f"**Elevated error rate ({format_percent(err)}).** Latency and SLO metrics are "
                     "within bounds, but the error rate is abnormal. No automated "
                     "configuration change is recommended (high error rates usually "
                     "indicate application or upstream faults); investigate manually. "
@@ -467,7 +467,7 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                 "per-GPU memory (or a bigger pool)."
             )
         notes.append(
-            f"**KV cache utilization high ({kv_avg:.0%}) but no automated "
+            f"**KV cache utilization high ({format_percent(kv_avg)}) but no automated "
             "relief available.** The effective KV dtype is already the "
             "lowest-overhead option, so no automatic change can reduce "
             f"memory pressure. Watch capacity headroom; {remedy} This is not a "
@@ -521,10 +521,10 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             f"**Scale-down suppressed by KV cache pressure.** GPU utilization "
             f"stayed below the low-utilization threshold for "
             f"{blocked.get('windows', 0)} consecutive windows, but KV cache is at "
-            f"{blocked.get('latest_kv', 0):.0%} (avg {blocked.get('avg_kv', 0):.0%}). "
+            f"{format_percent(blocked.get('latest_kv', 0))} (avg {format_percent(blocked.get('avg_kv', 0))}). "
             f"Dropping from {blocked.get('replicas', 0)} to "
             f"{max(blocked.get('replicas', 0) - 1, 1)} replica(s) would put roughly "
-            f"{blocked.get('projected_kv', 0):.0%} of the KV budget on a single "
+            f"{format_percent(blocked.get('projected_kv', 0))} of the KV budget on a single "
             "replica, so the cost saving is deferred: reduce max_num_seqs or move "
             "to a larger-memory pool first. This is not a statement that the "
             "deployment is healthy.\n"
@@ -538,11 +538,11 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         notes.append(
             f"**Scale-down drops capacity headroom below the declared minimum.** "
             f"The plan met `minimum_capacity_headroom` with "
-            f"{shortfall.get('planned_headroom', 0):.0%} headroom at "
+            f"{format_percent(shortfall.get('planned_headroom', 0))} headroom at "
             f"{shortfall.get('replicas', 0)} replica(s); the same planned traffic on "
             f"{shortfall.get('target_replicas', 0)} replica(s) would leave "
-            f"{shortfall.get('projected_headroom', 0):.0%} (minimum "
-            f"{shortfall.get('minimum_headroom', 0):.0%}). The scale-down above is "
+            f"{format_percent(shortfall.get('projected_headroom', 0))} (minimum "
+            f"{format_percent(shortfall.get('minimum_headroom', 0))}). The scale-down above is "
             "justified by the observed load, but if traffic returns to the planned "
             "peak this footprint will not hold: re-run `plan` with the observed "
             "traffic before treating the smaller shape as correctly sized.\n"
@@ -604,8 +604,8 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         # 的判断），也绝不能输出「在可接受范围内」——同屏的 max 已经写着越线了。
         notes.append(
             f"**KV cache utilization crossed the high watermark in the latest "
-            f"window ({rising.get('latest_kv', 0):.0%}) but not yet on average "
-            f"({rising.get('avg_kv', 0):.0%} over {rising.get('windows', 0)} "
+            f"window ({format_percent(rising.get('latest_kv', 0))}) but not yet on average "
+            f"({format_percent(rising.get('avg_kv', 0))} over {rising.get('windows', 0)} "
             f"window(s), {rising.get('windows_above_high', 0)} of them above it).** "
             "Switching KV dtype is only recommended once the pressure is sustained, "
             "so no automated change is made this cycle — but do not read this as a "
