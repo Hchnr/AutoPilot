@@ -802,6 +802,50 @@ class TestPrefixCacheRationale:
         assert "复用率仅 19.96%(需 >30%)" in reason
         assert "覆盖率仅 30%" not in reason
 
+    def test_low_reuse_only_keeps_precision_below_threshold(self):
+        """回归: 覆盖率达标但复用率 29.996% 曾被印成「复用率仅 30%(需 >30%)」。
+
+        复用率单独不达标时走独立分支，此前未传 reference，结果与被比较的 30%
+        阈值完全相同却仍称「仅」，读者无法看出为何关闭 Prefix Cache。对照恰好
+        等于 30% 的边界值保持简洁显示 30%（仍不满足 >30%）。
+        """
+        from autopilot.planner.scorer import _disabled_prefix_cache_reason
+
+        workload = self._workload(
+            total_requests=1000,
+            requests_with_prefix=800,
+            prefix_reuse_rate=0.29996,
+        )
+        reason = _disabled_prefix_cache_reason(workload)
+        assert "复用率仅 29.996%(需 >30%)" in reason
+        assert "覆盖率" not in reason
+
+        boundary = _disabled_prefix_cache_reason(
+            self._workload(
+                total_requests=1000,
+                requests_with_prefix=800,
+                prefix_reuse_rate=0.3,
+            )
+        )
+        assert "复用率仅 30%(需 >30%)" in boundary
+
+    def test_both_low_keeps_reuse_precision_below_threshold(self):
+        """回归: 覆盖率与复用率同时不达标时，复用率 29.996% 曾被印成 30%。
+
+        对照覆盖率 29.996% 已经保留精度（上轮修复），同一句中复用率仍丢精度，
+        造成「29.996%(需 >30%)、复用率仅 30%(需 >30%)」的自相矛盾展示。
+        """
+        from autopilot.planner.scorer import _disabled_prefix_cache_reason
+
+        workload = self._workload(
+            total_requests=10000,
+            requests_with_prefix=2999,
+            prefix_reuse_rate=0.29996,
+        )
+        reason = _disabled_prefix_cache_reason(workload)
+        assert "覆盖率仅 29.99%(需 >30%)" in reason
+        assert "复用率仅 29.996%(需 >30%)" in reason
+
     def test_low_coverage_cited_when_reuse_ok(self):
         """验证: 复用率达标但覆盖率不足时，理由指向覆盖率而非复用率。
 
