@@ -2166,6 +2166,47 @@ class TestBooleanNotCoercedToNumbers:
                 communication_penalty={"nvlink": 1.0, "pcie": 1.35},
             )
 
+    def test_backend_list_bool_rejected_and_real_bool_feature_accepted(self, tmp_path):
+        from autopilot.loader import load_backends
+
+        base = (
+            "backends:\n  vllm:\n    supported_precisions: [bf16]\n"
+            "    supported_kv_cache_dtypes: [auto]\n"
+            "    tp_values: [true]\n    pp_values: [1]\n"
+            "    features:\n      prefix_cache: true\n"
+        )
+        p = tmp_path / "backends.yaml"
+        p.write_text(base)
+        with pytest.raises(InputLoadError, match=r"tp_values.*不接受布尔值"):
+            load_backends(p)
+        # 对照: 列表中的合法整数与真正的 bool feature 仍正常加载
+        p.write_text(base.replace("tp_values: [true]", "tp_values: [1]"))
+        cfg = load_backends(p)
+        assert cfg.backends["vllm"].tp_values == [1]
+        assert cfg.backends["vllm"].features == {"prefix_cache": True}
+
+    def test_profile_communication_penalty_bool_rejected(self, tmp_path):
+        from autopilot.loader import load_profiles
+
+        base = (
+            "profiles:\n  - gpu_type: H800-80GB\n    backend: vllm\n"
+            "    precision: bf16\n    tp: 1\n"
+            "    maximum_prefill_tokens_per_second: 1000\n"
+            "    maximum_decode_tokens_per_second: 100\n"
+            "    base_ttft_ms: 100\n    base_itl_ms: 10\n"
+            "    runtime_memory_overhead_gb: 7\n"
+            "    communication_penalty:\n      nvlink: true\n      pcie: 1.35\n"
+        )
+        p = tmp_path / "profiles.yaml"
+        p.write_text(base)
+        with pytest.raises(
+            InputLoadError, match=r"communication_penalty.*不接受布尔值"
+        ):
+            load_profiles(p)
+        # 对照: 合法浮点惩罚因子正常加载
+        p.write_text(base.replace("nvlink: true", "nvlink: 1.0"))
+        assert load_profiles(p).profiles[0].communication_penalty["nvlink"] == 1.0
+
 
 class TestNaiveTimestamps:
     """无时区后缀的时间戳按 UTC 处理."""
