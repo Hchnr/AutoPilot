@@ -1599,6 +1599,14 @@ class TestErrorRateHealth:
         )
         assert "consecutive streak above the threshold: 1 window(s)" in error_report
         assert "1 of them above the threshold" not in error_report
+        # 括号必须成对：旧文案把 \"(still below threshold).**\" 的前括号删掉后
+        # 留下了孤立的右括号（...3%; consecutive streak ... window(s)).**），
+        # 渲染为 \"window(s)).**\"。对照 KV rising 段同样有完整的括号包裹。
+        assert (
+            "(consecutive streak above the threshold: 1 window(s)).** "
+            "Averaging historically clean windows"
+        ) in error_report
+        assert "window(s)).** Averaging historically clean windows" in error_report
 
     def test_kv_sustained_high_is_not_double_labelled(self):
         """对照: 全程 92% 均值本身已偏高，走 unactionable 分支，不加 rising 标记."""
