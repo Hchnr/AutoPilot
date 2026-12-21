@@ -59,6 +59,7 @@ _ASSERTED_THRESHOLD_ORIGINS = ("snapshot_assumed", "default")
 #: reconcile_state.json 读不出窗口时的中文说明（取值见 reconciler/state.py）
 _STATE_IGNORED_TEXT = {
     "unreadable": "文件不是合法的 UTF-8 JSON，可能被截断或按其他编码写回",
+    "duplicate_key": "JSON 中存在重复键（解析时会静默取最后一个值，无法确定哪个是真实记录）",
     "not_a_dict": "JSON 顶层不是对象",
     "missing_field": "缺少 last_action_window 字段",
     "invalid_window": "last_action_window 不是整数",

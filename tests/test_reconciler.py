@@ -20,6 +20,7 @@ from autopilot.reconciler.decision_engine import (
 )
 from autopilot.reconciler.safeguards import SafeguardEngine
 from autopilot.reconciler.state import (
+    STATE_IGNORED_DUPLICATE_KEY,
     STATE_IGNORED_INVALID_WINDOW,
     STATE_IGNORED_MISSING_FIELD,
     STATE_IGNORED_NOT_A_DICT,
@@ -2422,6 +2423,30 @@ class TestReconcileStateLoading:
         """非 UTF-8 状态文件同样归为 unreadable，而不是当成「没有历史」."""
         (tmp_path / "reconcile_state.json").write_bytes(b"\xff\xfe\x00\x01")
         assert load_state(tmp_path).ignored_reason == STATE_IGNORED_UNREADABLE
+
+    def test_load_state_rejects_duplicate_keys(self, tmp_path):
+        """回归: 状态 JSON 重复键不得静默 last-wins.
+
+        json.loads 默认保留最后一个同名键：手动合并/回滚状态文件留下
+        ``{"last_action_window": 12345, "last_action_window": 12346}`` 时，
+        解析会悄悄选中后一个窗口——若它是过期值，冷却期长度/是否生效全部错位，
+        而产物看起来像一份正常历史。重复键应作为不可用状态披露。
+        """
+        state_path = tmp_path / "reconcile_state.json"
+        state_path.write_text(
+            '{"last_action_window": 12345, "last_action_window": 12346}',
+            encoding="utf-8",
+        )
+        snapshot = load_state(tmp_path)
+        assert snapshot.last_action_window is None
+        assert snapshot.ignored_reason == STATE_IGNORED_DUPLICATE_KEY
+        assert load_last_action_window(tmp_path) is None
+        # 对照: 无重复键的正常状态仍正常读取
+        state_path.write_text(
+            '{"last_action_window": 12345, "last_action_timestamp": "2026-06-20T10:00:00Z"}',
+            encoding="utf-8",
+        )
+        assert load_state(tmp_path) == StateSnapshot(last_action_window=12345)
 
 
 class TestWindowStateParsing:

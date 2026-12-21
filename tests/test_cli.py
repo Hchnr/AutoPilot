@@ -2998,6 +2998,36 @@ class TestCli:
         assert fresh.exit_code == 0, fresh.output
         assert "无法使用" not in fresh.output
 
+    def test_duplicate_key_state_file_warns_duplicate_instead_of_last_wins(
+        self, tmp_path
+    ):
+        """回归: 状态文件重复键须明确告警，不得静默采用最后一个窗口."""
+        plan, telemetry = self._write_plan(
+            tmp_path, slo_snapshot=self._SNAPSHOT, itl_ms=40
+        )
+        out = tmp_path / "recon"
+        out.mkdir()
+        (out / "reconcile_state.json").write_text(
+            '{"last_action_window": 12345, "last_action_window": 12346}',
+            encoding="utf-8",
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(out),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "reconcile_state.json 无法使用" in result.output
+        assert "JSON 中存在重复键" in result.output
+        assert "冷却期不生效" in result.output
+
 
 class TestCliErrors:
     """CLI 输入错误处理."""

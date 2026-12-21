@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 899 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 901 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -495,6 +495,7 @@ python -m mypy  # 类型检查门禁
 | `test_rising_counts_are_consecutive_streaks_not_total_windows`（test_reconciler）括号回归 | 回归：上轮把错误率 rising 文案从「avg 3%，仍低于阈值).**」改写为「avg 3%; consecutive streak ... window(s)).**」时删掉了前括号却留下孤立右括号，decision_log 渲染出 `window(s)).**` 的语法残缺。现改为 `avg 3% (consecutive streak above the threshold: N window(s)).**`，并新增精确括号断言（反向验证旧文案失败）；对照 KV rising 段同样成对括号 |
 | `TestBooleanNotCoercedToNumbers`（test_loader） | 回归：Pydantic 宽松模式把 YAML/JSON 布尔值静默转成 0/1 数值——telemetry 的 `error_rate: true` 变成 100% 错误率、`oom_count: true` 变成 1 次 OOM、`p95_ttft_ms: true` 变成 1ms；plan 的 `replicas: true` 变成单副本；SLO `maximum_gpu_count: true` 变成 1，直接触发/抑制 reconcile 动作并扭曲容量结论。现所有外部输入模型继承 `StrictInputModel`，字段注解不允许 bool 时拒绝布尔值（含 loader 带路径的 `InputLoadError`）；对照合法布尔开关（`enable_prefix_cache: true`）与数值边界 0/1 仍正常加载 |
 | `test_backend_list_bool_rejected_and_real_bool_feature_accepted` / `test_profile_communication_penalty_bool_rejected`（test_loader）嵌套容器回归 | 回归：上轮 `StrictInputModel` 只检查顶层字段值，容器内的布尔值仍被宽松转换：backends 的 `tp_values: [true]` 静默变成 `[1]`、profiles 的 `communication_penalty: {nvlink: true}` 变成 `1.0`，与顶层布尔转数字同源。现按字段注解递归检查 list/dict/union 元素（注解显式允许 bool 的 `dict[str, bool]` feature 不受影响）；对照合法整数列表与浮点惩罚因子正常加载 |
+| `test_load_state_rejects_duplicate_keys`（test_reconciler）/ `test_duplicate_key_state_file_warns_duplicate_instead_of_last_wins`（test_cli） | 回归：`reconcile_state.json` 出现重复键时 `json.loads` 静默 last-wins，例如 `{"last_action_window": 12345, "last_action_window": 12346}` 会悄悄选中后者，导致冷却期错位且产物看似正常历史。现用 `object_pairs_hook` 拒绝重复键并归为 `duplicate_key`，CLI 明确披露「JSON 中存在重复键…冷却期不生效」；对照正常状态文件仍正常读取 |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。

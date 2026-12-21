@@ -30,9 +30,23 @@ def window_index(timestamp: str) -> int:
 #: 「无状态文件」是首次运行的正常情况，没有原因；文件存在却解析不出窗口说明
 #: 它被截断/改写，丢掉的是防震荡历史，必须让产物说出这一点。
 STATE_IGNORED_UNREADABLE = "unreadable"
+STATE_IGNORED_DUPLICATE_KEY = "duplicate_key"
 STATE_IGNORED_NOT_A_DICT = "not_a_dict"
 STATE_IGNORED_MISSING_FIELD = "missing_field"
 STATE_IGNORED_INVALID_WINDOW = "invalid_window"
+
+
+class _DuplicateKeyError(ValueError):
+    """状态 JSON 出现重复键（json.loads 默认静默取最后一个值）."""
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateKeyError(f"重复键: {key}")
+        result[key] = value
+    return result
 
 
 @dataclass(frozen=True)
@@ -56,7 +70,11 @@ def load_state(output_dir: str | Path) -> StateSnapshot:
     if not path.exists():
         return StateSnapshot()
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(
+            path.read_text(encoding="utf-8"), object_pairs_hook=_reject_duplicate_keys
+        )
+    except _DuplicateKeyError:
+        return StateSnapshot(ignored_reason=STATE_IGNORED_DUPLICATE_KEY)
     except (json.JSONDecodeError, OSError, UnicodeDecodeError):
         return StateSnapshot(ignored_reason=STATE_IGNORED_UNREADABLE)
     if not isinstance(data, dict):
