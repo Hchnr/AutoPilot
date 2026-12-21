@@ -56,6 +56,22 @@ def combined_quality_retention(precision: str, kv_dtype: str) -> float:
     ) * KV_DTYPE_QUALITY_RETENTION.get(effective_kv_dtype, 1.0)
 
 
+def quality_retention_meets(
+    precision: str, kv_dtype: str, minimum_required: float
+) -> bool:
+    """合并质量保持率是否满足最低要求（恰等于阈值时的浮点噪声视为满足）.
+
+    例：int4 权重 + int4 KV 理论保持率 0.96 × 0.995 = 0.9552，浮点乘积为
+    0.9551999999999999，严格 ``<`` 会把等值合法的候选/切换误判为违反约束。
+    """
+    retention = combined_quality_retention(precision, kv_dtype)
+    if retention >= minimum_required:
+        return True
+    return math.isclose(
+        retention, minimum_required, rel_tol=1e-12, abs_tol=1e-15
+    )
+
+
 def _resolve_profile(
     profile_lookup: ProfileLookup | None,
     gpu_type: str,
@@ -318,12 +334,10 @@ def generate_candidates(
                             # auto 跟随权重精度，因此 fp8 权重 + auto 与显式 fp8 KV
                             # 是同一份物理配置，必须按相同保持率判定，否则显式
                             # fp8 因 0.995×0.998 被剪、auto 却按 0.995 放行。
-                            quality_retention = combined_quality_retention(
-                                precision, kv_dtype
-                            )
-                            if (
-                                quality_retention
-                                < constraints.minimum_quality_retention
+                            if not quality_retention_meets(
+                                precision,
+                                kv_dtype,
+                                constraints.minimum_quality_retention,
                             ):
                                 if diagnostics is not None:
                                     diagnostics.skipped_quality += 1

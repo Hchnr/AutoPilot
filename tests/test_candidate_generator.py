@@ -953,6 +953,15 @@ class TestQualityRetentionPruning:
     def test_bf16_always_kept(self):
         assert self._precisions_for(["bf16"], 0.99) == ["bf16"]
 
+    def test_int4_combined_retention_exact_threshold_kept(self):
+        """回归: int4 权重 + auto(int4) KV 合并保持率理论 0.96×0.995=0.9552.
+
+        浮点乘积 0.9551999999999999 会被严格 ``<`` 误判为低于 0.9552 阈值而剪掉
+        候选；等值应放行。对照阈值 0.9553 严格高于理论上限仍应剔除。
+        """
+        assert self._precisions_for(["int4"], 0.9552) == ["int4"]
+        assert self._precisions_for(["int4"], 0.9553) == []
+
     def _candidates_for_kv_dtype(self, kv_dtypes, min_retention):
         model = self._model(["fp8"])
         backends = BackendsConfig.from_dict(

@@ -16,6 +16,7 @@ from autopilot.models.telemetry import TelemetryRecord
 from autopilot.planner.candidate_generator import (
     MIN_MAX_NUM_SEQS,
     combined_quality_retention,
+    quality_retention_meets,
 )
 from autopilot.reconciler.safeguards import SafeguardEngine
 from autopilot.reconciler.state import window_index
@@ -452,7 +453,9 @@ def decide_actions(
                 if constraints is not None
                 else None
             )
-            if min_quality is not None and min_quality > fp8_retention:
+            if min_quality is not None and not quality_retention_meets(
+                plan.precision, "fp8", min_quality
+            ):
                 analysis["kv_dtype_quality_blocked"] = {
                     "minimum_quality_retention": min_quality,
                     "fp8_quality_retention": fp8_retention,
@@ -844,8 +847,8 @@ def _memory_relief_action(
         constraints.minimum_quality_retention if constraints is not None else None
     )
     fp8_target_retention = combined_quality_retention(plan.precision, "fp8")
-    quality_allows_fp8 = (
-        min_quality is None or min_quality <= fp8_target_retention
+    quality_allows_fp8 = min_quality is None or quality_retention_meets(
+        plan.precision, "fp8", min_quality
     )
     if current_kv_bytes > _FP8_KV_BYTES and quality_allows_fp8:
         return ReconcileAction(

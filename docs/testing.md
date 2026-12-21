@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 929 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 931 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -505,6 +505,7 @@ python -m mypy  # 类型检查门禁
 | `test_integer_capacity_boundary_does_not_add_extra_replica`（test_candidate_generator） | 回归：容量反推副本数用 `ceil(ratio / (1 - min_headroom))` 未吸附浮点噪声：decode 需求 2.1 倍能力、`min_headroom=0.3` 时理论 `2.1/0.7=3` 副本恰好达标，浮点 `3.0000000000000004` 被 `ceil` 成 4 副本（成本 +33%）。现对整数边界 `isclose` 吸附后再取整；需求抬到 25.3 rps（理论 3.012 副本）仍取 4 |
 | `test_queue_waves_integer_boundary_float_edge`（test_scorer） | 回归：延迟估算 `queue_waves = ceil(每副本并发 / max_num_seqs)` 未吸附浮点噪声：峰值并发 16.000000000000004、批次上限 16 时算出 1.0000000000000002 被判 2 轮排队，TTFT 从 440ms 翻倍到 880ms，满足 500ms SLO 的唯一候选被误淘汰。现对整数边界 `isclose` 吸附后 `ceil`；并发真为 16.5（2 轮）且池无余量加副本时仍淘汰 |
 | `test_concurrency_estimate_exact_multiple_does_not_add_extra_replica`（test_candidate_generator） | 回归：`_estimate_replicas` 用 `int(needed / max_num_seqs) + 1` 估算并发副本数，恰为整数倍时凭空多 1 副本：并发 20 × headroom 1.2 × burst 1.25 = 30 = `max_num_seqs`，理论 1 副本达标却被算成 2 副本（成本 ×2）。现吸附整数边界后 `ceil`；burst 1.3（需求 31.2/30=1.04）仍取 2 |
+| `test_int4_combined_retention_exact_threshold_kept` / `test_quality_constraint_exact_retention_boundary_allows_fp8_switch`（test_candidate_generator / test_reconciler） | 回归：质量保持率由常数相乘得到，`0.96×0.995=0.9551999999999999` 对十进制阈值 0.9552、`0.96×0.998=0.9580799999999999` 对 0.95808 严格比较会误判低于阈值：planner 会剪掉等值合法的 int4 候选，reconcile 会拦截等值合法的切 fp8 KV 并披露 blocked。现统一走 `quality_retention_meets`（`isclose` 容差）；阈值真高 0.9553 / 0.95809 仍分别剔除与拦截 |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。

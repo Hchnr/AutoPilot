@@ -1336,6 +1336,33 @@ class TestDecisionPriority:
             "fp8_quality_retention"
         ] == pytest.approx(0.98802)
 
+    def test_quality_constraint_exact_retention_boundary_allows_fp8_switch(self):
+        """回归: int4 权重切 fp8 KV 的合并保持率 0.96×0.998=0.95808 等值放行.
+
+        浮点乘积为 0.9580799999999999，旧实现严格 ``min_quality > retain``
+        会把阈值恰设 0.95808 的合法切换误拦并披露 blocked。
+        """
+        plan = _build_plan(precision="int4", kv_cache_dtype="fp16")
+        telemetry = _make_telemetry(count=1, kv_util=0.92)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(minimum_quality_retention=0.95808)
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert len(actions) == 1
+        assert actions[0].action == "change_kv_cache_dtype"
+        assert "kv_dtype_quality_blocked" not in analysis
+
+        # 对照：阈值略高（0.95809，远超浮点误差）时必须拦截并披露
+        strict = SloConstraints(minimum_quality_retention=0.95809)
+        telemetry_strict = _make_telemetry(count=1, kv_util=0.92)
+        analysis_strict = analyze_telemetry(telemetry_strict)
+        actions_strict = decide_actions(
+            plan, telemetry_strict, analysis_strict, constraints=strict
+        )
+        assert all(a.action != "change_kv_cache_dtype" for a in actions_strict)
+        assert analysis_strict["kv_dtype_quality_blocked"][
+            "minimum_quality_retention"
+        ] == 0.95809
+
 
 class TestErrorRateHealth:
     """错误率健康判定：延迟正常但错误率高时不得声称部署健康."""
