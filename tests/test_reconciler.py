@@ -2123,6 +2123,49 @@ class TestErrorRateHealth:
         assert [action.action for action in tp_actions] == ["change_gpu_pool"]
         assert "observed KV cache utilization 50.04%" in tp_actions[0].reason
 
+    def test_tp_halving_overflow_reason_keeps_precision_near_half(self):
+        """回归: 刚越过 50% 显存溢出线时，理由不得把实测值舍入成 50%.
+
+        实测 KV 均值 0.50000001（远超 1e-12 容差、会判 TP 减半溢出），旧文案
+        打印 "observed KV cache utilization 50%" 同时声称 "would not fit"，
+        读者按 50% 翻倍只有 100% 无法理解为何放不下。plan 估算占用路径同理。
+        """
+        plan = _build_plan("bf16", "auto").model_copy(
+            update={
+                "gpu_pool_capacity": 8,
+                "estimated_peak_memory_per_gpu_gb": 32.0,
+                "estimated_memory_headroom": 0.6,
+            }
+        )
+        base = _make_telemetry(count=3, ttft=920, gpu_util=0.85)
+        loaded = [
+            record.model_copy(update={"queue_depth": qd})
+            for record, qd in zip(base, [2, 8, 14], strict=True)
+        ]
+        observed = [
+            record.model_copy(update={"kv_cache_utilization": 0.50000001})
+            for record in loaded
+        ]
+        observed_actions = decide_actions(
+            plan, observed, analyze_telemetry(observed)
+        )
+        assert [action.action for action in observed_actions] == ["change_gpu_pool"]
+        assert "50.000001%" in observed_actions[0].reason
+        assert "utilization 50%" not in observed_actions[0].reason
+
+        plan_estimate = plan.model_copy(
+            update={"estimated_memory_headroom": 0.49999999}
+        )
+        low_kv = [
+            record.model_copy(update={"kv_cache_utilization": 0.10})
+            for record in loaded
+        ]
+        estimate_actions = decide_actions(
+            plan_estimate, low_kv, analyze_telemetry(low_kv)
+        )
+        assert [action.action for action in estimate_actions] == ["change_gpu_pool"]
+        assert "50.000001% used (plan estimate)" in estimate_actions[0].reason
+
     def test_plan_over_capacity_disclosed_even_when_metrics_healthy(self):
         """回归: plan 自身超出 GPU 上限时，健康指标不得被报成「可接受」.
 

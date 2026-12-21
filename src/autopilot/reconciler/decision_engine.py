@@ -945,12 +945,18 @@ def _tp_halving_overflows_memory(
     必然 OOM 的建议。
     """
     if kv_utilization is not None and _above_ratio_threshold(kv_utilization, 0.5):
-        return True, f"observed KV cache utilization {_format_percent(kv_utilization)}"
+        return True, (
+            "observed KV cache utilization "
+            f"{_format_percent(kv_utilization, reference=0.5)}"
+        )
     if plan.estimated_peak_memory_per_gpu_gb <= 0:
         return False, ""
     used_ratio = 1.0 - plan.estimated_memory_headroom
     if _above_ratio_threshold(used_ratio, 0.5):
-        return True, f"per-GPU memory already {_format_percent(used_ratio)} used (plan estimate)"
+        return True, (
+            f"per-GPU memory already {_format_percent(used_ratio, reference=0.5)} "
+            "used (plan estimate)"
+        )
     return False, ""
 
 
