@@ -530,5 +530,10 @@ def _estimate_replicas(
     needed_capacity = workload.estimated_concurrency * (1 + headroom)
     # 考虑突发
     needed_capacity *= workload.burst_ratio
-    replicas = int(needed_capacity / max_num_seqs) + 1
+    needed_value = needed_capacity / max_num_seqs
+    # 需求恰为单副本并发整数倍时（如 20×1.2×1.25 = 30 = max_num_seqs），
+    # int(x)+1 会凭空多算一个副本（成本翻倍）；吸附整数后向上取整。
+    if math.isclose(needed_value, round(needed_value), rel_tol=1e-12, abs_tol=1e-9):
+        needed_value = float(round(needed_value))
+    replicas = math.ceil(needed_value)
     return max(replicas, 1)

@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 928 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 929 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -504,6 +504,7 @@ python -m mypy  # 类型检查门禁
 | `test_itl_slo_boundary_float_edge_not_rejected` / `test_capacity_headroom_boundary_float_edge_not_rejected`（test_scorer） | 回归：评分器对延迟 SLO 与容量余量下限用严格 `>`/`<`，未设浮点容差：base_itl=24ms × PCIe 惩罚 1.35 浮点得 `32.400000000000006` 超过 32.4ms 阈值、decode 余量 `0.19999999999999996` 低于 0.20 下限，数学上恰好达标的唯一候选被误淘汰，工具报「无法生成任何可行部署方案」。现统一走 `_within_limit` / `_at_least`（含 `_fit_replicas_to_latency` 与两处淘汰判定），阈值真正收紧（32.39ms / 0.2001）时仍淘汰 |
 | `test_integer_capacity_boundary_does_not_add_extra_replica`（test_candidate_generator） | 回归：容量反推副本数用 `ceil(ratio / (1 - min_headroom))` 未吸附浮点噪声：decode 需求 2.1 倍能力、`min_headroom=0.3` 时理论 `2.1/0.7=3` 副本恰好达标，浮点 `3.0000000000000004` 被 `ceil` 成 4 副本（成本 +33%）。现对整数边界 `isclose` 吸附后再取整；需求抬到 25.3 rps（理论 3.012 副本）仍取 4 |
 | `test_queue_waves_integer_boundary_float_edge`（test_scorer） | 回归：延迟估算 `queue_waves = ceil(每副本并发 / max_num_seqs)` 未吸附浮点噪声：峰值并发 16.000000000000004、批次上限 16 时算出 1.0000000000000002 被判 2 轮排队，TTFT 从 440ms 翻倍到 880ms，满足 500ms SLO 的唯一候选被误淘汰。现对整数边界 `isclose` 吸附后 `ceil`；并发真为 16.5（2 轮）且池无余量加副本时仍淘汰 |
+| `test_concurrency_estimate_exact_multiple_does_not_add_extra_replica`（test_candidate_generator） | 回归：`_estimate_replicas` 用 `int(needed / max_num_seqs) + 1` 估算并发副本数，恰为整数倍时凭空多 1 副本：并发 20 × headroom 1.2 × burst 1.25 = 30 = `max_num_seqs`，理论 1 副本达标却被算成 2 副本（成本 ×2）。现吸附整数边界后 `ceil`；burst 1.3（需求 31.2/30=1.04）仍取 2 |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。

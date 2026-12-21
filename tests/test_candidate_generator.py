@@ -662,6 +662,80 @@ class TestReplicasSizedByCapacityDemand:
         )
         assert target_replicas(above) == 4
 
+    def test_concurrency_estimate_exact_multiple_does_not_add_extra_replica(
+        self, model, cluster, backends, measured_profiles, slo
+    ):
+        """回归: 并发口径需求恰为 max_num_seqs 整数倍时，不得多算一个副本.
+
+        并发 20、headroom 0.2、burst 1.25 → 需求并发 30；max_num_seqs 决策为
+        int(20×1.5)=30，理论 1 个副本恰好覆盖并满足余量。旧实现用 int(x)+1
+        把 30/30=1 算成 2 个副本，成本凭空翻倍。
+        """
+        workload = WorkloadSummary(
+            input_tokens_p50=2000,
+            input_tokens_p90=3000,
+            input_tokens_p99=4000,
+            output_tokens_p50=300,
+            output_tokens_p90=400,
+            output_tokens_p99=500,
+            avg_rps=0.8,
+            peak_rps=1.0,
+            burst_ratio=1.25,
+            prefix_reuse_rate=0.7,
+            total_requests=500,
+            requests_with_prefix=400,
+            estimated_concurrency=20.0,
+            is_prefill_heavy=True,
+            is_latency_sensitive=True,
+            has_time_pattern=False,
+        )
+        lookup = ProfileLookup(profiles=measured_profiles)
+        candidates = generate_candidates(
+            model,
+            cluster,
+            backends,
+            workload,
+            MemoryEstimator(model=model),
+            slo,
+            lookup,
+        )
+        targets = [
+            c
+            for c in candidates
+            if c.gpu_pool == "h800"
+            and c.backend == "vllm"
+            and c.precision == "bf16"
+            and c.tensor_parallel == 4
+            and c.pipeline_parallel == 1
+        ]
+        assert targets
+        assert all(c.replicas == 1 for c in targets)
+
+        # 对照：burst 1.3 时需求并发 31.2/30=1.04 → 必须 2 副本
+        above = workload.model_copy(
+            update={"avg_rps": 0.8, "peak_rps": 1.04, "burst_ratio": 1.3}
+        )
+        candidates = generate_candidates(
+            model,
+            cluster,
+            backends,
+            above,
+            MemoryEstimator(model=model),
+            slo,
+            lookup,
+        )
+        targets = [
+            c
+            for c in candidates
+            if c.gpu_pool == "h800"
+            and c.backend == "vllm"
+            and c.precision == "bf16"
+            and c.tensor_parallel == 4
+            and c.pipeline_parallel == 1
+        ]
+        assert targets
+        assert all(c.replicas == 2 for c in targets)
+
 
 class TestProfileRuntimeOverhead:
     """回归: 运行时开销应取 profile 的 runtime_memory_overhead_gb，而非固定默认 7GB.
