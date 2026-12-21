@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 824 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 825 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -305,6 +305,7 @@ python -m mypy  # 类型检查门禁
 | `test_declared_end_to_end_budget_violation_keeps_precision`（test_reporter）| 回归：e2e=12285.3995ms、预算 12285.2ms 时告警曾被 `:.0f` 印成「12285ms > 12285.2ms」，看起来没有超额；共享 `format_number` 现让越线行保留所需小数（场景输出 8237.12/64429.49/47895.01ms），整数值仍简洁，既有 12285ms 对照不变 |
 | `test_plan_e2e_warning_keeps_precision_when_budget_rounds_to_same_ms`（test_cli）+ `test_end_to_end_formula_is_reproducible_with_fractional_operands`（test_reporter）| 回归：推算 e2e 在摘要行与 CLI 仍按 `:.0f` 取整——预算设为 8237ms 时终端打印「8237ms 已超过 … p99_e2e_ms=8237ms」自相矛盾，报告摘要 8237ms 与下一行越线告警 8237.12ms 也不一致；现两处共用 `format_number`，场景产物摘要同步为 8237.12/64429.49/47895.01ms，公式复算误差 < 0.005ms，整数值（12285ms）对照保持不变 |
 | `test_unaddressed_latency_notice_keeps_boundary_precision`（test_cli）+ `test_unaddressed_latency_report_keeps_boundary_precision`（test_reconciler）| 回归：未处置延迟告警的 `latest_ms`/`threshold_ms` 与报告 TTFT/ITL 汇总行曾按 `:.0f` 取整——实测 800.4ms 超过 800ms 阈值会印成「800ms > 阈值 800ms」，且同一报告写 `TTFT max=800ms`；现统一 `format_number`，越线行显示 `latest 800.4ms vs the 800ms limit`，场景一汇总行保留 908.33/39.83ms，整数值不变 |
+| `test_p95_latency_line_keeps_boundary_precision_against_slo`（test_reporter）| 回归：`Estimated Latency` 的 P95 TTFT/ITL 曾按 `:.0f` 取整，估算 799.6ms 对 SLO 799.7ms（能通过严格过滤）被印成「800ms (SLO: 799.7ms)」，看起来越线；现改用 `format_number`，场景产物变为 285.12/158.39/277.41ms（ITL 16.3ms），与公式操作数一致 |
 | `test_reconcile_low_util_with_historical_oom_not_called_current_pressure`（test_cli）| 回归：CLI 端到端 20 窗仅第 3 窗 OOM 2 次、GPU 5%、副本 1，旧输出同时出现「最近 5 窗无 OOM」与「本周期存在显存压力」；现输出「无法进一步缩容」与历史 OOM 提示，且不含「本周期存在显存压力」 |
 | `test_scale_up_at_budget_treats_zero_memory_headroom_as_full`（test_reconciler）| 回归：plan 快照 `peak=80GB / headroom=0.0`（峰值等于单卡显存，合法 100% 占用）且观测 KV 30%、池 8 卡已满时，旧代码把 `headroom <= 0` 当旧产物缺字段而返回 `change_tp 4→2`（减半后需 160GB 必然 OOM）；现仅以 `peak <= 0` 标记缺失，判否并改建议 `change_gpu_pool`，理由含 "per-GPU memory already 100% used (plan estimate)" 与 "would not fit"；旧产物（peak=0）对照仍保留 `change_tp` |
 

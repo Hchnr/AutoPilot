@@ -329,10 +329,12 @@ def generate_plan_report(
     # Estimated Latency
     lines.append("## Estimated Latency\n")
     lines.append(
-        f"- P95 TTFT: {plan.estimated_p95_ttft_ms:.0f}ms (SLO: {slo.constraints.p95_ttft_ms}ms)"
+        f"- P95 TTFT: {format_number(plan.estimated_p95_ttft_ms)}ms "
+        f"(SLO: {slo.constraints.p95_ttft_ms}ms)"
     )
     lines.append(
-        f"- P95 ITL: {plan.estimated_p95_itl_ms:.0f}ms (SLO: {slo.constraints.p95_itl_ms}ms)"
+        f"- P95 ITL: {format_number(plan.estimated_p95_itl_ms)}ms "
+        f"(SLO: {slo.constraints.p95_itl_ms}ms)"
     )
     # 端到端延迟 = 首 token 等待 + 其余 token 的间隔之和。SLO 里声明的
     # p99_e2e_ms 从不参与候选过滤，此前的报告也没有任何一行提及它，于是运维会

@@ -324,6 +324,25 @@ class TestPlanReporter:
         recomputed = float(ttft) + float(itl) * float(tokens)
         assert abs(recomputed - float(shown_result)) < 0.005, (line, recomputed)
 
+    def test_p95_latency_line_keeps_boundary_precision_against_slo(self):
+        """回归: 估算值通过 SLO 过滤后，报告行取整不得让它看起来越线.
+
+        estimated_p95_ttft=799.6ms、SLO=799.7ms 能通过严格比较，旧报告用 :.0f
+        印成「800ms (SLO: 799.7ms)」——数字明显超过上限却被写成通过；ITL 同理
+        （44.96ms 印成 45ms 对 45.0ms 上限）。两行现与公式和越线告警同用
+        format_number，能看出来 799.6 < 799.7、44.96 < 45。
+        """
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(p95_ttft_ms=799.7, p95_itl_ms=45.0),
+        )
+        plan = _plan(estimated_p95_ttft_ms=799.6, estimated_p95_itl_ms=44.96)
+        report = self._render(plan, slo=slo)
+        assert "P95 TTFT: 799.6ms (SLO: 799.7ms)" in report
+        assert "P95 ITL: 44.96ms (SLO: 45.0ms)" in report
+        assert "P95 TTFT: 800ms" not in report
+        assert "P95 ITL: 45ms" not in report
+
     def test_declared_end_to_end_budget_violation_flagged(self):
         """回归: 显式声明的 p99_e2e_ms 被方案超出时必须告警，而不是沉默."""
         slo = SloConfig(

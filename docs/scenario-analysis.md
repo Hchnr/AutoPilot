@@ -35,8 +35,8 @@
 | max_num_seqs | 16 | 16 | 16 |
 | KV Cache Dtype | auto (fp8) | auto (fp8) | auto (fp8) |
 | 预估单卡显存 | 17.7 GB | 17.3 GB | 19.5 GB |
-| 预估 TTFT | 285ms | 155ms | 277ms |
-| 预估 ITL | 16ms | 16ms | 16ms |
+| 预估 TTFT | 285.12ms | 158.39ms | 277.41ms |
+| 预估 ITL | 16ms | 16.3ms | 16ms |
 | 每小时成本 | $14.0 | $14.0 | $14.0 |
 | 容量余量 | 92.2% | 88.0% | 96.3% |
 
