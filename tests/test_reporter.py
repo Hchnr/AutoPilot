@@ -334,6 +334,24 @@ class TestPlanReporter:
         assert "12285ms > p99_e2e_ms = 8000.0ms" in report
         assert "only enforces P95 TTFT and P95 ITL" in report
 
+    def test_declared_end_to_end_budget_violation_keeps_precision(self):
+        """回归: 越过 P99 预算的估算值不得被 :.0f 舍入回阈值本身.
+
+        e2e=12285.3995ms、预算 12285.2ms 时旧告警写「12285ms > p99_e2e_ms =
+        12285.2ms」——读者看到的数字明明小于预算却被告知超额。现在越线行用
+        format_number 保留小数，能看出 12285.4 > 12285.2；整数值 12285 仍保
+        持简洁（既有 8000.0ms 对照不受影响）。
+        """
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                p95_ttft_ms=800, p95_itl_ms=45, p99_e2e_ms=12285.2
+            ),
+        )
+        report = self._render(_plan(estimated_p95_itl_ms=15.0005), slo=slo)
+        assert "12285.4ms > p99_e2e_ms = 12285.2ms" in report
+        assert "12285ms > p99_e2e_ms" not in report
+
     def test_p99_warning_drops_add_replicas_when_pool_is_full(self):
         """回归: 方案吃满池容量时，不能还建议「加副本」.
 

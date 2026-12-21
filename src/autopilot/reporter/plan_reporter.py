@@ -4,7 +4,7 @@ from autopilot.analyzer.workload import (
     ASSUMED_DECODE_MS_PER_TOKEN,
     ASSUMED_PREFILL_MS_PER_TOKEN,
 )
-from autopilot.formatting import format_percent
+from autopilot.formatting import format_number, format_percent
 from autopilot.models import (
     BackendsConfig,
     DeploymentPlan,
@@ -372,7 +372,7 @@ def generate_plan_report(
             )
         lines.append(
             "- ⚠️ **Estimated end-to-end latency exceeds the declared P99 budget**: "
-            f"{e2e_p99_ms:.0f}ms > p99_e2e_ms = {slo.constraints.p99_e2e_ms}ms. "
+            f"{format_number(e2e_p99_ms)}ms > p99_e2e_ms = {slo.constraints.p99_e2e_ms}ms. "
             "AutoPilot only enforces P95 TTFT and P95 ITL when choosing a plan, so this "
             "plan passes every checked constraint while still missing the end-to-end "
             f"budget. {remedy}"

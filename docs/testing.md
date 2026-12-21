@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 820 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 821 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -302,6 +302,7 @@ python -m mypy  # 类型检查门禁
 | `test_recent_oom_phrase_covers_oom_window_across_gap`（test_reconciler）| 回归：窗口 16 有 OOM、窗口 20 干净且中间缺窗时，旧实现写「1 event in the last 1 window」（最后一窗其实是干净的）；现「最近 N 窗内有 OOM」的 N 会拉长到覆盖实际计入的 OOM 窗口（封顶 5），仍保留末尾连续观测覆盖口径用于历史 OOM 的「无 OOM」声明 |
 | `test_non_finite_metric_rejected` / `test_reconcile_load_rejects_nan_headroom`（test_loader）| 回归：DeploymentPlan 是唯一未禁用非有限数值的输入模型，plan 里 `estimated_capacity_headroom: .nan` 可静默读入，导致 `> 0` 恒为假、缩容时跳过容量余量塌陷投影；现 `allow_inf_nan=False` 对 score/成本/延迟/两类余量拒绝 NaN/±Inf，有限值对照正常加载 |
 | `test_overflowing_param_count_rejected_at_load`（test_loader）| 回归：`"9"*400` 与 `"1"+"0"*300` 能通过参数量正则并加载（前者 float 成 inf，后者 ×1e9 溢出），直到读取 `param_count` 才裸 `OverflowError`；现要求解析值与 ×1e9 换算均有限，加载期拒绝，405B 合法对照仍可解析 |
+| `test_declared_end_to_end_budget_violation_keeps_precision`（test_reporter）| 回归：e2e=12285.3995ms、预算 12285.2ms 时告警曾被 `:.0f` 印成「12285ms > 12285.2ms」，看起来没有超额；共享 `format_number` 现让越线行保留所需小数（场景输出 8237.12/64429.49/47895.01ms），整数值仍简洁，既有 12285ms 对照不变 |
 | `test_reconcile_low_util_with_historical_oom_not_called_current_pressure`（test_cli）| 回归：CLI 端到端 20 窗仅第 3 窗 OOM 2 次、GPU 5%、副本 1，旧输出同时出现「最近 5 窗无 OOM」与「本周期存在显存压力」；现输出「无法进一步缩容」与历史 OOM 提示，且不含「本周期存在显存压力」 |
 | `test_scale_up_at_budget_treats_zero_memory_headroom_as_full`（test_reconciler）| 回归：plan 快照 `peak=80GB / headroom=0.0`（峰值等于单卡显存，合法 100% 占用）且观测 KV 30%、池 8 卡已满时，旧代码把 `headroom <= 0` 当旧产物缺字段而返回 `change_tp 4→2`（减半后需 160GB 必然 OOM）；现仅以 `peak <= 0` 标记缺失，判否并改建议 `change_gpu_pool`，理由含 "per-GPU memory already 100% used (plan estimate)" 与 "would not fit"；旧产物（peak=0）对照仍保留 `change_tp` |
 
