@@ -279,7 +279,7 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
     )
     if p99_context > model_spec.max_model_len:
         click.echo(
-            f"⚠️ 本次 trace 的 P99 输入 + P99 输出 = {p99_context:.0f} token 已超过 "
+            f"⚠️ 本次 trace 的 P99 输入 + P99 输出 = {format_number(p99_context)} token 已超过 "
             f"max_model_len={model_spec.max_model_len}：超出窗口的请求在后端会被截断或"
             "直接拒绝，推荐的延迟 / 吞吐 / 显存只对装得下的那部分流量成立（KV 按 "
             "max_model_len 封顶算）；上线前请先量超长请求占比，或提高 max_model_len"

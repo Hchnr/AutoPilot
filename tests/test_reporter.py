@@ -251,6 +251,23 @@ class TestPlanReporter:
         # _workload(): P99 input 5000 + P99 output 800 = 5800 > 4096
         assert "P99 input + P99 output = 5800 tokens > max_model_len = 4096" in report
 
+    def test_oversized_context_boundary_keeps_precision(self):
+        """回归: 上下文只超出窗口 0.01 token 时，告警不得写成两个相等的数.
+
+        百分位线性插值会产生小数（如 P99 输入 4095.01 + 输出 1 = 4096.01），
+        旧报告用 :.0f 印成「4096 tokens > max_model_len = 4096」，看起来并未越界。
+        """
+        ctx_model = _model().model_copy(update={"max_model_len": 4096})
+        workload = _workload().model_copy(
+            update={"input_tokens_p99": 4095.01, "output_tokens_p99": 1.0}
+        )
+        result = PlanResult(recommended=_plan(), alternatives=[], memory_details={})
+        report = generate_plan_report(
+            result, workload, _slo(), ctx_model, _backends()
+        )
+        assert "P99 input + P99 output = 4096.01 tokens > max_model_len = 4096" in report
+        assert "P99 input + P99 output = 4096 tokens > max_model_len = 4096" not in report
+
     def test_normal_context_has_no_oversize_warning(self):
         """对照: 装得下的流量不得出现该告警，避免噪声."""
         report = self._render(_plan())

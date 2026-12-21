@@ -580,6 +580,47 @@ class TestCli:
         assert "max_model_len=4096" in result.output
         assert "只对装得下的那部分流量成立" in result.output
 
+    def test_plan_context_boundary_warning_keeps_precision(self, tmp_path):
+        """回归: 仅超出窗口 0.01 token 时，终端不得打印「4096 token 已超过 4096」."""
+        model_text = (EXAMPLES / "model.yaml").read_text(encoding="utf-8")
+        model_path = tmp_path / "model.yaml"
+        model_path.write_text(
+            model_text.replace("max_model_len: 32768", "max_model_len: 4096"),
+            encoding="utf-8",
+        )
+        slo_text = (EXAMPLES / "slo.yaml").read_text(encoding="utf-8")
+        slo_path = tmp_path / "slo.yaml"
+        slo_path.write_text(
+            slo_text.replace("p95_ttft_ms: 800", "p95_ttft_ms: 5000"),
+            encoding="utf-8",
+        )
+        # 100 条请求下 P99 线性插值落在第 98、99 位之间：4095 + 0.01 = 4095.01，
+        # 输出恒为 1 token，合计 4096.01，刚越 4096 窗口
+        traffic = tmp_path / "traffic.jsonl"
+        traffic.write_text(
+            "\n".join(
+                json.dumps(
+                    {
+                        "timestamp_ms": 1735732800000 + i * 800,
+                        "input_tokens": 4096 if i == 99 else 4095,
+                        "output_tokens": 1,
+                    }
+                )
+                for i in range(100)
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        args = _plan_args(str(tmp_path / "plan"))
+        args[args.index("--model") + 1] = str(model_path)
+        args[args.index("--slo") + 1] = str(slo_path)
+        args[args.index("--traffic") + 1] = str(traffic)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        assert "P99 输入 + P99 输出 = 4096.01 token" in result.output
+        assert "max_model_len=4096" in result.output
+        assert "= 4096 token 已超过" not in result.output
+
     def test_plan_no_context_warning_when_trace_fits_window(self, tmp_path):
         """对照: 示例 trace 装得下窗口时不得出现该告警."""
         result = CliRunner().invoke(main, _plan_args(str(tmp_path / "plan")))

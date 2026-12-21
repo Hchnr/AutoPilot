@@ -56,7 +56,7 @@ kv_total = kv_per_token × max_num_seqs × context_length
 
 其中 `context_length` 设为 `min(input_p99 + output_p99, max_model_len)`。
 
-取 `min` 的另一半后果同样要写明：当 `input_p99 + output_p99 > max_model_len` 时，超窗请求在后端会被截断或直接拒绝，方案的延迟 / 吞吐 / 显存只对「装得下」的那部分流量成立。plan 报告与 `plan` 终端摘要都会点名这一条（`P99 输入 + P99 输出 = 5000 token 已超过 max_model_len=4096 …`）——它比任何 SLO 超出都更根本：SLO 说的是慢，这条说的是跑不完。
+取 `min` 的另一半后果同样要写明：当 `input_p99 + output_p99 > max_model_len` 时，超窗请求在后端会被截断或直接拒绝，方案的延迟 / 吞吐 / 显存只对「装得下」的那部分流量成立。plan 报告与 `plan` 终端摘要都会点名这一条（`P99 输入 + P99 输出 = 5000 token 已超过 max_model_len=4096 …`；数值保留必要小数，4096.01 不会取整成 4096 而看不出越界）——它比任何 SLO 超出都更根本：SLO 说的是慢，这条说的是跑不完。
 
 > 这个 `context_length` 决定了「峰值显存」到底是什么：它是**观测负载下的峰值**，不是最坏情况的上界。同一方案在接近 `max_model_len` 的请求下，单序列 KV 会比假设值大好几倍。因此方案记录 `kv_sizing_context_tokens`，plan 报告在 `## Memory Estimation` 写出这个数字，并在它小于窗口长度时显式告警「显存余量不是最坏情况上界」，`## Unverified Assumptions` 同步声明这条口径——只给「每 token 多少字节」和「峰值 56.5 GB、余量 29%」而省略上下文长度，等于把典型值当上界读。`plan` 的终端摘要同样打印「显存余量 77.8% 不是最坏情况上界：它按 5465 token/序列 估算…约为假设值的 6.0 倍…几条并发的长上下文请求就能吃光余量并 OOM」——这一条尤其不能只留在报告里，因为规划侧藏起来的正是 reconcile 侧的第一优先级信号（OOM 会直接触发降并发）。
 

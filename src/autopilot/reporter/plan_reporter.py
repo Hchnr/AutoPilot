@@ -136,7 +136,7 @@ def generate_plan_report(
     if p99_context > model.max_model_len:
         lines.append(
             "- ⚠️ **Part of the trace exceeds the model context window**: P99 input + "
-            f"P99 output = {p99_context:.0f} tokens > max_model_len = "
+            f"P99 output = {format_number(p99_context)} tokens > max_model_len = "
             f"{model.max_model_len}. Requests longer than the window cannot be served in "
             "one pass (the backend truncates or rejects them), so the latency, throughput "
             "and KV-cache sizing below only describe the requests that fit — the KV "
