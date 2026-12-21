@@ -2254,6 +2254,44 @@ class TestCli:
         assert "显存压力" in result.output
         assert "如需节省成本请人工评估更换更小的 GPU 池" not in result.output
 
+    def test_reconcile_low_util_with_historical_oom_not_called_current_pressure(
+        self, tmp_path
+    ):
+        """回归: 仅在开头窗口出现过的历史 OOM 不得被说成「本周期存在显存压力」."""
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T{10 + i * 5 // 60:02d}:{i * 5 % 60:02d}:00Z", '
+                '"request_rate": 1.0, "queue_depth": 0, '
+                '"p95_ttft_ms": 100, "p95_itl_ms": 10, '
+                '"gpu_utilization": 0.05, "kv_cache_utilization": 0.10, '
+                f'"oom_count": {2 if i == 2 else 0}, "error_rate": 0.001'
+                "}"
+                for i in range(20)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "无法进一步缩容" in result.output
+        assert "如需节省成本请人工评估更换更小的 GPU 池" in result.output
+        assert "本周期存在显存压力" not in result.output
+        assert "本批窗口内曾发生 OOM" in result.output
+
     def test_verbose_flag_adjusts_log_level(self, tmp_path):
         """-vv 时日志级别为 DEBUG（覆盖 verbose 分支）."""
         result = CliRunner().invoke(main, ["-vv", *_plan_args(str(tmp_path / "p"))])

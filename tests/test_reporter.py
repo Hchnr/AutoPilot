@@ -1229,6 +1229,36 @@ class TestReconcileReporter:
         assert "evaluate a smaller/cheaper GPU pool manually" not in report
         assert "No action needed" not in report
 
+    def test_historical_oom_is_not_current_memory_pressure(self):
+        """回归: 早已恢复的历史 OOM 不得把低利用率提示改写成「本周期存在显存压力」.
+
+        实测 20 窗中仅第 3 窗 OOM 2 次（最近 5 窗无 OOM）、GPU 全程 10%、副本 1：
+        决策侧已把该 OOM 归为 oom_historical 并写明「最近 5 窗无 OOM、本次不据此
+        改配置」，旧输出层却按累计 total_oom 判定本周期存在显存压力，同一份报告
+        一边说近期无 OOM，一边说本周期有显存压力（OOM 或 KV 接近上限）。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 20,
+                "low_util_unactionable": True,
+                "errors": {"total_oom": 2},
+                "oom_historical": {
+                    "total_events": 2,
+                    "windows_since_last_oom": 15,
+                    "recent_window_count": 5,
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "already at a single replica" in report
+        assert "evaluate a smaller/cheaper GPU pool manually" in report
+        assert "OOM events occurred earlier" in report
+        assert "this cycle also shows memory pressure" not in report
+        assert "not advisable" not in report
+        assert "No action needed" not in report
+
     def test_kv_dtype_quality_blocked_not_reported_as_healthy(self):
         """回归: 切 fp8 被质量约束拦下时，decision_log 必须披露而非保持沉默.
 

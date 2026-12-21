@@ -11,6 +11,7 @@ from autopilot.orchestrator import plan_workflow, reconcile_workflow
 from autopilot.reconciler.decision_engine import (
     CONSECUTIVE_WINDOWS_SCALE_DOWN,
     CONSECUTIVE_WINDOWS_SCALE_UP,
+    has_active_memory_pressure,
 )
 from autopilot.reporter.plan_reporter import (
     assumed_constraints,
@@ -691,11 +692,7 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         # 此时再建议「换更小的池省钱」就是两条方向相反的换池建议。实测 OOM 12 次、
         # GPU 全程 10%、副本 1 时，CLI 上一行是 change_gpu_pool、下一行是「换更小的
         # GPU 池」，运维无法判断该往哪个方向换。
-        memory_pressure = bool(
-            summary.get("kv_high_unactionable")
-            or summary.get("kv_dtype_quality_blocked")
-            or summary.get("errors", {}).get("total_oom", 0)
-        )
+        memory_pressure = has_active_memory_pressure(summary)
         if memory_pressure:
             click.echo(
                 "⚠️ GPU 利用率持续偏低，但本周期存在显存压力（OOM 或 KV 接近上限）："

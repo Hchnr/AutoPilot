@@ -3,6 +3,7 @@
 from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 from autopilot.models.telemetry import ReconcileAction, ReconcileResult
 from autopilot.reconciler.analyzer import MIN_TREND_SAMPLES
+from autopilot.reconciler.decision_engine import has_active_memory_pressure
 
 # 阈值来源的可读名（与 orchestrator 写入的 slo_source 取值一一对应）
 SLO_SOURCE_LABELS = {
@@ -484,11 +485,7 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         # 显存的池**；此处若照旧写「换更小更便宜的池省钱」，同一屏就是两条方向
         # 相反、都指向换池的建议（实测 OOM 12 次 + GPU 10% 时，Action 1 的理由是
         # larger-memory GPU pool，Unresolved Signals 却说 smaller/cheaper）。
-        memory_pressure = bool(
-            analysis.get("kv_high_unactionable")
-            or analysis.get("kv_dtype_quality_blocked")
-            or analysis.get("errors", {}).get("total_oom", 0)
-        )
+        memory_pressure = has_active_memory_pressure(analysis)
         if memory_pressure:
             notes.append(
                 "**GPU utilization persistently low, but this cycle also shows "
