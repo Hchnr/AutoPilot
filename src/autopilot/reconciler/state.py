@@ -64,10 +64,13 @@ def load_state(output_dir: str | Path) -> StateSnapshot:
     value = data.get("last_action_window")
     if value is None:
         return StateSnapshot(ignored_reason=STATE_IGNORED_MISSING_FIELD)
-    try:
-        return StateSnapshot(last_action_window=int(value))
-    except (TypeError, ValueError):
+    # int(value) 会把 "12345"、12345.7、True/False 都悄悄转成整数：文档里「字段被
+    # 改成字符串/改类型」本应触发告警，静默接受会让被篡改的冷却历史看似有效
+    # （布尔 false→0 还会让冷却期直接失效）。JSON 整数解析出来就是 int，
+    # 无需宽进；不符合就按 invalid_window 丢弃并披露。
+    if isinstance(value, bool) or not isinstance(value, int):
         return StateSnapshot(ignored_reason=STATE_IGNORED_INVALID_WINDOW)
+    return StateSnapshot(last_action_window=value)
 
 
 def load_last_action_window(output_dir: str | Path) -> int | None:

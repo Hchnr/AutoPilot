@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 789 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 790 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -310,6 +310,7 @@ python -m mypy  # 类型检查门禁
 | `test_no_previous_action_allowed` | 无历史操作时允许操作 |
 | `test_single_action_per_cycle` | 同一周期第二个操作被拒绝 |
 | `test_load_state_distinguishes_missing_from_corrupt` / `test_load_state_marks_non_utf8_unreadable`（test_reconciler） | 回归：`load_state()` 对「无状态文件」返回空 `StateSnapshot`，对四种损坏形态（非法 JSON、顶层非对象、字段缺失、字段非整数）分别给出 `unreadable`/`not_a_dict`/`missing_field`/`invalid_window`，非 UTF-8 归为 `unreadable`——此前全部折叠成 `None`，与首次运行无法区分 |
+| `test_load_state_rejects_non_integer_window_types`（test_reconciler） | 回归：`last_action_window` 为数值字符串 `"12345"`、浮点 `12345.7`、布尔 `true/false` 或容器时，`int(value)` 曾静默转成整数（布尔 `false` 变窗口 0，冷却期直接失效）而不披露历史损坏；现仅接受 JSON 整数，其余归为 `invalid_window`，正常整数对照片仍通过 |
 | `test_corrupt_state_file_warns_instead_of_silently_dropping_cooldown`（test_cli） | 状态文件损坏时终端打印「reconcile_state.json 无法使用…冷却期不生效」，`decision_log.md` 写 `Cooldown history unreadable`；首次运行（无状态文件）零告警 |
 | `test_reconcile_discloses_unreadable_cooldown_state`（test_e2e） | 端到端：状态文件字段被改成字符串仍产出动作，`analysis_summary.state_ignored_reason == "invalid_window"` 且产物披露冷却不生效 |
 

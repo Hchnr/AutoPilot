@@ -2111,6 +2111,28 @@ class TestReconcileStateLoading:
             assert snapshot.last_action_window is None
             assert snapshot.ignored_reason == expected
 
+    def test_load_state_rejects_non_integer_window_types(self, tmp_path):
+        """回归: 数值字符串/浮点/布尔不是合法窗口，不得被 int() 悄悄转换.
+
+        ``{"last_action_window": "12345"}``、``12345.7``、``true``/``false``
+        在 JSON 里都不是整数，却被 ``int(value)`` 静默接受（布尔 false 还会
+        变成窗口 0，让冷却期直接失效）。文档承诺「字段被改成字符串/改类型」
+        会作为历史损坏披露，因此只接受 JSON 整数。
+        """
+        state_path = tmp_path / "reconcile_state.json"
+        for bad in ("12345", 12345.7, True, False, [], {}):
+            state_path.write_text(
+                json.dumps({"last_action_window": bad}), encoding="utf-8"
+            )
+            snapshot = load_state(tmp_path)
+            assert snapshot.last_action_window is None, bad
+            assert snapshot.ignored_reason == STATE_IGNORED_INVALID_WINDOW, bad
+        # 对照：正常整数仍被接受
+        state_path.write_text(
+            json.dumps({"last_action_window": 12345}), encoding="utf-8"
+        )
+        assert load_state(tmp_path) == StateSnapshot(last_action_window=12345)
+
     def test_load_state_marks_non_utf8_unreadable(self, tmp_path):
         """非 UTF-8 状态文件同样归为 unreadable，而不是当成「没有历史」."""
         (tmp_path / "reconcile_state.json").write_bytes(b"\xff\xfe\x00\x01")
