@@ -45,6 +45,15 @@ class TestLoadYaml:
         with pytest.raises(InputLoadError, match="解析 YAML 失败"):
             load_yaml(p)
 
+    def test_unsupported_yaml_tag_raises_input_load_error(self, tmp_path):
+        """回归: 未知/自定义标签在 safe_load 构造阶段抛 ConstructorError，
+        此前只包裹了 compose 阶段，会泄漏裸 traceback；应转为带路径的 InputLoadError."""
+        p = tmp_path / "custom_tag.yaml"
+        p.write_text("a: !custom value\n", encoding="utf-8")
+        with pytest.raises(InputLoadError, match="解析 YAML 失败") as exc_info:
+            load_yaml(p)
+        assert str(p) in str(exc_info.value)
+
 
 class TestLoadJsonl:
     """JSONL 加载容错."""

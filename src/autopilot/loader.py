@@ -232,7 +232,13 @@ def load_yaml(path: str | Path) -> dict:
         raise InputLoadError(
             f"YAML 存在重复键: {path}: {shown}{extra}；PyYAML 会静默取最后一个值，请删除重复项"
         )
-    data = yaml.safe_load(text)
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        # compose 阶段只做语法解析；未知/自定义标签（如 ``!custom``）要到
+        # safe_load 的 constructor 阶段才会抛 ConstructorError（同属 YAMLError），
+        # 不在这里包装会作为裸 traceback 泄漏给用户。
+        raise InputLoadError(f"解析 YAML 失败: {path}: {e}") from e
     assert isinstance(data, dict)  # 顶层 MappingNode 已确认
     return data
 
