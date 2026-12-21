@@ -1635,6 +1635,27 @@ class TestReconcileReporter:
         )
         assert "window (90.000001%) but not yet on average (89.999999% over" in report
 
+    def test_low_util_blocked_by_kv_message_keeps_precision_at_watermark(self):
+        """回归: 低负载缩容被 KV 拦下时，刚越线数值不得显示成阈值 90%."""
+        summary = {
+            "status": "analyzed",
+            "windows": 6,
+            "errors": {"total_oom": 0, "avg_error_rate": 0.0},
+            "low_util_blocked_by_kv": {
+                "windows": 6,
+                "replicas": 2,
+                "latest_kv": 0.90000001,
+                "avg_kv": 0.89999999,
+                "projected_kv": 1.79999998,
+            },
+        }
+        report = generate_reconcile_report(
+            ReconcileResult(actions=[], analysis_summary=summary)
+        )
+        assert (
+            "KV cache is at 90.000001% (avg 89.999999%)" in report
+        )
+
     def test_kv_high_unactionable_not_reported_as_healthy(self):
         """回归: KV 偏高但生效 dtype 已是最低占用时，不得声称「可接受范围」."""
         result = ReconcileResult(

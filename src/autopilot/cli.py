@@ -716,7 +716,8 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         # 成本信号与容量信号冲突：缩容会把单副本 KV 占用放大到 184%，执行即 OOM。
         click.echo(
             f"⚠️ GPU 利用率已连续 {blocked.get('windows', 0)} 个窗口偏低，但 KV cache 已到 "
-            f"{format_percent(blocked.get('latest_kv', 0))}（均值 {format_percent(blocked.get('avg_kv', 0))}）："
+            f"{format_percent(blocked.get('latest_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)}（均值 "
+            f"{format_percent(blocked.get('avg_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)}）："
             f"从 {blocked.get('replicas', 0)} 缩到 "
             f"{max(blocked.get('replicas', 0) - 1, 1)} 个副本会让单副本承担约 "
             f"{format_percent(blocked.get('projected_kv', 0))} 的 KV 预算，本次不缩容。"
