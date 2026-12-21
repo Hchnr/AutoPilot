@@ -493,10 +493,16 @@ def decide_actions(
         elif plan.replicas > 1:
             # 成本信号成立，但缩容会把 KV 占用推到危险区：显式记录抑制原因与
             # 投影占用（2→1、92% → 184%），供输出层说明「为什么这次不省钱」。
+            # 拦截条件取 latest 与 avg 任一越线，投影也必须基于两者较高者：
+            # 实测 10 窗里前 9 窗 KV 99%、最新一窗降到 40%（均值 93%）时仍因
+            # 均值越线而拦截，旧代码却拿最新 40% 投影成 80%——报告一边说
+            # 「越线导致不缩容」，一边给出 80% 的安全数字，读者无法理解为何
+            # 被拦（真实按均值投影是 186%）。
+            blocking_kv = max(kv_utils[-1], avg_kv)
             analysis["low_util_blocked_by_kv"] = {
                 "avg_kv": avg_kv,
                 "latest_kv": kv_utils[-1],
-                "projected_kv": kv_utils[-1] * plan.replicas / (plan.replicas - 1),
+                "projected_kv": blocking_kv * plan.replicas / (plan.replicas - 1),
                 "replicas": plan.replicas,
                 "windows": consecutive_low,
             }

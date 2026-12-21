@@ -1859,6 +1859,38 @@ class TestErrorRateHealth:
         assert blocked["projected_kv"] == pytest.approx(0.92 * 2 / 1)
         assert "low_util_unactionable" not in analysis
 
+    def test_kv_suppressed_scale_down_projects_from_blocking_average(self):
+        """回归: 拦截由均值触发时，投影不能拿较低的最新值算出「安全」数字.
+
+        10 窗中前 9 窗 KV 99%、最新一窗 40%（均值 93% > 90%，最新未越线），
+        缩容仍应被拦截；旧实现投影用最新值 40% × 2 = 80%（低于 90% 高水位），
+        报告一边说「KV 压力导致不缩容」，一边给出看似安全的 80%。投影必须
+        基于触发拦截的较高值（均值 93% → 186%）。
+        """
+        plan = _build_plan("int4", "int4")
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                request_rate=10.0,
+                queue_depth=5,
+                p95_ttft_ms=500,
+                p95_itl_ms=30,
+                gpu_utilization=0.15,
+                kv_cache_utilization=0.99 if i < 9 else 0.40,
+                oom_count=0,
+                error_rate=0.001,
+            )
+            for i in range(10)
+        ]
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert actions == []
+        blocked = analysis["low_util_blocked_by_kv"]
+        assert blocked["latest_kv"] == pytest.approx(0.40)
+        assert blocked["avg_kv"] > 0.90
+        assert blocked["projected_kv"] == pytest.approx(blocked["avg_kv"] * 2 / 1)
+        assert blocked["projected_kv"] > 0.90
+
     def test_scale_down_allowed_when_kv_has_headroom(self):
         """对照: KV 有余量时低利用照样缩容，抑制只针对 KV 高位."""
         plan = _build_plan("int4", "int4")
