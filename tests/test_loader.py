@@ -1467,6 +1467,89 @@ class TestDeploymentPlanDtypes:
         with pytest.raises(ValidationError):
             self._plan(**{field: bad})
 
+    @pytest.mark.parametrize(
+        ("field", "bad"),
+        [
+            ("estimated_hourly_cost", -0.01),
+            ("estimated_peak_memory_per_gpu_gb", -1.0),
+            ("estimated_capacity_headroom", -0.01),
+            ("estimated_capacity_headroom", 1.01),
+            ("estimated_memory_headroom", -0.01),
+            ("estimated_memory_headroom", 1.01),
+            ("estimated_p95_ttft_ms", -1.0),
+            ("estimated_p95_itl_ms", -1.0),
+            ("score", -0.01),
+            ("score", 1.01),
+            ("confidence", -0.01),
+            ("confidence", 1.01),
+        ],
+    )
+    def test_out_of_range_metric_rejected(self, field, bad):
+        """回归: 负成本/负延迟/越界余量/越界置信度必须在加载期拒绝.
+
+        这些字段此前只禁止 NaN/Inf，仍接受物理上不可能的取值：
+        ``estimated_hourly_cost: -500`` 让 plan 报告打印「$-500.00」「月成本
+        $-360000」，且触发「成本未知（单价为 0）」的分支给出与负成本矛盾的说明；
+        ``estimated_memory_headroom: 1.5`` 让 reconcile 的占用估算
+        ``1 - headroom`` 变成负数（-50%），峰值显存超过单卡容量也判不出 TP
+        减半会 OOM；``confidence: 1.5`` 让 CLI/报告显示「置信度 1.50（exact）」。
+        与 TelemetryRecord 的利用率/错误率 [0,1] 边界保持同一口径。
+        """
+        with pytest.raises(ValidationError):
+            self._plan(**{field: bad})
+
+    @pytest.mark.parametrize(
+        ("field", "ok"),
+        [
+            ("estimated_hourly_cost", 0.0),
+            ("estimated_peak_memory_per_gpu_gb", 0.0),
+            ("estimated_capacity_headroom", 0.0),
+            ("estimated_capacity_headroom", 1.0),
+            ("estimated_memory_headroom", 0.0),
+            ("estimated_memory_headroom", 1.0),
+            ("estimated_p95_ttft_ms", 0.0),
+            ("estimated_p95_itl_ms", 0.0),
+            ("score", 0.0),
+            ("score", 1.0),
+            ("confidence", 0.0),
+            ("confidence", 1.0),
+        ],
+    )
+    def test_metric_boundary_values_accepted(self, field, ok):
+        """对照: 边界值（0、1）均为合法取值，不得误拒.
+
+        旧 plan 文件缺省字段落回 0.0、精确匹配的置信度是 1.0、容量刚好打平的
+        余量是 0.0，这些都是合法输入。
+        """
+        assert getattr(self._plan(**{field: ok}), field) == ok
+
+    def test_reconcile_load_rejects_negative_cost_and_over_confident(self, tmp_path):
+        """回归: plan 文件里的负成本 / 越界置信度应加载期报错."""
+        from autopilot.loader import InputLoadError, load_deployment_plan
+
+        base = (
+            "gpu_pool: p\ngpu_type: H800-80GB\nbackend: vllm\nreplicas: 2\n"
+            "tensor_parallel: 1\npipeline_parallel: 1\nprecision: bf16\n"
+            "kv_cache_dtype: auto\nmax_num_seqs: 64\nmax_num_batched_tokens: 8192\n"
+            "enable_prefix_cache: false\nenable_chunked_prefill: false\n"
+        )
+        p = tmp_path / "plan.yaml"
+        p.write_text(base + "estimated_hourly_cost: -500.0\n")
+        with pytest.raises(InputLoadError, match="estimated_hourly_cost"):
+            load_deployment_plan(p)
+        p.write_text(base + "confidence: 1.5\n")
+        with pytest.raises(InputLoadError, match="confidence"):
+            load_deployment_plan(p)
+        # 对照: 合法范围内的成本与置信度正常加载
+        p.write_text(
+            base + "estimated_hourly_cost: 14.0\nconfidence: 1.0\n"
+            "estimated_memory_headroom: 0.75\n"
+        )
+        plan = load_deployment_plan(p)
+        assert plan.estimated_hourly_cost == 14.0
+        assert plan.confidence == 1.0
+        assert plan.estimated_memory_headroom == 0.75
+
     def test_reconcile_load_rejects_nan_headroom(self, tmp_path):
         """回归: plan 文件里的 estimated_capacity_headroom: .nan 应加载期报错."""
         from autopilot.loader import InputLoadError, load_deployment_plan

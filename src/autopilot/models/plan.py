@@ -39,16 +39,22 @@ class DeploymentPlan(BaseModel):
     prefill_chunk_size: int = Field(default=2048, ge=1)
 
     # 估算指标
-    estimated_hourly_cost: float = 0.0
-    estimated_peak_memory_per_gpu_gb: float = 0.0
+    # 数值范围与 TelemetryRecord 同口径：负成本/负延迟/负显存占用这类物理上不
+    # 可能的取值会让 plan 报告写出「$-500.00」「月成本 $-360000」，还会触发
+    # 「成本未知（单价为 0）」的分支给出与负成本矛盾的说明；estimated_memory_headroom
+    # > 1 则会让 reconcile 的显存占用估算 `1 - headroom` 变成负数，即使峰值显存
+    # 已超过单卡容量也判不出 TP 减半会 OOM。confidence/score 是 [0,1] 的概率与
+    # 加权分，越界会把 Confidence 档位与终端置信度说明带到自相矛盾的区间。
+    estimated_hourly_cost: float = Field(default=0.0, ge=0)
+    estimated_peak_memory_per_gpu_gb: float = Field(default=0.0, ge=0)
     # 生成方案时该 GPU 池可用的卡数（集群快照）。`maximum_gpu_count` 是 SLO 的
     # **预算**上限，这里是集群的**物理**上限，reconcile 扩容时取二者较小者：
     # 只看预算会给出池里根本没有卡的配置（池 8 卡、预算 16 时建议 3 副本 × TP4）。
     # 旧 plan 文件没有该字段，反序列化为 None，届时扩容仍只看预算。
     gpu_pool_capacity: int | None = Field(default=None, ge=1)
-    estimated_capacity_headroom: float = 0.0
+    estimated_capacity_headroom: float = Field(default=0.0, ge=0, le=1)
     # 显存余量 = (gpu_memory - peak_memory) / gpu_memory，越高越安全
-    estimated_memory_headroom: float = 0.0
+    estimated_memory_headroom: float = Field(default=0.0, ge=0, le=1)
     # 估算 KV cache / 峰值显存时假设的**单序列上下文长度**。KV 是按 trace 的
     # P99 上下文（`min(input_p99 + output_p99, max_model_len)`）预留的，而模型本身
     # 可以接受 max_model_len 那么长的请求。若产物只给「每 token 多少字节」和
@@ -56,8 +62,8 @@ class DeploymentPlan(BaseModel):
     # 「长请求会吃掉余量」——`estimated_peak_memory_per_gpu_gb` 是典型负载下的
     # 上界，不是最大值。旧 plan 文件没有该字段，反序列化为 None。
     kv_sizing_context_tokens: int | None = Field(default=None, ge=1)
-    estimated_p95_ttft_ms: float = 0.0
-    estimated_p95_itl_ms: float = 0.0
+    estimated_p95_ttft_ms: float = Field(default=0.0, ge=0)
+    estimated_p95_itl_ms: float = Field(default=0.0, ge=0)
 
     # 规划时的负载假设（来自 traffic.jsonl 的分析结果）。容量、延迟与副本数都是
     # 按这个速率算出来的，reconcile 必须能拿观测流量与它比较，否则「按 0.14 RPS
@@ -67,8 +73,8 @@ class DeploymentPlan(BaseModel):
     planned_peak_rps: float | None = Field(default=None, ge=0)
 
     # 评分
-    score: float = 0.0
-    confidence: float = 1.0
+    score: float = Field(default=0.0, ge=0, le=1)
+    confidence: float = Field(default=1.0, ge=0, le=1)
 
     # 决策理由
     rationale: dict[str, str] = {}

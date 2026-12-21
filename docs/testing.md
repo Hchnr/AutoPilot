@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 862 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 887 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -491,6 +491,7 @@ python -m mypy  # 类型检查门禁
 | `test_load_yaml_distinct_key_types_not_misreported_as_duplicate` / `test_load_yaml_semantically_duplicate_keys_rejected`（test_loader） | 回归：YAML 重复键检测用 `str(key_node.value)` 比较，既把 safe_load 后共存的 `1` 与 `"1"` 误报为重复键（错误文案还称会被静默覆盖），又漏掉 `true`/`True`、`null`/`~`、`1`/`1.0`、`false`/`0` 这些写法不同但解析后相等、会被 safe_load 静默覆盖的键。现用 SafeLoader 按实际解析值判重（保留原始键名用于路径显示）；对照不同标量类型的独立键正常加载 |
 | `test_low_util_does_not_advise_smaller_pool_under_kv_rising`（test_reporter）/ `test_reconcile_low_util_with_kv_rising_does_not_advise_smaller_pool`（test_cli） | 回归：副本 1、GPU 持续低位、KV 最新窗口 92% 但均值 66% 时，决策侧同时置位 `low_util_unactionable` 与 `kv_high_rising`。`has_active_memory_pressure` 未计入 `kv_high_rising`，报告/CLI 一边提示「必要时降低 max_num_seqs 或换更大显存的池」，一边建议「换更小更便宜的池」，同屏两条方向相反的换池建议。现已将 `kv_high_rising` 纳入显存压力；对照历史 OOM 场景仍保留「人工评估换更小池」措辞 |
 | `test_rising_counts_are_consecutive_streaks_not_total_windows`（test_reconciler）/ `test_reconcile_rising_wording_reports_consecutive_streak`（test_cli） | 回归：`windows_above` / `windows_above_high` 记录的是截至最新窗口的连续越线数（`_trailing_streak`），旧文案却写成「N 个窗口中 N 个越线」「N of them above」。KV `[95,50,50,50,92]`、错误率 20 窗中首窗 60% 末窗 6% 时实际各有 2 个越线窗口，旧文案显示为 5/20 窗中仅 1 窗越线。现报告与 CLI 均明确为「截至最新已连续 N 个窗口越线 / consecutive streak above」；对照连续/非连续尖峰均验证 |
+| `test_out_of_range_metric_rejected` / `test_metric_boundary_values_accepted` / `test_reconcile_load_rejects_negative_cost_and_over_confident`（test_loader） | 回归：DeploymentPlan 的估算字段此前只禁止 NaN/Inf，仍接受负成本、负延迟、越界余量与越界置信度：`estimated_hourly_cost: -500` 让报告打印「$-500.00」「月成本 $-360000」并触发「成本未知（单价为 0）」的矛盾说明；`estimated_memory_headroom: 1.5` 让 reconcile 占用估算 `1 - headroom` 变成负数，峰值显存超单卡容量也判不出 TP 减半会 OOM；`confidence: 1.5` 让 CLI/报告显示「置信度 1.50（exact）」。现为成本/峰值显存/延迟加 `ge=0`，两类余量与 `score`/`confidence` 加 `[0,1]`；对照边界值 0 与 1 及缺省旧 plan 均正常加载 |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。
