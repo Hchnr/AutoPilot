@@ -832,6 +832,38 @@ class TestCli:
         assert "无可用 telemetry 数据" in result.output
         assert "可接受范围" not in result.output
 
+    def test_reconcile_empty_telemetry_does_not_misreport_state_as_future(self, tmp_path):
+        """回归: 空 telemetry 的 current_window 哨兵是 0，不能拿它与状态文件的
+        合法历史窗口比较并误报「晚于当前观测窗口 / 时钟回拨」，否则无数据的一轮
+        会虚假声称冷却历史被丢弃."""
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        empty = tmp_path / "empty.jsonl"
+        empty.write_text("", encoding="utf-8")
+        recon = tmp_path / "recon"
+        recon.mkdir(parents=True, exist_ok=True)
+        (recon / "reconcile_state.json").write_text(
+            json.dumps({"last_action_window": 999_999_999}), encoding="utf-8"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(empty),
+                "--output",
+                str(recon),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "无可用 telemetry 数据" in result.output
+        assert "晚于当前观测窗口" not in result.output
+        assert "冷却期不生效" not in result.output
+        log = (recon / "decision_log.md").read_text(encoding="utf-8")
+        assert "Cooldown history discarded" not in log
+
     def test_reconcile_healthy_telemetry_reports_acceptable(self, tmp_path):
         """对照: 有正常 telemetry 且无需调整时，提示部署在可接受范围内.
 

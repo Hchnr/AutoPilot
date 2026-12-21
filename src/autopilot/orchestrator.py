@@ -364,7 +364,11 @@ def reconcile_workflow(
     # 若照单全收，(current - last) 恒为负会让冷却永不结束，且「后续周期重试」
     # 的提示成为虚假承诺。此时视为无历史状态并记录警告，与 docstring 的优雅
     # 降级承诺一致。
-    if last_action_window is not None and last_action_window > current_window:
+    if (
+        telemetry
+        and last_action_window is not None
+        and last_action_window > current_window
+    ):
         logger.warning(
             "状态文件中的 last_action_window=%d 大于当前窗口=%d，视为损坏数据并忽略",
             last_action_window,

@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 851 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 852 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -486,6 +486,7 @@ python -m mypy  # 类型检查门禁
 | `test_interpolated_confidence_includes_latency_caveat`（test_reporter） | 回归：同卡 TP 插值画像的置信度恰为 0.7，报告用 `confidence < 0.7` 判定是否在 Unverified Assumptions 声明「插值/跨卡缩放/默认画像的延迟估算可能有偏差」，把 0.7 与 0.75 排除在外；Confidence 一节已写 Medium/Profile interpolated，CLI 也按 `confidence_level != exact` 提示验证，唯报告漏声明。现统一按 `confidence_level(confidence) != "exact"` 判定；对照精确匹配（0.8/1.0）仍不出现该声明 |
 | `test_format_number_never_prints_negative_zero`（test_reporter） | 回归：共享格式化 `format_number(-0.0)` / `format_number(-0.001)` 输出 `-0`，`format_percent` 随之输出 `-0%`，量级小于 0.005 的负值被舍入成负零后仍带负号，在报告/终端里既不是有效数值又像存在微小负偏差。现舍入到两位后若为 `-0.00` 统一输出 `0`；对照真正保留两位非零的负数（如 `-0.006`、`-5%`）仍带负号 |
 | `test_unsupported_yaml_tag_raises_input_load_error`（test_loader） | 回归：`load_yaml` 只把 `yaml.compose` 包在 `YAMLError` 捕获中，而未知/自定义标签（如 `!custom`）在随后的 `safe_load` 构造阶段才抛 `ConstructorError`，导致 CLI 输出裸 traceback 而非带文件路径的 `InputLoadError`。现 `safe_load` 同样捕获并转为 `解析 YAML 失败: <path>: ...`；对照合法 YAML 加载不受影响 |
+| `test_reconcile_empty_telemetry_does_not_misreport_state_as_future`（test_cli） | 回归：空 telemetry 的 `current_window` 哨兵为 0，orchestrator 仍拿状态文件里的合法 `last_action_window` 与它比较，误报「晚于当前观测窗口（0）」「冷却期不生效」并在报告写 Cooldown history discarded，仿佛检测到时钟回拨/状态篡改。现仅在有 telemetry 观测窗口时才做未来窗口校验；对照长窗口状态文件在空 telemetry 下不再误报 |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。
