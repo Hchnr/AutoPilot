@@ -1970,6 +1970,49 @@ class TestCli:
         assert "已越过高水位" in result.output
         assert "无需调整" not in result.output
 
+    def test_reconcile_rising_wording_reports_consecutive_streak(self, tmp_path):
+        """回归: CLI 的越线计数必须标明是截至最新窗口的连续数，不是总窗占比.
+
+        20 窗里 KV 首窗 95%、末窗 92%、其余 50%，错误率首窗 60%、末窗 6%、
+        其余 0：两者都各有 2 个越线窗口，但截至最新只连续 1 窗。旧文案分别打印
+        「20 个窗口中 1 个越线」与「（1 个窗口越线）」，读起来像 20 窗中只有
+        1 窗越线，与事实不符。
+        """
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        telemetry = tmp_path / "telemetry.jsonl"
+        records = []
+        for i in range(20):
+            kv = 0.95 if i == 0 else (0.92 if i == 19 else 0.50)
+            rate = 0.60 if i == 0 else (0.06 if i == 19 else 0.0)
+            records.append(
+                "{"
+                f'"timestamp": "2026-06-20T{10 + i // 12}:{(i * 5) % 60:02d}:00Z", '
+                '"request_rate": 1.0, "queue_depth": 0, '
+                '"p95_ttft_ms": 100, "p95_itl_ms": 10, '
+                f'"gpu_utilization": 0.5, "kv_cache_utilization": {kv}, '
+                f'"oom_count": 0, "error_rate": {rate}'
+                "}"
+            )
+        telemetry.write_text("\n".join(records) + "\n")
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        streak_phrase = "共 20 个窗口，截至最新已连续 1 个窗口越线"
+        assert result.output.count(streak_phrase) == 2, result.output
+        assert "20 个窗口中 1 个越线" not in result.output
+        assert "（1 个窗口越线）" not in result.output
+
     def test_low_util_suppressed_by_kv_is_not_masked(self, capsys):
         """回归: CLI 与报告的未解决信号口径必须一致（缩容被 KV 压制也要披露）.
 

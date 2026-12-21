@@ -586,7 +586,8 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
             f"{format_percent(rising_error.get('threshold', 0))} 健康阈值，但 "
             f"{rising_error.get('windows', 0)} 个窗口均值仅 "
             f"{format_percent(rising_error.get('avg_error_rate', 0))}"
-            f"（{rising_error.get('windows_above', 0)} 个窗口越线）：历史干净窗口"
+            f"（共 {rising_error.get('windows', 0)} 个窗口，截至最新已连续 "
+            f"{rising_error.get('windows_above', 0)} 个窗口越线）：历史干净窗口"
             "把正在发生的故障平均掉了，不能据此认为部署健康——请先排查最新窗口的"
             "上游/应用日志。"
         )
@@ -638,7 +639,8 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         click.echo(
             f"⚠️ 最近窗口 KV cache 利用率 {format_percent(rising.get('latest_kv', 0))} 已越过"
             f"高水位，但均值 {format_percent(rising.get('avg_kv', 0))}"
-            f"（{rising.get('windows', 0)} 个窗口中 {rising.get('windows_above_high', 0)} 个越线）"
+            f"（共 {rising.get('windows', 0)} 个窗口，截至最新已连续 "
+            f"{rising.get('windows_above_high', 0)} 个窗口越线）"
             "尚未构成持续偏高：本次不切换 KV dtype，但不能据此认为部署健康——"
             "KV 正在逼近临界阈值，请盯住后续窗口，必要时降低 max_num_seqs 或换更大显存的池。"
         )

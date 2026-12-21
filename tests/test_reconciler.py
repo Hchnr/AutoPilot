@@ -1538,6 +1538,68 @@ class TestErrorRateHealth:
         assert "crossed the high watermark in the latest window (92%)" in report
         assert "**No action needed.**" not in report
 
+    def test_rising_counts_are_consecutive_streaks_not_total_windows(self):
+        """回归: windows_above / windows_above_high 是截至最新窗口的连续越线数.
+
+        KV [95,50,50,50,92] 有 2 个窗口越线，但最新窗口的连续越线只有 1 窗；
+        错误率 20 窗里首窗 60%、末窗 6%、其余为 0 同样有 2 个窗口越线而连续 1 窗。
+        旧报告写「5 个窗口中 1 个越线」/「1 of them above it」，把连续数说成了
+        总窗数中的比例；现文案明确为「consecutive streak / 截至最新已连续」。
+        """
+        plan = _build_plan("fp8", "auto")
+        kv_series = [0.95, 0.50, 0.50, 0.50, 0.92]
+        kv_telemetry = [
+            record.model_copy(update={"kv_cache_utilization": kv})
+            for record, kv in zip(
+                _make_telemetry(count=len(kv_series)), kv_series, strict=True
+            )
+        ]
+        kv_analysis = analyze_telemetry(kv_telemetry)
+        decide_actions(plan, kv_telemetry, kv_analysis)
+        rising = kv_analysis["kv_high_rising"]
+        assert rising["windows"] == 5
+        assert rising["windows_above_high"] == 1
+        kv_report = generate_reconcile_report(
+            ReconcileResult(
+                current_plan=plan.model_dump(),
+                actions=[],
+                analysis_summary=kv_analysis,
+            )
+        )
+        assert "consecutive streak above it: 1 window(s)" in kv_report
+        assert "1 of them above it" not in kv_report
+
+        # 对照: 错误率非连续尖峰，连续越线数 1、总越线数 2
+        error_series = [0.60] + [0.0] * 18 + [0.06]
+        error_telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T{10 + i // 12}:{(i * 5) % 60:02d}:00Z",
+                request_rate=0.4,
+                queue_depth=1,
+                p95_ttft_ms=300,
+                p95_itl_ms=15,
+                gpu_utilization=0.5,
+                kv_cache_utilization=0.4,
+                oom_count=0,
+                error_rate=rate,
+            )
+            for i, rate in enumerate(error_series)
+        ]
+        error_analysis = analyze_telemetry(error_telemetry)
+        assert decide_actions(plan, error_telemetry, error_analysis) == []
+        error_rising = error_analysis["error_rate_rising"]
+        assert error_rising["windows"] == 20
+        assert error_rising["windows_above"] == 1
+        error_report = generate_reconcile_report(
+            ReconcileResult(
+                current_plan=plan.model_dump(),
+                actions=[],
+                analysis_summary=error_analysis,
+            )
+        )
+        assert "consecutive streak above the threshold: 1 window(s)" in error_report
+        assert "1 of them above the threshold" not in error_report
+
     def test_kv_sustained_high_is_not_double_labelled(self):
         """对照: 全程 92% 均值本身已偏高，走 unactionable 分支，不加 rising 标记."""
         plan = _build_plan("fp8", "auto")

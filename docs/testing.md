@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 860 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 862 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -490,6 +490,7 @@ python -m mypy  # 类型检查门禁
 | `test_unknown_gpu_warns_for_both_fp8_weight_and_kv_aspects`（test_candidate_generator） | 回归：未知 GPU 的告警去重键此前只有 `gpu_type`，模型同时声明 bf16/fp8、后端支持 fp8 KV 时先触发的「fp8 KV cache」告警把「fp8 权重精度」告警压掉，CLI 只提示一个方面未校验。现按 `(gpu_type, 方面)` 去重，每个方面各告警一次且同一方面在多个 tp/pp/kv 组合下不刷屏；同步更新 `test_plan_warns_when_gpu_arch_is_unknown` 断言两条方面告警；对照已知 H800 不触发未知型号告警 |
 | `test_load_yaml_distinct_key_types_not_misreported_as_duplicate` / `test_load_yaml_semantically_duplicate_keys_rejected`（test_loader） | 回归：YAML 重复键检测用 `str(key_node.value)` 比较，既把 safe_load 后共存的 `1` 与 `"1"` 误报为重复键（错误文案还称会被静默覆盖），又漏掉 `true`/`True`、`null`/`~`、`1`/`1.0`、`false`/`0` 这些写法不同但解析后相等、会被 safe_load 静默覆盖的键。现用 SafeLoader 按实际解析值判重（保留原始键名用于路径显示）；对照不同标量类型的独立键正常加载 |
 | `test_low_util_does_not_advise_smaller_pool_under_kv_rising`（test_reporter）/ `test_reconcile_low_util_with_kv_rising_does_not_advise_smaller_pool`（test_cli） | 回归：副本 1、GPU 持续低位、KV 最新窗口 92% 但均值 66% 时，决策侧同时置位 `low_util_unactionable` 与 `kv_high_rising`。`has_active_memory_pressure` 未计入 `kv_high_rising`，报告/CLI 一边提示「必要时降低 max_num_seqs 或换更大显存的池」，一边建议「换更小更便宜的池」，同屏两条方向相反的换池建议。现已将 `kv_high_rising` 纳入显存压力；对照历史 OOM 场景仍保留「人工评估换更小池」措辞 |
+| `test_rising_counts_are_consecutive_streaks_not_total_windows`（test_reconciler）/ `test_reconcile_rising_wording_reports_consecutive_streak`（test_cli） | 回归：`windows_above` / `windows_above_high` 记录的是截至最新窗口的连续越线数（`_trailing_streak`），旧文案却写成「N 个窗口中 N 个越线」「N of them above」。KV `[95,50,50,50,92]`、错误率 20 窗中首窗 60% 末窗 6% 时实际各有 2 个越线窗口，旧文案显示为 5/20 窗中仅 1 窗越线。现报告与 CLI 均明确为「截至最新已连续 N 个窗口越线 / consecutive streak above」；对照连续/非连续尖峰均验证 |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。
