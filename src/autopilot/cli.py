@@ -5,7 +5,7 @@ import logging
 import click
 
 from autopilot import __version__
-from autopilot.formatting import format_percent
+from autopilot.formatting import format_number, format_percent
 from autopilot.loader import load_cluster, load_model_spec, load_slo
 from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 from autopilot.orchestrator import plan_workflow, reconcile_workflow
@@ -372,7 +372,7 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
                 "或当天直接换更快的池"
             )
         click.echo(
-            f"⚠️ 推算 P99 端到端 {e2e_p99_ms:.0f}ms 已超过 slo.yaml 声明的 "
+            f"⚠️ 推算 P99 端到端 {format_number(e2e_p99_ms)}ms 已超过 slo.yaml 声明的 "
             f"p99_e2e_ms={slo_config.constraints.p99_e2e_ms:g}ms（P95 TTFT + P95 ITL × "
             f"(P99 输出 {p99_output_tokens:.0f} token − 1)）：推荐方案只按 P95 TTFT / "
             f"P95 ITL 过滤，这条预算没参与筛选；{remedy}，或确认该预算本就不该生效并调大它"

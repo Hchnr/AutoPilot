@@ -305,7 +305,8 @@ class TestPlanReporter:
 
         ITL 16.3038ms、TTFT 158.388ms 时旧实现按 :.0f 展示「158 + 16 × 3942」，
         结果却是用未舍入值算的 64429ms——读者复算得 63230，差 1199ms。这个仓库
-        的信条是「不写阈值就无法复核」，公式必须可复算：操作数用最短往返表示。
+        的信条是「不写阈值就无法复核」，公式必须可复算：操作数与结果都保留所需
+        小数（结果最多两位，复算误差不超过 0.005ms）。
         """
         plan = _plan(
             estimated_p95_ttft_ms=158.388, estimated_p95_itl_ms=16.3038
@@ -316,12 +317,12 @@ class TestPlanReporter:
             if "Estimated P99 end-to-end latency" in entry
         )
         m = re.search(
-            r"latency: (\d+)ms \(.* = ([\d.]+) \+ ([\d.]+) × (\d+)\)", line
+            r"latency: ([\d.]+)ms \(.* = ([\d.]+) \+ ([\d.]+) × (\d+)\)", line
         )
         assert m, line
         shown_result, ttft, itl, tokens = m.groups()
         recomputed = float(ttft) + float(itl) * float(tokens)
-        assert abs(recomputed - int(shown_result)) < 0.5, (line, recomputed)
+        assert abs(recomputed - float(shown_result)) < 0.005, (line, recomputed)
 
     def test_declared_end_to_end_budget_violation_flagged(self):
         """回归: 显式声明的 p99_e2e_ms 被方案超出时必须告警，而不是沉默."""

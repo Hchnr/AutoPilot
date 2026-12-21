@@ -344,13 +344,14 @@ def generate_plan_report(
         workload.output_tokens_p99 - 1.0, 0.0
     )
     lines.append(
-        f"- Estimated P99 end-to-end latency: {e2e_p99_ms:.0f}ms "
+        f"- Estimated P99 end-to-end latency: {format_number(e2e_p99_ms)}ms "
         f"(P95 TTFT + P95 ITL × (P99 output tokens - 1) = "
         f"{plan.estimated_p95_ttft_ms:g} + {plan.estimated_p95_itl_ms:g} × "
         f"{max(workload.output_tokens_p99 - 1.0, 0.0):g})"
     )
-    # 操作数用 :g（最短往返表示）而非 :.0f：结果按未舍入值计算后取整展示，
-    # 操作数若也取整（如 ITL 16.3038 → 16），读者按「158 + 16 × 3942」复算会得
+    # 操作数与结果都用保留必要小数的写法而非 :.0f：结果若取整展示，
+    # 8237.12 会印成 8237ms，与下一行越线告警的 8237.12ms > 8000ms 自相矛盾；
+    # 操作数若取整（如 ITL 16.3038 → 16），读者按「158 + 16 × 3942」复算会得
     # 63230 而非 64429——公式存在的意义就是可复核，操作数必须能复现结果。
     # 只在用户显式写了 p99_e2e_ms 时告警：默认值（10000ms）不是任何人的预算，
     # 拿它去否定方案只会刷出一条无从处置的警告。

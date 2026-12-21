@@ -78,7 +78,7 @@
 
 - P95 TTFT: 277ms (SLO: 1500.0ms)
 - P95 ITL: 16ms (SLO: 50.0ms)
-- Estimated P99 end-to-end latency: 47895ms (P95 TTFT + P95 ITL × (P99 output tokens - 1) = 277.407 + 16 × 2976.1)
+- Estimated P99 end-to-end latency: 47895.01ms (P95 TTFT + P95 ITL × (P99 output tokens - 1) = 277.407 + 16 × 2976.1)
 - ⚠️ **Estimated end-to-end latency exceeds the declared P99 budget**: 47895.01ms > p99_e2e_ms = 15000.0ms. AutoPilot only enforces P95 TTFT and P95 ITL when choosing a plan, so this plan passes every checked constraint while still missing the end-to-end budget. Either add replicas / a faster pool to cut per-token latency, or raise p99_e2e_ms if the budget was never meant to bind
 
 ## Alternatives

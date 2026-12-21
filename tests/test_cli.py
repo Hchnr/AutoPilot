@@ -589,15 +589,39 @@ class TestCli:
     def test_plan_warns_when_declared_e2e_budget_exceeded(self, tmp_path):
         """回归: 端到端预算被超出时，终端摘要也必须点名.
 
-        `p99_e2e_ms` 声明了却不参与候选过滤：示例场景推算 8237ms、声明 8000ms，
+        `p99_e2e_ms` 声明了却不参与候选过滤：示例场景推算 8237.12ms、声明 8000ms，
         报告里有 ⚠️，但终端摘要只给 score 与置信度，读起来像「三条 SLO 都达标」。
         """
         out = tmp_path / "plan"
         result = CliRunner().invoke(main, _plan_args(str(out)))
         assert result.exit_code == 0, result.output
-        assert "推算 P99 端到端 8237ms" in result.output
+        assert "推算 P99 端到端 8237.12ms" in result.output
         assert "p99_e2e_ms=8000ms" in result.output
         assert "这条预算没参与筛选" in result.output
+
+    def test_plan_e2e_warning_keeps_precision_when_budget_rounds_to_same_ms(
+        self, tmp_path
+    ):
+        """回归: 预算设为 8237ms 时，终端摘要不得写「8237ms 已超过 8237ms」.
+
+        示例场景推算 e2e=8237.12ms，旧摘要用 :.0f 印成 8237ms，配合 :g 的
+        阈值 8237ms，会输出「推算 P99 端到端 8237ms 已超过 ... p99_e2e_ms=8237ms」。
+        现在保留两位小数，读者能看出确实越线。报告正文的同名汇总行同步。
+        """
+        slo = (EXAMPLES / "slo.yaml").read_text(encoding="utf-8")
+        patched = slo.replace("p99_e2e_ms: 8000", "p99_e2e_ms: 8237")
+        assert patched != slo
+        slo_path = tmp_path / "slo.yaml"
+        slo_path.write_text(patched, encoding="utf-8")
+        out = tmp_path / "plan"
+        args = _plan_args(str(out))
+        args[args.index("--slo") + 1] = str(slo_path)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        assert "推算 P99 端到端 8237.12ms 已超过" in result.output
+        assert "p99_e2e_ms=8237ms" in result.output
+        report = (out / "decision_report.md").read_text(encoding="utf-8")
+        assert "- Estimated P99 end-to-end latency: 8237.12ms" in report
 
     def test_plan_e2e_advice_names_the_gpu_limit_when_pool_is_full(self, tmp_path):
         """回归: 集群只剩 4 张卡、方案正好用满时，不许再建议「加副本」.
