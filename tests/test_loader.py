@@ -164,6 +164,40 @@ class TestDirectoryInputRejected:
         with pytest.raises(InputLoadError, match="重复键"):
             load_yaml(p)
 
+    def test_load_yaml_distinct_key_types_not_misreported_as_duplicate(
+        self, tmp_path
+    ):
+        """回归: 1 与 "1" 在 safe_load 后是两个不同的键，不得误报重复键.
+
+        此前去重用 ``str(key_node.value)``，不同标量类型折成同一文本后被拒绝，
+        而错误文案还声称「PyYAML 会静默取最后一个值」——实际两个值都保留了。
+        """
+        p = tmp_path / "typed.yaml"
+        p.write_text('1: a\n"1": b\n', encoding="utf-8")
+        assert load_yaml(p) == {1: "a", "1": "b"}
+
+    @pytest.mark.parametrize(
+        ("text", "display"),
+        [
+            ("true: a\nTrue: b\n", "True"),
+            ("null: a\n~: b\n", "~"),
+            ("1: a\n1.0: b\n", "1.0"),
+            ("false: a\n0: b\n", "0"),
+        ],
+    )
+    def test_load_yaml_semantically_duplicate_keys_rejected(
+        self, tmp_path, text, display
+    ):
+        """回归: 写法不同但 safe_load 后相等的键会静默覆盖，必须按解析值判重.
+
+        此前只比较原始文本，true/True、null/~、1/1.0、false/0 这些键全部漏检，
+        safe_load 静默取最后一个值。
+        """
+        p = tmp_path / "semantic_dup.yaml"
+        p.write_text(text, encoding="utf-8")
+        with pytest.raises(InputLoadError, match=f"重复键.*{display}"):
+            load_yaml(p)
+
     def test_load_yaml_duplicate_nested_key_rejected(self, tmp_path):
         p = tmp_path / "dup_nested.yaml"
         p.write_text(

@@ -146,7 +146,9 @@ def _parse_iso_epoch(timestamp: str) -> float:
     return dt.timestamp()
 
 
-def _walk_yaml_node(node: yaml.Node, prefix: str = "") -> list[str]:
+def _walk_yaml_node(
+    node: yaml.Node, loader: yaml.SafeLoader, prefix: str = ""
+) -> list[str]:
     """遍历映射与序列节点，收集其下所有映射的重复键.
 
     序列（YAML 列表）节点必须显式下钻——如 backends.yaml ``gpu_pool:`` 下的
@@ -154,28 +156,47 @@ def _walk_yaml_node(node: yaml.Node, prefix: str = "") -> list[str]:
     序列项内的嵌套映射会被漏检。
     """
     if isinstance(node, yaml.MappingNode):
-        return _duplicate_yaml_keys(node, prefix)
+        return _duplicate_yaml_keys(node, loader, prefix)
     if isinstance(node, yaml.SequenceNode):
-        return [d for item in node.value for d in _walk_yaml_node(item, prefix)]
+        return [d for item in node.value for d in _walk_yaml_node(item, loader, prefix)]
     return []
 
 
-def _duplicate_yaml_keys(node: yaml.Node, prefix: str = "") -> list[str]:
+def _resolved_yaml_key(loader: yaml.SafeLoader, key_node: yaml.Node) -> object:
+    """按 safe_load 的实际语义解析键，用于判断两个键是否会落到同一个 dict 槽.
+
+    只比较原始文本会把 ``1`` 与 ``"1"`` 误判为重复（它们在 Python 里是两个
+    不同的键），又漏掉 ``true``/``True``、``null``/``~``、``1``/``1.0`` 这类
+    写法不同但 safe_load 后相等、会被静默覆盖的键。
+    """
+    if isinstance(key_node, yaml.ScalarNode):
+        try:
+            return loader.construct_object(key_node)
+        except yaml.YAMLError:
+            # 未知/自定义标签留给随后的 safe_load 报带路径的错误
+            return key_node.value
+    return str(key_node.value)
+
+
+def _duplicate_yaml_keys(
+    node: yaml.Node, loader: yaml.SafeLoader, prefix: str = ""
+) -> list[str]:
     """递归收集 YAML 映射节点里的重复键（PyYAML safe_load 静默取最后一个值）.
 
     运维复制粘贴配置块时常见同文件重复键：静默 last-wins 会让第一个值被无提示
     地丢弃，与仓库「拒绝静默回退」哲学冲突，故在 safe_load 之前用节点树显式检测。
     """
-    seen: set[str] = set()
+    seen: set[object] = set()
     dups: list[str] = []
     for key_node, value_node in node.value:
-        key = str(key_node.value)
+        key = _resolved_yaml_key(loader, key_node)
+        display = str(key_node.value)
         if key in seen:
-            dups.append(f"{prefix}{key}")
+            dups.append(f"{prefix}{display}")
         seen.add(key)
-        child_prefix = f"{prefix}{key}."
-        dups.extend(_walk_yaml_node(key_node, child_prefix))
-        dups.extend(_walk_yaml_node(value_node, child_prefix))
+        child_prefix = f"{prefix}{display}."
+        dups.extend(_walk_yaml_node(key_node, loader, child_prefix))
+        dups.extend(_walk_yaml_node(value_node, loader, child_prefix))
     return dups
 
 
@@ -225,7 +246,7 @@ def load_yaml(path: str | Path) -> dict:
         raise InputLoadError(
             f"YAML 顶层应为映射(dict): {path} (实际 {type(node).__name__})"
         )
-    dups = _walk_yaml_node(node)
+    dups = _walk_yaml_node(node, yaml.SafeLoader(""))
     if dups:
         shown = "、".join(dups[:3])
         extra = f"（共 {len(dups)} 处）" if len(dups) > 3 else ""
