@@ -54,6 +54,7 @@ _VALIDATION_TYPE_HINTS: dict[str, str] = {
     "literal_error": "取值必须是 {expected} 之一",
     "enum": "取值必须是 {expected} 之一",
     "finite_number": "应为有限数值（不接受 NaN/Inf）",
+    "invalid_key": "键必须是字符串（YAML 里 1:、true: 会解析成非字符串键）",
 }
 
 # 自定义校验器（field_validator）抛的 ValueError，pydantic 会加上英文前缀
@@ -104,9 +105,13 @@ def _validate_model(
     直接调用 ``Model(**data)`` 会让 ``ValidationError`` 冒到 CLI，输出是
     「Field required [type=missing, input_value=...] + pydantic 文档链接」的一坨，
     既没有文件名也没有行号（telemetry/traffic 有上千行时无从定位）。
+    另外 YAML 顶层出现非字符串键（如 ``1:``、``true:``）时，``**data`` 解包会在
+    进入 pydantic 之前抛 TypeError（keywords must be strings），CLI 只捕获
+    RuntimeError/ValueError 会泄漏裸 traceback；``model_validate`` 直接接收 dict，
+    由 pydantic 把这些键作为不支持的字段报进 ValidationError。
     """
     try:
-        return model(**data)
+        return model.model_validate(data)
     except ValidationError as e:
         where = f"{path}:{lineno}" if lineno is not None else f"{path}"
         raise InputLoadError(

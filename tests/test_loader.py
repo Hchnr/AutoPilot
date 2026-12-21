@@ -118,6 +118,35 @@ class TestLoadYaml:
         data = load_yaml(p)
         assert data["a22"][0] is data["a22"][1]
 
+    @pytest.mark.parametrize(
+        ("loader_fn_name", "source"),
+        [
+            ("load_model_spec", "examples/scenario_1_customer_service/model.yaml"),
+            ("load_cluster", "examples/scenario_1_customer_service/cluster.yaml"),
+            ("load_profiles", "examples/scenario_1_customer_service/runtime_profiles.yaml"),
+            ("load_slo", "examples/scenario_1_customer_service/slo.yaml"),
+            ("load_deployment_plan", "outputs/scenario_1/plan/deployment_plan.yaml"),
+        ],
+    )
+    @pytest.mark.parametrize("non_str_line", ["1: typo\n", "true: typo\n"])
+    def test_top_level_non_string_key_reports_clean_error(
+        self, tmp_path, loader_fn_name, source, non_str_line
+    ):
+        """回归: YAML 顶层出现非字符串键时，``Model(**data)`` 会在 pydantic 之前
+        抛 TypeError: keywords must be strings，CLI 只捕获 RuntimeError/ValueError
+        会向用户泄漏裸 traceback。改走 model_validate 后应统一报带路径的 InputLoadError."""
+        import autopilot.loader as loader_module
+
+        loader_fn = getattr(loader_module, loader_fn_name)
+        p = tmp_path / "config.yaml"
+        text = Path(source).read_text(encoding="utf-8").rstrip("\n")
+        p.write_text(f"{text}\n{non_str_line}", encoding="utf-8")
+        with pytest.raises(InputLoadError, match="字段校验失败") as exc_info:
+            loader_fn(p)
+        assert str(p) in str(exc_info.value)
+        assert "键必须是字符串" in str(exc_info.value)
+        assert "1" in str(exc_info.value)
+
 
 class TestLoadJsonl:
     """JSONL 加载容错."""
