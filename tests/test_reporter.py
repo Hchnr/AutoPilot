@@ -619,6 +619,26 @@ class TestPlanReporter:
     def test_confidence_medium(self):
         assert "Medium confidence" in self._render(_plan(confidence=0.6))
 
+    def test_interpolated_confidence_includes_latency_caveat(self):
+        """回归: 同卡插值的置信度正好是 0.7，此前 `< 0.7` 把它排除在
+        Unverified Assumptions 的「插值/跨卡/默认画像延迟估算可能有偏差」
+        声明之外，与 Confidence 一节的「Profile interpolated」自相矛盾。"""
+        caveat = "Latency estimates are based on interpolated"
+        for confidence in (0.7, 0.75, 0.6):
+            section = self._render(_plan(confidence=confidence)).split(
+                "## Unverified Assumptions"
+            )[1].split("\n## ")[0]
+            assert caveat in section, confidence
+        # 负控: 精确匹配画像（>= 0.8）不应出现该声明
+        exact_section = self._render(_plan(confidence=1.0)).split(
+            "## Unverified Assumptions"
+        )[1].split("\n## ")[0]
+        assert caveat not in exact_section
+        boundary_section = self._render(_plan(confidence=0.8)).split(
+            "## Unverified Assumptions"
+        )[1].split("\n## ")[0]
+        assert caveat not in boundary_section
+
     def test_confidence_scaled_names_cross_gpu_provenance(self):
         """回归: 0.5（跨 GPU 缩放）不能说成「本卡插值」.
 

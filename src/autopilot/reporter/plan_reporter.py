@@ -530,7 +530,7 @@ def generate_plan_report(
             "this plan with fewer features (e.g. prefix cache / chunked prefill) than "
             "the estimates assume"
         )
-    if plan.confidence < 0.7:
+    if level != "exact":
         lines.append(
             "- Latency estimates are based on interpolated, cross-GPU scaled, or "
             "default profiles and may differ from actual performance"
