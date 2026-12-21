@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 781 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 783 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -43,7 +43,7 @@ python -m mypy  # 类型检查门禁
 | 时间戳格式可定位 | test_loader | telemetry 的 `timestamp` 必须在模型边界可解析为 ISO 8601：坏时间戳的报错带文件与行号（此前要等到排序阶段才暴露，只有路径没有行号） |
 | 无解瓶颈分布 | test_diagnostics + test_candidate_generator + test_scorer + test_cli | 无可行方案时报出淘汰分布（超过池可用卡数/显存放不下/质量不足/超预算/TTFT/ITL/容量余量各若干），为 0 项不出现；各类原因分别计数不互相顶替；若结论建立在保守默认画像上，另行指出「N 个组合没有任何可用校准画像」；一个组合都没枚举到时（模型与后端精度无交集、TP/PP 全不兼容）另行指出「候选空间为空」并指向 supported_precisions/tp_values |
 | 画像缺失的口径 | test_profile_lookup + test_cli | 空 `profiles` 列表在模型边界即被拒绝（`profiles 不能为空`），不再静默降级；画像存在但一条都匹配不上时，无解报错追加「没有任何可用校准画像，请先补齐画像再判断该换池还是加卡」；同一组合重复查询只计一次 |
-| Workload 峰谷识别 | test_workload_analyzer | 明显峰谷判为有时间模式；均匀流量（含跨窗口边界、完整窗口不足 3 个、低量整窗口计数差 ≤1 条）不误报 |
+| Workload 峰谷识别 | test_workload_analyzer | 明显峰谷判为有时间模式；均匀流量（含跨窗口边界、完整窗口不足 3 个、低量整窗口计数差 ≤1 条）不误报；两段突发 + 中间整段空闲（非空桶仅 2 个、完整窗口 4 个）必须判出时间模式且 valley=0（此前的「非空桶 < 3 直接返回」守卫与之矛盾） |
 | 短 trace 突发识别 | test_workload_analyzer | 观测时长 < 60s 时窗口退化为「时长/4」：30s 内前 10% 时间的尖峰识别为 burst_ratio > 2（此前恒为 1.0，与均匀流量无法区分）；均匀短 trace 不因窗口变小凭空出现突发；≥ 60s 仍按整 60s 归一化 |
 | 零跨度 trace 披露 | test_workload_analyzer + test_reporter + test_e2e | 全部记录同时间戳（或只有一条记录）时无法测量 RPS，报告必须声明「按 1 秒跨度假设」并提示用真实时间戳重新导出，而不是把记录数当实测吞吐；有正跨度的 trace 不得出现该声明 |
 | 亚秒跨度不得当实测 | test_workload_analyzer | 跨度 < `MIN_MEASURABLE_SPAN_MS`（1000ms）时不得按实测折算：2 条间隔 1ms 的请求曾算出 2000 RPS，plan 全判「TTFT 超 SLO」并报「无可行方案，请加卡/换池」。现在与零跨度同样退化为「记录数 / 1 秒」并标记 `rps_span_unknown`；跨度恰好 1s 时仍按实测（不标记） |

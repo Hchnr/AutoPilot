@@ -217,6 +217,51 @@ class TestWorkloadAnalyzer:
         assert result["has_time_pattern"] is True
         assert result["valley_window_rps"] == 0.0
 
+    def test_time_pattern_two_bursts_with_idle_gap_detected(self):
+        """回归: 两段突发 + 中间整段空闲时，非空桶只有 2 个但完整窗口足够.
+
+        10:00 与 10:20 各 12 条请求，中间 3 个 5 分钟窗口整段空闲（0 RPS）。
+        早期前置守卫 ``if len(buckets) < 3`` 只看非空桶（=2）就直接返回
+        「无时间模式」，与紧随其后的「空闲窗口是真实观测值」注释矛盾：
+        实际完整覆盖 10:00-10:20 共 4 个窗口（12, 0, 0, 0 条），峰谷差显著。
+        """
+        W = 300_000
+        base = (1_700_000_000_000 // W) * W
+        records = []
+        for bucket in (0, 4):
+            for i in range(12):
+                records.append(
+                    TrafficRecord(
+                        timestamp_ms=base + bucket * W + i * 1000,
+                        input_tokens=100,
+                        output_tokens=50,
+                    )
+                )
+        result = _compute_time_pattern(records)
+        assert result["has_time_pattern"] is True
+        assert result["valley_window_rps"] == 0.0
+        assert result["peak_window_rps"] == pytest.approx(12 / 300.0)
+
+    def test_time_pattern_insufficient_complete_windows_still_skipped(self):
+        """对照: 完整窗口不足 3 个时仍不得报出时间模式（不因去掉守卫而放宽）."""
+        W = 300_000
+        base = (1_700_000_000_000 // W) * W
+        records = []
+        # 只有桶 0 是完整覆盖区间（桶 1 被末尾部分覆盖，不计入）
+        for bucket in (0, 1):
+            for i in range(12):
+                records.append(
+                    TrafficRecord(
+                        timestamp_ms=base + bucket * W + i * 1000,
+                        input_tokens=100,
+                        output_tokens=50,
+                    )
+                )
+        result = _compute_time_pattern(records)
+        assert result["has_time_pattern"] is False
+        assert result["peak_window_rps"] == 0.0
+        assert result["valley_window_rps"] == 0.0
+
     def test_time_pattern_partial_bucket_not_valley(self):
         """验证: 首/末部分桶不被误判为谷值（改用绝对对齐 + 固定窗口时长后）.
 

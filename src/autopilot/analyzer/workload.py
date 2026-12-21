@@ -114,27 +114,17 @@ def _compute_time_pattern(
     min_ts = min(timestamps)
     max_ts = max(timestamps)
 
-    # 绝对时间对齐分桶（与滑动窗口口径一致：窗口内请求数 / 固定窗口时长）
-    buckets: defaultdict[int, int] = defaultdict(int)
+    counts: defaultdict[int, int] = defaultdict(int)
     for ts in timestamps:
-        buckets[ts // window_ms] += 1
-
-    if len(buckets) < 3:
-        return {
-            "has_time_pattern": False,
-            "peak_window_rps": 0.0,
-            "valley_window_rps": 0.0,
-        }
+        counts[ts // window_ms] += 1
 
     window_s = window_ms / 1000.0
     # 仅使用被 [min_ts, max_ts] 完整覆盖的桶，避免首/末部分桶被低估为“谷值”。
     # 必须枚举区间内**全部**桶 id（defaultdict 只物化非空桶），中间完全空闲的
     # 窗口（0 请求）是真实观测值（0 RPS），不是缺失数据——漏掉它会把含停机
-    # 空洞的流量误判为「样本不足、无时间模式」。
-    counts: defaultdict[int, int] = defaultdict(int)
-    for ts in timestamps:
-        counts[ts // window_ms] += 1
-
+    # 空洞的流量误判为「样本不足、无时间模式」。早期还有一层「非空桶 < 3 就返回」
+    # 的前置守卫，它在「两段突发 + 中间整段空闲」时同样触发：2 个非空桶会被直接
+    # 判成无时间模式，即使区间内已有 4 个完整窗口（含 3 个 0 RPS 空闲窗）。
     rps_values = [
         counts.get(bucket_id, 0) / window_s
         for bucket_id in range(min_ts // window_ms, max_ts // window_ms + 1)
