@@ -112,7 +112,12 @@ def _estimate_latency(
     batch_limit = max(plan.max_num_seqs, 1)
     in_batch_concurrency = min(concurrency_per_replica, batch_limit)
     load_factor = 1.0 + 0.1 * max(0, in_batch_concurrency - 10)
-    queue_waves = max(1, math.ceil(concurrency_per_replica / batch_limit))
+    raw_waves = concurrency_per_replica / batch_limit
+    # 并发恰好是批次上限整数倍时，浮点连除可能略向上偏（如 16.000000000000004 / 16），
+    # 直接 ceil 会把 1 轮算成 2 轮，TTFT 凭空翻倍并误判超 SLO。
+    if math.isclose(raw_waves, round(raw_waves), rel_tol=1e-12, abs_tol=1e-9):
+        raw_waves = float(round(raw_waves))
+    queue_waves = max(1, math.ceil(raw_waves))
 
     # prefill 时间由 profile 吞吐反推（throughput 已含 TP 效率）
     prefill_tps = profile.maximum_prefill_tokens_per_second

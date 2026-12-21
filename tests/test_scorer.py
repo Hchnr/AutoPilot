@@ -1625,3 +1625,53 @@ def test_capacity_headroom_boundary_float_edge_not_rejected(cluster, workload):
     diagnostics = CandidateDiagnostics()
     assert score_and_rank([plan], tiny_decode, strict, lookup, cluster, diagnostics) == []
     assert diagnostics.rejected_capacity == 1
+
+
+def test_queue_waves_integer_boundary_float_edge(cluster, profiles, workload):
+    """回归: 每副本并发恰为批次上限整数倍时，浮点误差不得多算排队轮次.
+
+    峰值并发由 Little's Law 连乘得到，可能为 16.000000000000004；除以
+    max_num_seqs=16 得 1.0000000000000002，旧实现 ceil 成 2 轮，TTFT 从
+    440ms 翻倍到 880ms，把满足 500ms SLO 的唯一候选误淘汰。
+    """
+    from autopilot.planner.diagnostics import CandidateDiagnostics
+
+    boundary = workload.model_copy(
+        update={
+            "peak_rps": 5.0,
+            "avg_rps": 5.0,
+            "burst_ratio": 1.0,
+            "estimated_concurrency": 10.0,
+            "peak_concurrency": 16.000000000000004,
+        }
+    )
+    lookup = ProfileLookup(profiles=profiles)
+    plan = _make_plan(replicas=1, max_num_seqs=16)
+    # 池只有 4 卡（TP=4 已占满），无法靠加副本把 2 轮排队压回 SLO
+    single_replica_cluster = ClusterSpec(
+        gpu_pools=[cluster.gpu_pools[0].model_copy(update={"count": 4})]
+    )
+    slo = SloConfig(
+        objective=SloObjective(primary="minimize_hourly_cost"),
+        constraints=SloConstraints(
+            p95_ttft_ms=500, p95_itl_ms=1000, minimum_capacity_headroom=0.0
+        ),
+    )
+    diagnostics = CandidateDiagnostics()
+    ranked = score_and_rank(
+        [plan], boundary, slo, lookup, single_replica_cluster, diagnostics
+    )
+    assert len(ranked) == 1
+    assert ranked[0].estimated_p95_ttft_ms == pytest.approx(440.0)
+    assert diagnostics.rejected_ttft == 0
+
+    # 对照：并发真正超过批次上限（16.5 → 2 轮），TTFT 翻倍必须淘汰
+    over = boundary.model_copy(update={"peak_concurrency": 16.5})
+    diagnostics = CandidateDiagnostics()
+    assert (
+        score_and_rank(
+            [plan], over, slo, lookup, single_replica_cluster, diagnostics
+        )
+        == []
+    )
+    assert diagnostics.rejected_ttft == 1
