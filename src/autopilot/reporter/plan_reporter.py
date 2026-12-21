@@ -396,7 +396,7 @@ def generate_plan_report(
             )
         lines.append(
             "- ⚠️ **Estimated end-to-end latency exceeds the declared P99 budget**: "
-            f"{format_number(e2e_p99_ms)}ms > p99_e2e_ms = {slo.constraints.p99_e2e_ms}ms. "
+            f"{format_number(e2e_p99_ms, reference=slo.constraints.p99_e2e_ms)}ms > p99_e2e_ms = {slo.constraints.p99_e2e_ms}ms. "
             "AutoPilot only enforces P95 TTFT and P95 ITL when choosing a plan, so this "
             "plan passes every checked constraint while still missing the end-to-end "
             f"budget. {remedy}"

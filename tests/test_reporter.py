@@ -389,6 +389,24 @@ class TestPlanReporter:
         assert "12285.4ms > p99_e2e_ms = 12285.2ms" in report
         assert "12285ms > p99_e2e_ms" not in report
 
+    def test_declared_end_to_end_budget_beats_rounding_to_budget(self):
+        """回归: 刚越线且两位小数会舍入成预算的估算值仍须看出越线.
+
+        10.004 + 10.0 × 799 = 8000.004ms，对 8000ms 预算明确越线；旧实现只按
+        两位小数打印估算值（8000ms），与预算 8000.0ms 并排成了
+        「8000ms > p99_e2e_ms = 8000.0ms」。
+        """
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(p95_ttft_ms=800, p95_itl_ms=45, p99_e2e_ms=8000),
+        )
+        report = self._render(
+            _plan(estimated_p95_ttft_ms=10.004, estimated_p95_itl_ms=10.0), slo=slo
+        )
+        assert "exceeds the declared P99 budget" in report
+        assert "8000.004ms > p99_e2e_ms = 8000.0ms" in report
+        assert "8000ms > p99_e2e_ms" not in report
+
     def test_declared_end_to_end_budget_float_error_boundary_not_flagged(self):
         """回归: 估算 P99 端到端延迟落在预算浮点误差带内时不得告警.
 
@@ -506,6 +524,19 @@ class TestPlanReporter:
         assert format_number(-0.006) == "-0.01"
         assert format_percent(-0.05) == "-5%"
         assert format_number(0.004) == "0"
+
+    def test_format_reference_disambiguates_threshold_collision(self):
+        """回归: 仅两位小数仍会与阈值撞显示时，按需增加小数位区分."""
+        from autopilot.formatting import format_number, format_percent
+
+        assert format_percent(0.05004, reference=0.05) == "5.004%"
+        assert format_number(8000.004, reference=8000.0) == "8000.004"
+        # 负控: 已有精度足够区分时保持一致，不强行加长
+        assert format_percent(0.6, reference=0.05) == "60%"
+        assert format_number(12285.3995, reference=12285.2) == "12285.4"
+        # 值恰等于参照值时立即返回，不陷入补精度循环
+        assert format_percent(0.05, reference=0.05) == "5%"
+        assert format_number(8000.0, reference=8000.0) == "8000"
 
     def test_unverified_assumptions_disclose_end_to_end_is_derived(self):
         """验证: 假设清单写明端到端是推算值，且 p99_e2e_ms 不参与候选过滤."""
@@ -965,6 +996,26 @@ class TestReconcileReporter:
         assert "(5.04%, above the 5% health threshold)" in report
         assert "20-window average stays at 4.5%" in report
         assert "5%, above the 5%" not in report
+
+    def test_latest_error_spike_two_decimal_collision_keeps_precision(self):
+        """回归: 错误率 5.004% 对 5% 阈值曾被两位小数压成「5% 超过 5%」."""
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 20,
+                "error_rate_rising": {
+                    "latest_error_rate": 0.05004,
+                    "avg_error_rate": 0.01,
+                    "threshold": 0.05,
+                    "windows": 20,
+                    "windows_above": 1,
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "(5.004%, above the 5% health threshold)" in report
+        assert "(5%, above the 5% health threshold)" not in report
 
     def test_remaining_report_percentages_keep_precision(self):
         """回归: 报告其余比例展示也曾用 :.0% / :.1% 截断小数.

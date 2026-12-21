@@ -373,7 +373,7 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
                 "或当天直接换更快的池"
             )
         click.echo(
-            f"⚠️ 推算 P99 端到端 {format_number(e2e_p99_ms)}ms 已超过 slo.yaml 声明的 "
+            f"⚠️ 推算 P99 端到端 {format_number(e2e_p99_ms, reference=slo_config.constraints.p99_e2e_ms)}ms 已超过 slo.yaml 声明的 "
             f"p99_e2e_ms={slo_config.constraints.p99_e2e_ms:g}ms（P95 TTFT + P95 ITL × "
             f"(P99 输出 {format_number(p99_output_tokens)} token − 1)）：推荐方案只按 P95 TTFT / "
             f"P95 ITL 过滤，这条预算没参与筛选；{remedy}，或确认该预算本就不该生效并调大它"
@@ -583,7 +583,7 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         # 均值把「此刻正在失败」平均掉了：20 个窗口里最新一个 60% 失败、其余干净
         # 时均值 3%，低于 5% 阈值，终端此前只打「无需调整：当前部署在可接受范围内」。
         click.echo(
-            f"⚠️ 最近窗口错误率 {format_percent(rising_error.get('latest_error_rate', 0))} 已超过 "
+            f"⚠️ 最近窗口错误率 {format_percent(rising_error.get('latest_error_rate', 0), reference=rising_error.get('threshold', 0))} 已超过 "
             f"{format_percent(rising_error.get('threshold', 0))} 健康阈值，但 "
             f"{rising_error.get('windows', 0)} 个窗口均值仅 "
             f"{format_percent(rising_error.get('avg_error_rate', 0))}"
@@ -729,10 +729,10 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         click.echo(
             f"⚠️ 缩容会把容量余量压到声明下限以下：plan 以 "
             f"{shortfall.get('replicas', 0)} 个副本规划时余量为 "
-            f"{format_percent(shortfall.get('planned_headroom', 0))}（门槛 "
+            f"{format_percent(shortfall.get('planned_headroom', 0), reference=shortfall.get('minimum_headroom', 0))}（门槛 "
             f"{format_percent(shortfall.get('minimum_headroom', 0))}），按当前观测负载缩到 "
             f"{shortfall.get('target_replicas', 0)} 个副本后，同一份规划流量下余量约为 "
-            f"{format_percent(shortfall.get('projected_headroom', 0))}。缩容依据的是实测低负载，"
+            f"{format_percent(shortfall.get('projected_headroom', 0), reference=shortfall.get('minimum_headroom', 0))}。缩容依据的是实测低负载，"
             "若流量回到规划峰值这份配置将不再成立：请先用实测速率重跑 plan，再把它"
             "当作正确的选型。"
         )
@@ -747,7 +747,7 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
             continue
         elapsed = (
             f"已连续 {unaddressed.get('windows', 0)} 个窗口违反 {metric} SLO"
-            f"（最近窗口 {format_number(unaddressed.get('latest_ms', 0))}ms > 阈值 "
+            f"（最近窗口 {format_number(unaddressed.get('latest_ms', 0), reference=unaddressed.get('threshold_ms', 0))}ms > 阈值 "
             f"{format_number(unaddressed.get('threshold_ms', 0))}ms）"
         )
         if unaddressed.get("mitigating"):

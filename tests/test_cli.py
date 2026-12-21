@@ -1102,6 +1102,42 @@ class TestCli:
         assert "最近窗口错误率 60%" in result.output
         assert "当前部署在可接受范围内" not in result.output
 
+    def test_latest_window_error_spike_two_decimal_collision_keeps_precision(
+        self, tmp_path
+    ):
+        """回归: 最新窗口错误率 5.004% 对 5% 阈值不得打印成「5% 已超过 5%」."""
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T{10 + i // 12}:{(i * 5) % 60:02d}:00Z", '
+                '"request_rate": 0.4, "queue_depth": 1, '
+                '"p95_ttft_ms": 300, "p95_itl_ms": 15, '
+                '"gpu_utilization": 0.5, "kv_cache_utilization": 0.4, '
+                f'"oom_count": 0, "error_rate": {0.05004 if i == 19 else 0.0}'
+                "}"
+                for i in range(20)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "最近窗口错误率 5.004% 已超过 5% 健康阈值" in result.output
+        assert "最近窗口错误率 5% 已超过 5%" not in result.output
+
     def test_load_beyond_plan_with_action_does_not_claim_no_change(self, tmp_path):
         """回归: 同周期有动作时，不得同时输出「本次不改配置」.
 

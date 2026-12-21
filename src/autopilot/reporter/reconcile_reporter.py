@@ -537,10 +537,10 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         notes.append(
             f"**Scale-down drops capacity headroom below the declared minimum.** "
             f"The plan met `minimum_capacity_headroom` with "
-            f"{format_percent(shortfall.get('planned_headroom', 0))} headroom at "
+            f"{format_percent(shortfall.get('planned_headroom', 0), reference=shortfall.get('minimum_headroom', 0))} headroom at "
             f"{shortfall.get('replicas', 0)} replica(s); the same planned traffic on "
             f"{shortfall.get('target_replicas', 0)} replica(s) would leave "
-            f"{format_percent(shortfall.get('projected_headroom', 0))} (minimum "
+            f"{format_percent(shortfall.get('projected_headroom', 0), reference=shortfall.get('minimum_headroom', 0))} (minimum "
             f"{format_percent(shortfall.get('minimum_headroom', 0))}). The scale-down above is "
             "justified by the observed load, but if traffic returns to the planned "
             "peak this footprint will not hold: re-run `plan` with the observed "
@@ -620,7 +620,7 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         # 其余干净时均值 3%，低于 5% 阈值，报告只印 avg 与「可接受」。
         notes.append(
             f"**Error rate spiked in the latest window "
-            f"({format_percent(rising_error.get('latest_error_rate', 0))}, above the "
+            f"({format_percent(rising_error.get('latest_error_rate', 0), reference=rising_error.get('threshold', 0))}, above the "
             f"{format_percent(rising_error.get('threshold', 0))} health threshold) while the "
             f"{rising_error.get('windows', 0)}-window average stays at "
             f"{format_percent(rising_error.get('avg_error_rate', 0))} ("
@@ -659,7 +659,7 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             continue
         head = (
             f"**{metric} SLO violated for {unaddressed.get('windows', 0)} "
-            f"consecutive window(s) (latest {format_number(unaddressed.get('latest_ms', 0))}ms "
+            f"consecutive window(s) (latest {format_number(unaddressed.get('latest_ms', 0), reference=unaddressed.get('threshold_ms', 0))}ms "
             f"vs the {format_number(unaddressed.get('threshold_ms', 0))}ms limit), and this "
             f"cycle's action (`{unaddressed.get('action', '')}`) "
         )

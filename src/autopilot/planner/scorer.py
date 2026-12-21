@@ -648,14 +648,14 @@ def _disabled_prefix_cache_reason(workload: WorkloadSummary) -> str:
         return "当前后端未声明支持 Prefix Cache"
     if low_coverage and low_reuse:
         return (
-            f"流量 prefix 覆盖率仅 {format_percent(coverage)}"
+            f"流量 prefix 覆盖率仅 {format_percent(coverage, reference=PREFIX_CACHE_MIN_COVERAGE)}"
             f"(需 >{format_percent(PREFIX_CACHE_MIN_COVERAGE)})、"
             f"复用率仅 {format_percent(workload.prefix_reuse_rate)}"
             f"(需 >{format_percent(PREFIX_CACHE_MIN_REUSE)})"
         )
     if low_coverage:
         return (
-            f"流量 prefix 覆盖率仅 {format_percent(coverage)}"
+            f"流量 prefix 覆盖率仅 {format_percent(coverage, reference=PREFIX_CACHE_MIN_COVERAGE)}"
             f"(需 >{format_percent(PREFIX_CACHE_MIN_COVERAGE)})"
         )
     return (
