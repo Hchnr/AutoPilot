@@ -1679,6 +1679,47 @@ class TestErrorRateHealth:
         decide_actions(plan, calm, calm_analysis)
         assert "error_rate_rising" not in calm_analysis
 
+    def test_threshold_mean_float_error_still_discloses_latest_spike(self):
+        """回归: 均值落在阈值浮点误差带内时，最新窗口尖峰不得被静默.
+
+        实测 3 窗错误率 0.05000000000000001/0.0/0.1：均值为
+        0.05000000000000001，isclose 判定未超阈值（不触发 Elevated），但旧的
+        rising 条件要求严格 ``avg <= 0.05`` 不成立 → 两个信号都不置位，最新
+        窗口 10% 失败率下报告仍打印 No action needed。均值与最新窗口必须共用
+        同一容差判据；容差带内的窗口也不得计入 windows_above。
+        """
+        plan = _build_plan("fp8", "auto")
+        edge = [
+            record.model_copy(update={"error_rate": rate})
+            for record, rate in zip(
+                _make_telemetry(count=3),
+                [0.05000000000000001, 0.0, 0.1],
+                strict=True,
+            )
+        ]
+        edge_analysis = analyze_telemetry(edge)
+        assert edge_analysis["errors"]["avg_error_rate"] > 0.05
+        assert is_error_rate_elevated(edge_analysis) is False
+        assert decide_actions(plan, edge, edge_analysis) == []
+        rising = edge_analysis["error_rate_rising"]
+        assert rising["latest_error_rate"] == 0.1
+        assert rising["windows_above"] == 1
+        report = generate_reconcile_report(
+            ReconcileResult(
+                current_plan=plan.model_dump(),
+                actions=[],
+                analysis_summary=edge_analysis,
+            )
+        )
+        assert "Error rate spiked in the latest window" in report
+        assert "No action needed" not in report
+        # 对照: 所有窗口都恰在阈值（浮点噪声内）且最新窗未越线时不得置位
+        calm = [record.model_copy(update={"error_rate": 0.05}) for record in edge]
+        calm_analysis = analyze_telemetry(calm)
+        decide_actions(plan, calm, calm_analysis)
+        assert is_error_rate_elevated(calm_analysis) is False
+        assert "error_rate_rising" not in calm_analysis
+
     def test_plan_over_capacity_disclosed_even_when_metrics_healthy(self):
         """回归: plan 自身超出 GPU 上限时，健康指标不得被报成「可接受」.
 

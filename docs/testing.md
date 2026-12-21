@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 783 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 784 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -286,6 +286,7 @@ python -m mypy  # 类型检查门禁
 | `test_latency_selected_action_does_not_repeat_its_own_streak` | 对照：动作本身就是为延迟选的档时不重复披露，避免同一件事写两遍 |
 | `test_reconcile_discloses_itl_breach_when_action_targets_ttft`（test_cli）| 端到端：动作只为 TTFT 选档时，CLI 与 decision_log 仍点出同时越线的 ITL（6 窗 80ms > 45ms） |
 | `test_unaddressed_latency_notice_when_action_mitigates_queueing`（test_cli）| CLI 的「不是按这条 SLO 选的档」措辞与「并不处置」措辞互斥，两档文案各归其位 |
+| `test_threshold_mean_float_error_still_discloses_latest_spike`（test_reconciler）| 回归：3 窗错误率 `0.05000000000000001/0.0/0.1` 的均值落在 5% 阈值的浮点容差带内，`is_error_rate_elevated` 判未超标而旧的 `error_rate_rising` 要求严格 `avg <= 0.05` 不成立，两个信号同时不置位、最新窗 10% 失败率仍打印「No action needed」；现均值与最新窗口共用同一容差判据 `_above_error_threshold`，容差带内的窗口也不计入 `windows_above`，并含「全窗恰在阈值不置位」对照组 |
 
 **验证思路**: 在精确边界上测试（N-1 不触发、N 触发），确认连续性检查正确。
 

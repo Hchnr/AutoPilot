@@ -51,6 +51,22 @@ ERROR_RATE_HEALTH_THRESHOLD = 0.05
 LOAD_BEYOND_PLAN_FACTOR = 2.0
 
 
+def _above_error_threshold(rate: float) -> bool:
+    """错误率是否**明确**超过健康阈值（浮点误差内等值视为未超过）.
+
+    ``error_rate_elevated``（均值口径）与 ``error_rate_rising``（最新窗口口径）
+    必须共用同一判据：一处用 ``isclose`` 容忍均值求和误差、另一处用严格 ``<=``
+    时，均值恰好落在阈值浮点误差带内的轮次（实测错误率 0.08/0.0/0.07，均值
+    0.05000000000000001、最新窗口 7%）会被两边同时判为不成立——均值不算偏高、
+    又不满足「均值未越线」，最新窗口的故障被静默成「在可接受范围内」。
+    """
+    if math.isclose(
+        rate, ERROR_RATE_HEALTH_THRESHOLD, rel_tol=1e-12, abs_tol=1e-15
+    ):
+        return False
+    return rate > ERROR_RATE_HEALTH_THRESHOLD
+
+
 def is_error_rate_elevated(analysis: dict) -> bool:
     """分析摘要中的平均错误率是否已高到不应声称「部署健康」.
 
@@ -59,12 +75,9 @@ def is_error_rate_elevated(analysis: dict) -> bool:
     伪触发为「Elevated error rate (5.0%)」——报告里的百分比与阈值相同，自相
     矛盾。因此等值（在浮点误差内）视为未超过。
     """
-    avg_error_rate = float(analysis.get("errors", {}).get("avg_error_rate", 0.0))
-    if math.isclose(
-        avg_error_rate, ERROR_RATE_HEALTH_THRESHOLD, rel_tol=1e-12, abs_tol=1e-15
-    ):
-        return False
-    return avg_error_rate > ERROR_RATE_HEALTH_THRESHOLD
+    return _above_error_threshold(
+        float(analysis.get("errors", {}).get("avg_error_rate", 0.0))
+    )
 
 
 
@@ -188,8 +201,8 @@ def decide_actions(
     error_rates = [r.error_rate for r in telemetry]
     avg_error_rate = sum(error_rates) / len(error_rates)
     if (
-        error_rates[-1] > ERROR_RATE_HEALTH_THRESHOLD
-        and avg_error_rate <= ERROR_RATE_HEALTH_THRESHOLD
+        _above_error_threshold(error_rates[-1])
+        and not _above_error_threshold(avg_error_rate)
     ):
         analysis["error_rate_rising"] = {
             "latest_error_rate": error_rates[-1],
@@ -197,7 +210,7 @@ def decide_actions(
             "threshold": ERROR_RATE_HEALTH_THRESHOLD,
             "windows": len(error_rates),
             "windows_above": _trailing_streak(
-                windows, error_rates, lambda v: v > ERROR_RATE_HEALTH_THRESHOLD
+                windows, error_rates, _above_error_threshold
             ),
         }
 
