@@ -1671,6 +1671,40 @@ class TestErrorRateHealth:
         assert "2 events in the last 2 windows" in actions[0].reason
         assert "3 windows" not in actions[0].reason
 
+    def test_recent_oom_phrase_covers_oom_window_across_gap(self):
+        """回归: 缺窗时「最近 N 窗内有 OOM」的 N 必须覆盖真正计入的 OOM 所在窗口.
+
+        窗口 16 有一次 OOM、窗口 20 干净（中间 17-19 缺窗）：按窗口序号
+        current - 16 = 4 < 5，这次 OOM 属于「最近 5 窗」；但末尾连续观测只有
+        窗口 20 一窗，旧实现写「1 event in the last 1 window」——最后一窗明明
+        没有 OOM，事件实际在 4 窗之前。窗口数应拉长到覆盖该事件（封顶 5）。
+        """
+        telemetry = [
+            TelemetryRecord(
+                timestamp=timestamp,
+                request_rate=0.4,
+                queue_depth=1,
+                p95_ttft_ms=300,
+                p95_itl_ms=15,
+                gpu_utilization=0.5,
+                kv_cache_utilization=0.4,
+                oom_count=oom,
+                error_rate=0.001,
+            )
+            for timestamp, oom in (
+                ("2026-06-20T14:00:00Z", 1),
+                # 缺 3 个窗口（14:05-14:15），14:20 干净
+                ("2026-06-20T14:20:00Z", 0),
+            )
+        ]
+        plan = _build_plan("fp8", "auto")
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+
+        assert len(actions) == 1
+        assert "1 event in the last 5 windows" in actions[0].reason
+        assert "last 1 window" not in actions[0].reason
+
     def test_latest_window_error_spike_is_not_averaged_away(self):
         """回归: 最新窗口错误率 60%、其余 19 窗干净时不得被判为健康.
 

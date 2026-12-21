@@ -179,15 +179,26 @@ def decide_actions(
     # 46 个窗口、紧跟 2 个干净窗口，仍被判成「2 events in the last 5 windows」，
     # 触发一次要重启的换池；反向（OOM 之前缺窗）又会把间隔算进「最近窗口」。
     current_window = windows[-1]
-    oom_recent = sum(
-        record.oom_count
+    recent_oom = [
+        (record.oom_count, window)
         for record, window in zip(telemetry, windows, strict=True)
-        if current_window - window < RECENT_OOM_WINDOWS
-    )
+        if record.oom_count > 0 and current_window - window < RECENT_OOM_WINDOWS
+    ]
+    oom_recent = sum(count for count, _ in recent_oom)
     # 数据实际覆盖的窗口数可能小于 RECENT_OOM_WINDOWS（采集刚上线 / 中间缺窗），
     # 此时不能说「最近 5 个窗口」，只能声明真正连续观测到的那几个：缺口之前的记录
     # 不属于「最近窗口」。
     covered_windows = min(RECENT_OOM_WINDOWS, _trailing_window_span(windows))
+    # 但「最近 N 窗内有 OOM」的 N 必须覆盖到实际计入的 OOM 所在窗口：例如
+    # 窗口 16 有一次 OOM、窗口 20 干净且中间缺窗时，连续观测尾部只有 1 窗，
+    # 沿用它会写「1 event in the last 1 window」，而最后 1 窗其实是干净的。
+    # 按计入的 OOM 最早窗口拉长到 current - earliest + 1（封顶 5）。
+    if recent_oom:
+        earliest_recent_oom_window = min(window for _, window in recent_oom)
+        covered_windows = min(
+            RECENT_OOM_WINDOWS,
+            max(covered_windows, current_window - earliest_recent_oom_window + 1),
+        )
     oom_recent_phrase = (
         f"{oom_recent} event{'s' if oom_recent != 1 else ''} in the last "
         f"{covered_windows} window{'s' if covered_windows != 1 else ''}"
