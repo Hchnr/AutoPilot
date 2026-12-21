@@ -3,8 +3,8 @@
 ## Workload Summary
 
 - Total requests: 500
-- Input tokens: P50=3562, P90=4654, P99=4967
-- Output tokens: P50=303, P90=468, P99=498
+- Input tokens: P50=3562, P90=4653.6, P99=4967.1
+- Output tokens: P50=303, P90=468.1, P99=498
 - Average RPS: 0.14, Peak RPS: 0.50
 - Burst ratio: 3.59
 - Prefix reuse rate: 99.40%

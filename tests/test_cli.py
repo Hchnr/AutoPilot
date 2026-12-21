@@ -640,6 +640,41 @@ class TestCli:
         assert "p99_e2e_ms=8000ms" in result.output
         assert "这条预算没参与筛选" in result.output
 
+    def test_plan_e2e_warning_shows_fractional_p99_output_tokens(self, tmp_path):
+        """回归: e2e 告警里「(P99 输出 N token − 1)」的门槛曾按 :.0f 取整.
+
+        100 条请求中 99 条输出 50、最后一条输出 100 时，P99 线性插值落在第 98 与
+        第 99 位之间：50 + 0.01 × 50 = 50.5；旧输出写「P99 输出 51 token − 1」，
+        但 e2e 实际按 50.5 − 1 算，读者按文案复算对不上。现在显示 50.5。
+        """
+        slo = (EXAMPLES / "slo.yaml").read_text(encoding="utf-8")
+        slo_path = tmp_path / "slo.yaml"
+        slo_path.write_text(
+            slo.replace("p99_e2e_ms: 8000", "p99_e2e_ms: 1"), encoding="utf-8"
+        )
+        traffic = tmp_path / "traffic.jsonl"
+        traffic.write_text(
+            "\n".join(
+                json.dumps(
+                    {
+                        "timestamp_ms": 1735732800000 + i * 800,
+                        "input_tokens": 10,
+                        "output_tokens": 100 if i == 99 else 50,
+                    }
+                )
+                for i in range(100)
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        args = _plan_args(str(tmp_path / "plan"))
+        args[args.index("--slo") + 1] = str(slo_path)
+        args[args.index("--traffic") + 1] = str(traffic)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        assert "(P99 输出 50.5 token − 1)" in result.output
+        assert "(P99 输出 51 token − 1)" not in result.output
+
     def test_plan_e2e_warning_keeps_precision_when_budget_rounds_to_same_ms(
         self, tmp_path
     ):

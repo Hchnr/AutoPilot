@@ -442,6 +442,30 @@ class TestPlanReporter:
         report = self._render(_plan(), slo=slo)
         assert "Estimated P99 end-to-end latency: 12285ms" in report
         assert "exceeds the declared P99 budget" not in report
+        assert "P95 ITL × (P99 output tokens - 1)" in report
+
+    def test_fractional_token_percentiles_keep_precision(self):
+        """回归: token 百分位是线性插值小数，摘要与公式操作数曾各自取整.
+
+        P99 输出 3943.1 在 Workload Summary 里印成 3943，公式却写 3942.1 + 1；
+        读者按顶部数字复算会差 0.1 token（长输出时 ITL 乘积放大约 1.6ms）。
+        现所有百分位、E2E 公式操作数与未验证假设说明统一用 format_number。
+        """
+        workload = _workload()
+        workload.input_tokens_p50 = 2000.25
+        workload.input_tokens_p90 = 3000.5
+        workload.input_tokens_p99 = 5000.75
+        workload.output_tokens_p50 = 300.5
+        workload.output_tokens_p90 = 500.25
+        workload.output_tokens_p99 = 800.5
+        report = self._render(_plan(), workload=workload)
+        assert "Input tokens: P50=2000.25, P90=3000.5, P99=5000.75" in report
+        assert "Output tokens: P50=300.5, P90=500.25, P99=800.5" in report
+        assert "× 799.5)" in report
+        assert "(800.5 tokens)" in report
+        assert "× 800)" not in report
+        # 对照：整数值仍简写为整数，不强行补 .0
+        assert "P50=2000.0" not in report
 
     def test_unverified_assumptions_disclose_end_to_end_is_derived(self):
         """验证: 假设清单写明端到端是推算值，且 p99_e2e_ms 不参与候选过滤."""

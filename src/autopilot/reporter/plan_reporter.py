@@ -106,10 +106,14 @@ def generate_plan_report(
     lines.append("## Workload Summary\n")
     lines.append(f"- Total requests: {workload.total_requests}")
     lines.append(
-        f"- Input tokens: P50={workload.input_tokens_p50:.0f}, P90={workload.input_tokens_p90:.0f}, P99={workload.input_tokens_p99:.0f}"
+        f"- Input tokens: P50={format_number(workload.input_tokens_p50)}, "
+        f"P90={format_number(workload.input_tokens_p90)}, "
+        f"P99={format_number(workload.input_tokens_p99)}"
     )
     lines.append(
-        f"- Output tokens: P50={workload.output_tokens_p50:.0f}, P90={workload.output_tokens_p90:.0f}, P99={workload.output_tokens_p99:.0f}"
+        f"- Output tokens: P50={format_number(workload.output_tokens_p50)}, "
+        f"P90={format_number(workload.output_tokens_p90)}, "
+        f"P99={format_number(workload.output_tokens_p99)}"
     )
     lines.append(
         f"- Average RPS: {workload.avg_rps:.2f}, Peak RPS: {workload.peak_rps:.2f}"
@@ -349,7 +353,7 @@ def generate_plan_report(
         f"- Estimated P99 end-to-end latency: {format_number(e2e_p99_ms)}ms "
         f"(P95 TTFT + P95 ITL × (P99 output tokens - 1) = "
         f"{plan.estimated_p95_ttft_ms:g} + {plan.estimated_p95_itl_ms:g} × "
-        f"{max(workload.output_tokens_p99 - 1.0, 0.0):g})"
+        f"{format_number(max(workload.output_tokens_p99 - 1.0, 0.0))})"
     )
     # 操作数与结果都用保留必要小数的写法而非 :.0f：结果若取整展示，
     # 8237.12 会印成 8237ms，与下一行越线告警的 8237.12ms > 8000ms 自相矛盾；
@@ -502,7 +506,7 @@ def generate_plan_report(
     # 若不加这句，读者会以为「三条 SLO 都被当作硬约束检查过」。
     lines.append(
         "- End-to-end latency is derived, not measured: the figure above multiplies "
-        f"P95 ITL by the trace's P99 output length ({workload.output_tokens_p99:.0f} "
+        f"P95 ITL by the trace's P99 output length ({format_number(workload.output_tokens_p99)} "
         "tokens) and adds P95 TTFT. p99_e2e_ms in slo.yaml is never used to reject "
         "candidates, so a plan can pass every checked constraint and still miss it"
     )

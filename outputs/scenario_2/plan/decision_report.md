@@ -3,8 +3,8 @@
 ## Workload Summary
 
 - Total requests: 300
-- Input tokens: P50=487, P90=763, P99=792
-- Output tokens: P50=2760, P90=3738, P99=3943
+- Input tokens: P50=487, P90=763.1, P99=792.01
+- Output tokens: P50=2759.5, P90=3738.2, P99=3943.1
 - Average RPS: 0.08, Peak RPS: 0.18
 - Burst ratio: 2.18
 - Prefix reuse rate: 50.00%
@@ -100,7 +100,7 @@
 - KV cache is sized on the trace's P99 context (see Memory Estimation), not on max_model_len: longer requests need proportionally more KV, so the peak-memory figure and the memory headroom above are bounds for the observed workload, not worst-case guarantees
 - Communication penalty factors are based on historical profiles, not measured for this specific deployment
 - Per-token serving time is assumed to be 20ms/token for decode plus 0.5ms/token for prefill, not measured on this GPU. It drives both the estimated concurrency above and the batch size derived from it (max num seqs ≈ concurrency × 1.5): if real per-token latency is higher, the true concurrency and the batch size needed to serve it are larger than reported, and throughput/SLO estimates below are optimistic
-- End-to-end latency is derived, not measured: the figure above multiplies P95 ITL by the trace's P99 output length (3943 tokens) and adds P95 TTFT. p99_e2e_ms in slo.yaml is never used to reject candidates, so a plan can pass every checked constraint and still miss it
+- End-to-end latency is derived, not measured: the figure above multiplies P95 ITL by the trace's P99 output length (3943.1 tokens) and adds P95 TTFT. p99_e2e_ms in slo.yaml is never used to reject candidates, so a plan can pass every checked constraint and still miss it
 - Backend version floors are declared, not verified: vllm >=0.6.0, sglang >=0.4.0 come from backends.yaml and AutoPilot never inspects the deployed backend, so a binary older than the declared floor will silently serve this plan with fewer features (e.g. prefix cache / chunked prefill) than the estimates assume
 
 ## Pre-deployment Verification Recommendations
