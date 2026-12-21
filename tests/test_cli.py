@@ -2470,6 +2470,48 @@ class TestCli:
         assert "本周期存在显存压力" not in result.output
         assert "本批窗口内曾发生 OOM" in result.output
 
+    def test_reconcile_low_util_with_kv_rising_does_not_advise_smaller_pool(
+        self, tmp_path
+    ):
+        """回归: 最近窗口 KV 越线时，低利用提示不得建议换更小的池.
+
+        与 OOM 场景同源：kv_high_rising 已提示「换更大显存的池」，若低利用分支
+        仍打印「换更小 GPU 池」，终端同一屏出现方向相反的两条建议。
+        """
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 1.0, "queue_depth": 0, '
+                '"p95_ttft_ms": 100, "p95_itl_ms": 10, '
+                '"gpu_utilization": 0.10, '
+                f'"kv_cache_utilization": {0.60 if i < 4 else 0.92}, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i in range(5)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "换更大显存的池" in result.output
+        assert "本周期存在显存压力" in result.output
+        assert "如需节省成本请人工评估更换更小的 GPU 池" not in result.output
+
     def test_verbose_flag_adjusts_log_level(self, tmp_path):
         """-vv 时日志级别为 DEBUG（覆盖 verbose 分支）."""
         result = CliRunner().invoke(main, ["-vv", *_plan_args(str(tmp_path / "p"))])

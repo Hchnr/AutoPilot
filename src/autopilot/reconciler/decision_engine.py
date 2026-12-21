@@ -94,13 +94,17 @@ def is_error_rate_elevated(analysis: dict) -> bool:
 
 
 def has_active_memory_pressure(analysis: dict) -> bool:
-    """本周期是否仍有显存压力（近期 OOM 或 KV 高位受限）.
+    """本周期是否仍有显存压力（近期 OOM、KV 高位受限或最近窗口越线）.
 
     只看近期 OOM：累计 ``total_oom`` 包含早已恢复的历史 OOM（决策侧已标记
     ``oom_historical`` 并明确「最近 5 个窗口无 OOM、本次不据此改配置」）。若这里
     仍用 ``total_oom > 0``，同一份报告会一边说近期无 OOM，一边在低利用率提示里
     写「本周期存在显存压力（OOM 或 KV 接近上限）」。报告与 CLI 必须共用这一判据，
     避免两处分叉。
+
+    最近窗口刚越过 KV 高水位（``kv_high_rising``）同样属于显存压力：此时报告
+    会提示「盯住后续窗口，必要时降低 max_num_seqs 或换更大显存的池」，若低利用
+    提示仍建议「换更小更便宜的池」，同一屏又出现方向相反的换池建议。
     """
     recent_oom = bool(analysis.get("errors", {}).get("total_oom", 0)) and not (
         analysis.get("oom_historical")
@@ -108,6 +112,7 @@ def has_active_memory_pressure(analysis: dict) -> bool:
     return bool(
         analysis.get("kv_high_unactionable")
         or analysis.get("kv_dtype_quality_blocked")
+        or analysis.get("kv_high_rising")
         or recent_oom
     )
 

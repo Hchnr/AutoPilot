@@ -1524,6 +1524,35 @@ class TestReconcileReporter:
         assert "not advisable" not in report
         assert "No action needed" not in report
 
+    def test_low_util_does_not_advise_smaller_pool_under_kv_rising(self):
+        """回归: 最近窗口 KV 越线时，低利用提示不得建议换更小的池.
+
+        副本数 1、GPU 持续低位、KV 最新窗口 92% 但均值 66% 时，决策侧同时置位
+        low_util_unactionable 与 kv_high_rising：报告一边说「必要时降低
+        max_num_seqs 或换更大显存的池」，一边又说「可人工换更小更便宜的池」。
+        方向相反的两条换池建议不能同屏。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 5,
+                "low_util_unactionable": True,
+                "kv_high_rising": {
+                    "latest_kv": 0.92,
+                    "avg_kv": 0.664,
+                    "windows": 5,
+                    "windows_above_high": 1,
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "this cycle also shows memory pressure" in report
+        assert "not advisable" in report
+        assert "evaluate a smaller/cheaper GPU pool manually" not in report
+        assert "move to a larger-memory pool" in report
+        assert "No action needed" not in report
+
     def test_kv_dtype_quality_blocked_not_reported_as_healthy(self):
         """回归: 切 fp8 被质量约束拦下时，decision_log 必须披露而非保持沉默.
 
