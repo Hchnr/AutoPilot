@@ -1720,6 +1720,69 @@ class TestErrorRateHealth:
         assert is_error_rate_elevated(calm_analysis) is False
         assert "error_rate_rising" not in calm_analysis
 
+    def test_kv_high_threshold_float_edge_avoids_dtype_switch(self):
+        """回归: KV 均值落在 90% 浮点误差带内时不得误切 fp8 KV dtype.
+
+        实测 3 窗 KV 均为 0.9000000000000002（内置 sum 均值即
+        0.9000000000000002 > 0.9）：旧的严格比较会触发 change_kv_cache_dtype，
+        理由却打印 "KV cache utilization high (90%)"，自相矛盾；同一份数据在
+        3.11 朴素求和与 3.12 补偿求和下还会得出不同操作。均值与最新窗口必须
+        共用容差判据。
+        """
+        plan = _build_plan("bf16", "auto")
+        base = _make_telemetry(count=3, gpu_util=0.6)
+        edge = [
+            record.model_copy(update={"kv_cache_utilization": 0.9000000000000002})
+            for record in base
+        ]
+        edge_analysis = analyze_telemetry(edge)
+        assert edge_analysis["kv_cache_utilization"]["avg"] > 0.9
+        assert decide_actions(plan, edge, edge_analysis) == []
+        assert "kv_high_rising" not in edge_analysis
+        assert "kv_high_unactionable" not in edge_analysis
+        # 对照: 明确高于 90% 时仍须切换到 fp8 KV cache
+        ctrl = [record.model_copy(update={"kv_cache_utilization": 0.92}) for record in base]
+        ctrl_actions = decide_actions(plan, ctrl, analyze_telemetry(ctrl))
+        assert [action.action for action in ctrl_actions] == ["change_kv_cache_dtype"]
+        assert ctrl_actions[0].to_value == "fp8"
+        assert "KV cache utilization high (92%)" in ctrl_actions[0].reason
+
+    def test_tp_halving_at_half_kv_does_not_claim_overflow(self):
+        """回归: KV 恰好落在 50% 浮点误差带内时不得判定 TP 减半会溢出.
+
+        实测 3 窗 KV 均为 0.5000000000000001（内置 sum 均值即
+        0.5000000000000001 > 0.5）：扩容触顶后旧的严格比较 __ * 2 > 1.0
+        判定减半 TP 会翻倍显存，转而要求 change_gpu_pool，理由却写
+        "observed KV cache utilization 50%"，与「50% 翻倍仍放得下」矛盾。
+        """
+        plan = _build_plan("bf16", "auto").model_copy(
+            update={
+                "gpu_pool_capacity": 8,
+                "estimated_peak_memory_per_gpu_gb": 32.0,
+                "estimated_memory_headroom": 0.6,
+            }
+        )
+        base = _make_telemetry(count=3, ttft=920, gpu_util=0.85)
+        loaded = [
+            record.model_copy(update={"queue_depth": qd})
+            for record, qd in zip(base, [2, 8, 14], strict=True)
+        ]
+        edge = [
+            record.model_copy(update={"kv_cache_utilization": 0.5000000000000001})
+            for record in loaded
+        ]
+        edge_actions = decide_actions(plan, edge, analyze_telemetry(edge))
+        assert [action.action for action in edge_actions] == ["change_tp"]
+        assert edge_actions[0].from_value == 4
+        assert edge_actions[0].to_value == 2
+        assert "would not fit" not in edge_actions[0].reason
+        # 对照: 明确高于 50% 时仍须改换更大显存 GPU 池
+        ctrl = [record.model_copy(update={"kv_cache_utilization": 0.55}) for record in loaded]
+        ctrl_actions = decide_actions(plan, ctrl, analyze_telemetry(ctrl))
+        assert [action.action for action in ctrl_actions] == ["change_gpu_pool"]
+        assert "observed KV cache utilization 55%" in ctrl_actions[0].reason
+        assert "would not fit" in ctrl_actions[0].reason
+
     def test_plan_over_capacity_disclosed_even_when_metrics_healthy(self):
         """回归: plan 自身超出 GPU 上限时，健康指标不得被报成「可接受」.
 

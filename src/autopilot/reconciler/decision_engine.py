@@ -51,6 +51,22 @@ ERROR_RATE_HEALTH_THRESHOLD = 0.05
 LOAD_BEYOND_PLAN_FACTOR = 2.0
 
 
+def _above_ratio_threshold(value: float, threshold: float) -> bool:
+    """比值是否**明确**高于阈值（阈值上的浮点误差视为等值）.
+
+    多窗口均值经 ``sum(vals) / len(vals)`` 后可能比阈值高出一个浮点误差（例如
+    各窗同为 90.00000000000001% 时均值落在阈值浮点容差带内），而报告只印整数
+    百分比。若阈值比较用严格 ``>``，这类「看起来正好等于阈值」的输入会被判成
+    越线：KV 在 90% 上误触发切 fp8、50% 上被误判减半 TP 会溢出。更麻烦的是
+    求和精度随 Python 版本变化（3.12 起 ``sum`` 对浮点做补偿求和，3.11 为朴素
+    累加），同一份 telemetry 在 CI 两个版本上可能给出不同操作。因此所有比值
+    阈值比较都走这里，容差内视为等于阈值。
+    """
+    if math.isclose(value, threshold, rel_tol=1e-12, abs_tol=1e-15):
+        return False
+    return value > threshold
+
+
 def _above_error_threshold(rate: float) -> bool:
     """错误率是否**明确**超过健康阈值（浮点误差内等值视为未超过）.
 
@@ -60,11 +76,7 @@ def _above_error_threshold(rate: float) -> bool:
     0.05000000000000001、最新窗口 7%）会被两边同时判为不成立——均值不算偏高、
     又不满足「均值未越线」，最新窗口的故障被静默成「在可接受范围内」。
     """
-    if math.isclose(
-        rate, ERROR_RATE_HEALTH_THRESHOLD, rel_tol=1e-12, abs_tol=1e-15
-    ):
-        return False
-    return rate > ERROR_RATE_HEALTH_THRESHOLD
+    return _above_ratio_threshold(rate, ERROR_RATE_HEALTH_THRESHOLD)
 
 
 def is_error_rate_elevated(analysis: dict) -> bool:
@@ -275,7 +287,7 @@ def decide_actions(
     critical_reason = (
         f"KV cache utilization critical ({current_kv:.0%} in the latest window)"
     )
-    if current_kv > KV_CACHE_CRITICAL_THRESHOLD:
+    if _above_ratio_threshold(current_kv, KV_CACHE_CRITICAL_THRESHOLD):
         reduced = max(int(plan.max_num_seqs * 0.75), MIN_MAX_NUM_SEQS)
         # 仅当确实能降低 max_num_seqs 时才产出操作，避免空操作独占冷却窗口；
         # 无法降并发时同上，退化为显存缓解/换池建议。
@@ -378,7 +390,7 @@ def decide_actions(
     # - int8 与 fp8 同为 1 字节（空操作）
     # - int4 仅 0.5 字节，切到 fp8 会翻倍占用（有害）
     current_kv_bytes = KV_DTYPE_BYTES.get(_effective_kv_dtype(plan), 2.0)
-    if avg_kv > KV_CACHE_HIGH_THRESHOLD:
+    if _above_ratio_threshold(avg_kv, KV_CACHE_HIGH_THRESHOLD):
         if current_kv_bytes > _FP8_KV_BYTES:
             # 质量约束一致性：plan 侧候选生成会按 minimum_quality_retention 过滤
             # fp8 KV 候选（KV_DTYPE_QUALITY_RETENTION），用户声明 0.999 时 planner
@@ -423,10 +435,9 @@ def decide_actions(
         # 「缩容会抬高单卡占用，不能算作缓解」，不能一边这样判定、一边照旧缩容。
         # 实测：副本 2、GPU 15% 持续 6 窗、KV 92%（dtype 已是 fp8）时，报告同时
         # 给出 scale_replicas 2→1 (risk=low) 与「KV 92% 请人工评估扩容或换池」。
-        kv_has_headroom = (
-            kv_utils[-1] <= KV_CACHE_HIGH_THRESHOLD
-            and avg_kv <= KV_CACHE_HIGH_THRESHOLD
-        )
+        kv_has_headroom = not _above_ratio_threshold(
+            kv_utils[-1], KV_CACHE_HIGH_THRESHOLD
+        ) and not _above_ratio_threshold(avg_kv, KV_CACHE_HIGH_THRESHOLD)
         if plan.replicas > 1 and kv_has_headroom:
             candidates.append(
                 ReconcileAction(
@@ -496,7 +507,7 @@ def decide_actions(
     # decision_log.md 会一边建议 max_num_seqs 128 → 96（降低 KV 占用），一边在
     # Unresolved Signals 声称 no automated relief available、建议人工扩容。
     if (
-        avg_kv > KV_CACHE_HIGH_THRESHOLD
+        _above_ratio_threshold(avg_kv, KV_CACHE_HIGH_THRESHOLD)
         and not any(_relieves_kv_pressure(a) for a in candidates)
         # dtype 切换被质量约束拦下时，「生效 dtype 已是最低占用」这句话是假的：
         # 实测 bf16 权重 + minimum_quality_retention 0.999 时终端连着印两行——
@@ -529,8 +540,8 @@ def decide_actions(
     # 「No action needed / 当前部署在可接受范围内」——把正在爬向临界值的窗口说成了
     # 可接受状态。这里只补披露，不新增操作。
     if (
-        current_kv > KV_CACHE_HIGH_THRESHOLD
-        and avg_kv <= KV_CACHE_HIGH_THRESHOLD
+        _above_ratio_threshold(current_kv, KV_CACHE_HIGH_THRESHOLD)
+        and not _above_ratio_threshold(avg_kv, KV_CACHE_HIGH_THRESHOLD)
         and not any(_relieves_kv_pressure(a) for a in candidates)
     ):
         analysis["kv_high_rising"] = {
@@ -540,7 +551,9 @@ def decide_actions(
             # 连续越线窗口数：1 个窗口与「已经连续 3 个窗口越线」的紧迫程度不同，
             # 报告要能区分，不能只给一个「已越线」的布尔值。
             "windows_above_high": _trailing_streak(
-                windows, kv_utils, lambda v: v > KV_CACHE_HIGH_THRESHOLD
+                windows,
+                kv_utils,
+                lambda v: _above_ratio_threshold(v, KV_CACHE_HIGH_THRESHOLD),
             ),
         }
 
@@ -827,12 +840,12 @@ def _tp_halving_overflows_memory(
     旧 plan 文件没有 estimated_peak_memory_per_gpu_gb / estimated_memory_headroom
     （反序列化为 0），无法判断，按「未知即不阻断」处理，仍给 change_tp 建议。
     """
-    if kv_utilization is not None and kv_utilization * 2 > 1.0:
+    if kv_utilization is not None and _above_ratio_threshold(kv_utilization, 0.5):
         return True, f"observed KV cache utilization {kv_utilization:.0%}"
     if plan.estimated_peak_memory_per_gpu_gb <= 0 or plan.estimated_memory_headroom <= 0:
         return False, ""
     used_ratio = 1.0 - plan.estimated_memory_headroom
-    if used_ratio * 2 > 1.0:
+    if _above_ratio_threshold(used_ratio, 0.5):
         return True, f"per-GPU memory already {used_ratio:.0%} used (plan estimate)"
     return False, ""
 

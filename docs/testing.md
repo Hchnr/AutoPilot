@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 784 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 786 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -287,6 +287,8 @@ python -m mypy  # 类型检查门禁
 | `test_reconcile_discloses_itl_breach_when_action_targets_ttft`（test_cli）| 端到端：动作只为 TTFT 选档时，CLI 与 decision_log 仍点出同时越线的 ITL（6 窗 80ms > 45ms） |
 | `test_unaddressed_latency_notice_when_action_mitigates_queueing`（test_cli）| CLI 的「不是按这条 SLO 选的档」措辞与「并不处置」措辞互斥，两档文案各归其位 |
 | `test_threshold_mean_float_error_still_discloses_latest_spike`（test_reconciler）| 回归：3 窗错误率 `0.05000000000000001/0.0/0.1` 的均值落在 5% 阈值的浮点容差带内，`is_error_rate_elevated` 判未超标而旧的 `error_rate_rising` 要求严格 `avg <= 0.05` 不成立，两个信号同时不置位、最新窗 10% 失败率仍打印「No action needed」；现均值与最新窗口共用同一容差判据 `_above_error_threshold`，容差带内的窗口也不计入 `windows_above`，并含「全窗恰在阈值不置位」对照组 |
+| `test_kv_high_threshold_float_edge_avoids_dtype_switch`（test_reconciler）| 回归：3 窗 KV 均为 `0.9000000000000002`（均值同值 > 0.9 但在浮点容差带内），旧严格比较误报 `change_kv_cache_dtype` 且理由打印自相矛盾的 "KV cache utilization high (90%)"；现 KV 临界/偏高/缩容余量/不可执行/上升及 `_tp_halving_overflows_memory` 统一共用 `_above_ratio_threshold`，边界返回 `[]` 且不置 `kv_high_rising`/`kv_high_unactionable`；对照 `0.92` 仍切 fp8 且理由含 "high (92%)" |
+| `test_tp_halving_at_half_kv_does_not_claim_overflow`（test_reconciler）| 回归：KV 恰为 `0.5000000000000001`（均值 > 0.5 但在容差带内）时，旧 `* 2 > 1.0` 误判 TP 减半会溢出并改提 `change_gpu_pool`，理由却写 "observed KV cache utilization 50%"；现返回 `change_tp 4 → 2` 且理由不含 "would not fit"；对照 `0.55` 仍提 `change_gpu_pool` 且理由含 "observed KV cache utilization 55%" |
 
 **验证思路**: 在精确边界上测试（N-1 不触发、N 触发），确认连续性检查正确。
 
