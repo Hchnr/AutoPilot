@@ -47,10 +47,17 @@ def _inherited_thresholds(analysis: dict) -> list[tuple[str, str, float]]:
     return inherited
 
 
-def _asserted_thresholds(analysis: dict) -> bool:
-    """是否有阈值其实是「没人声明过的内置默认」."""
-    sources = analysis.get("slo_threshold_sources") or {}
-    return any(str(origin) in _ASSERTED_ORIGINS for origin in sources.values())
+def _asserted_thresholds(inherited: list[tuple[str, str, float]]) -> bool:
+    """列出的继承阈值里是否有「没人声明过的内置默认」.
+
+    只看真正展示出来的 TTFT/ITL 阈值来源，与 CLI 的 ``_inherited_threshold_note``
+    同口径。此前遍历 ``slo_threshold_sources`` 全部字段：plan 的 slo.yaml 没写
+    ``maximum_gpu_count`` 这类非延迟约束时，该字段在快照里是 ``snapshot_assumed``，
+    即便继承的 ITL 明明是 plan 明确声明过的 ``snapshot``，报告也会升级成
+    「内置默认从未声明，请补全 slo.yaml 重跑 plan」的告警，和同一轮终端提示矛盾。
+    """
+    asserted_labels = {SLO_SOURCE_LABELS[o] for o in _ASSERTED_ORIGINS}
+    return any(origin_label in asserted_labels for _, origin_label, _ in inherited)
 
 
 def generate_reconcile_report(result: ReconcileResult) -> str:
@@ -150,7 +157,7 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 f"{label} {value:g}ms ({source})" for label, source, value in inherited
             )
             if analysis.get("slo_source") == "explicit":
-                if _asserted_thresholds(analysis):
+                if _asserted_thresholds(inherited):
                     # 继承来的这个值连 slo.yaml 都没声明过：不是「想改就在 --slo
                     # 里写一下」这么轻，plan 从一开始就是按默认值选型的。
                     lines.append(
