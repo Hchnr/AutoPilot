@@ -1,5 +1,7 @@
 """Plan 报告生成器."""
 
+import math
+
 from autopilot.analyzer.workload import (
     ASSUMED_DECODE_MS_PER_TOKEN,
     ASSUMED_PREFILL_MS_PER_TOKEN,
@@ -15,6 +17,19 @@ from autopilot.models import (
 )
 from autopilot.models.cluster import declared_memory_gb
 from autopilot.models.slo import assumed_constraint_fields
+
+
+def _exceeds_p99_budget(value: float, budget: float) -> bool:
+    """估算 P99 端到端延迟是否明确超过声明预算（阈值上的浮点误差视为达标）.
+
+    e2e = P95 TTFT + P95 ITL × (P99 output - 1) 由画像插值/放大后的浮点相乘相加
+    得到，恰好落在预算上时可能带 1e-12 级噪声（如 12285.000000000002 对预算
+    12285）。严格 ``>`` 会输出「12285ms > p99_e2e_ms = 12285.0ms」这条自相矛盾
+    的告警；与规划器 ``_within_limit`` / reconcile 延迟门禁共用同一容差口径。
+    """
+    if value <= budget:
+        return False
+    return not math.isclose(value, budget, rel_tol=1e-12, abs_tol=1e-9)
 
 
 def scale_out_allowance(plan: DeploymentPlan, slo: SloConfig) -> tuple[int, str]:
@@ -362,7 +377,9 @@ def generate_plan_report(
     # 只在用户显式写了 p99_e2e_ms 时告警：默认值（10000ms）不是任何人的预算，
     # 拿它去否定方案只会刷出一条无从处置的警告。
     declared_e2e = "p99_e2e_ms" in slo.constraints.model_fields_set
-    if declared_e2e and e2e_p99_ms > slo.constraints.p99_e2e_ms:
+    if declared_e2e and _exceeds_p99_budget(
+        e2e_p99_ms, slo.constraints.p99_e2e_ms
+    ):
         # 「加副本」只在额度没吃满时可执行：池里还剩几张卡，直接看本方案的
         # replicas × TP × PP 与额度之差。吃满时仍写「add replicas」，读者照做会
         # 撞上同一份报告里的 `Total GPUs: 8` / `GPU Pool Capacity: 8 GPUs`。

@@ -389,6 +389,32 @@ class TestPlanReporter:
         assert "12285.4ms > p99_e2e_ms = 12285.2ms" in report
         assert "12285ms > p99_e2e_ms" not in report
 
+    def test_declared_end_to_end_budget_float_error_boundary_not_flagged(self):
+        """回归: 估算 P99 端到端延迟落在预算浮点误差带内时不得告警.
+
+        300 + 15.000000000000002 × 799 = 12285.000000000002，报告按
+        format_number 打印为 12285ms；旧实现严格 ``>`` 会对预算 12285 输出
+        「12285ms > p99_e2e_ms = 12285.0ms」自相矛盾的超额告警。明确越线
+        （ITL=15.0001 → 12285.0799ms）仍须告警。
+        """
+        budget = 12285.0
+        slo = SloConfig(
+            objective=SloObjective(primary="minimize_hourly_cost"),
+            constraints=SloConstraints(
+                p95_ttft_ms=800, p95_itl_ms=45, p99_e2e_ms=budget
+            ),
+        )
+        edge_report = self._render(
+            _plan(estimated_p95_itl_ms=15.000000000000002), slo=slo
+        )
+        assert "exceeds the declared P99 budget" not in edge_report
+        assert "Estimated P99 end-to-end latency: 12285ms" in edge_report
+        ctrl_report = self._render(
+            _plan(estimated_p95_itl_ms=15.0001), slo=slo
+        )
+        assert "exceeds the declared P99 budget" in ctrl_report
+        assert "12285.08ms > p99_e2e_ms = 12285.0ms" in ctrl_report
+
     def test_p99_warning_drops_add_replicas_when_pool_is_full(self):
         """回归: 方案吃满池容量时，不能还建议「加副本」.
 
