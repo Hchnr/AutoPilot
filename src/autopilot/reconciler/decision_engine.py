@@ -697,6 +697,11 @@ def decide_actions(
         analysis["pending_itl_violations"] = itl_violations
     if consecutive_low > 0:
         analysis["pending_low_util_windows"] = consecutive_low
+    if safeguard.blocked_by_cooldown and safeguard.blocked_action is not None:
+        for index, candidate in enumerate(candidates):
+            if candidate is safeguard.blocked_action and index < len(origins):
+                analysis["cooldown_blocked_origin"] = origins[index]
+                break
 
     return []
 

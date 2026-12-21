@@ -1643,6 +1643,72 @@ class TestCli:
         assert "held by the post-action cooldown" in log
         assert "is the suppressed suggestion above" in log
 
+    def test_reconcile_cooldown_dual_breach_itl_not_misattributed(self, tmp_path):
+        """回归: 端到端双延迟违反 + 冷却时，产物不得把 TTFT 降并发说成 ITL 所需.
+
+        规划 max_num_seqs 调到 64，连续 4 窗 TTFT 1500ms 与 ITL 80ms 同时越线、
+        GPU 95% 饱和。首轮产出 TTFT 的 adjust_max_num_seqs 64 -> 32 并进入冷却；
+        次轮 TTFT 与 ITL 均为待处理。真实链路必须把被压制动作的来源带到报告与
+        CLI：TTFT 可称其为所需变更，ITL 不得继承该说法（ITL 饱和时应扩容）。
+        """
+        plan_out = tmp_path / "plan"
+        assert CliRunner().invoke(main, _plan_args(str(plan_out))).exit_code == 0
+        plan_file = plan_out / "deployment_plan.yaml"
+        plan_data = yaml.safe_load(plan_file.read_text(encoding="utf-8"))
+        plan_data["max_num_seqs"] = 64
+        plan_file.write_text(yaml.safe_dump(plan_data), encoding="utf-8")
+        rows = [
+            {
+                "timestamp": f"2026-06-20T10:{i * 5:02d}:00Z",
+                "request_rate": 0.45,
+                "queue_depth": 3,
+                "p95_ttft_ms": 1500,
+                "p95_itl_ms": 80,
+                "gpu_utilization": 0.95,
+                "kv_cache_utilization": 0.4,
+                "oom_count": 0,
+                "error_rate": 0.0,
+            }
+            for i in range(4)
+        ]
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
+        )
+        out = tmp_path / "recon"
+        args = [
+            "reconcile",
+            "--plan",
+            str(plan_file),
+            "--telemetry",
+            str(telemetry),
+            "--output",
+            str(out),
+        ]
+        first = CliRunner().invoke(main, args)
+        assert first.exit_code == 0, first.output
+        assert "建议操作: adjust_max_num_seqs" in first.output
+        second = CliRunner().invoke(main, args)
+        assert second.exit_code == 0, second.output
+        ttft_line = next(
+            line for line in second.output.splitlines() if "违反 TTFT SLO" in line
+        )
+        itl_line = next(
+            line for line in second.output.splitlines() if "违反 ITL SLO" in line
+        )
+        assert "本该执行的变更处于上次操作的冷却期内被压制" in ttft_line
+        assert "被压制建议：adjust_max_num_seqs，max_num_seqs 64 -> 32" in ttft_line
+        assert "本该执行的变更处于上次操作的冷却期内被压制" not in itl_line
+        assert "未产出针对 ITL 的可执行动作" in itl_line
+        assert "并非 ITL 违反" in itl_line
+        log = (out / "decision_log.md").read_text(encoding="utf-8")
+        ttft_chunk = log[log.index("**TTFT SLO violated") : log.index("**ITL SLO violated")]
+        itl_chunk = log[log.index("**ITL SLO violated") : log.index("## Safety Notes")]
+        assert "is the suppressed suggestion above" in ttft_chunk
+        assert "is the suppressed suggestion above" not in itl_chunk
+        assert "was generated for another signal, not for this breach" in itl_chunk
+        assert "no action sized for this breach was emitted this cycle" in itl_chunk
+
     def test_pending_low_util_with_suppressed_scale_down_blames_cooldown(self, capsys):
         """回归: 低负载缩容被冷却压制时，提示要写确切原因而不是猜测列表.
 
@@ -1664,6 +1730,64 @@ class TestCli:
         out = capsys.readouterr().out
         assert "处于冷却期未缩容" in out
         assert "可能被" not in out
+
+    def test_pending_itl_with_ttft_suppressed_action_not_misattributed(
+        self, capsys
+    ):
+        """回归: TTFT 降并发被冷却压制时，不得把它写成 ITL 违反本该执行的变更.
+
+        TTFT 与 ITL 在 elif 链里互斥，同一轮 ITL 连续违反时只会生成 TTFT 的
+        adjust_max_num_seqs 候选。此前 ITL 提示照搬「本该执行的变更处于冷却期被
+        压制（被压制建议：adjust_max_num_seqs）」——把只针对 TTFT 的降并发说成
+        ITL 需要的变更；GPU 饱和时 ITL 实际需要扩容。
+        """
+        summary = {
+            "pending_ttft_violations": 4,
+            "pending_itl_violations": 4,
+            "cooldown_blocked": True,
+            "cooldown_blocked_action": {
+                "action": "adjust_max_num_seqs",
+                "field": "max_num_seqs",
+                "from_value": 64,
+                "to_value": 32,
+                "reason": "TTFT SLO violated for 4 consecutive windows",
+                "origin": "ttft",
+            },
+        }
+        assert _echo_unresolved_signals(summary, has_actions=False) is True
+        out = capsys.readouterr().out
+        ttft_line = next(line for line in out.splitlines() if "违反 TTFT SLO" in line)
+        itl_line = next(line for line in out.splitlines() if "违反 ITL SLO" in line)
+        assert "本该执行的变更处于上次操作的冷却期内被压制" in ttft_line
+        assert "本该执行的变更处于上次操作的冷却期内被压制" not in itl_line
+        assert "未产出针对 ITL 的可执行动作" in itl_line
+        assert "并非 ITL 违反" in itl_line
+
+    def test_pending_low_util_with_suppressed_scale_up_does_not_blame_cooldown(
+        self, capsys
+    ):
+        """回归: 冷却压制的若是扩容，低负载提示不得说「冷却期导致未缩容」.
+
+        被压制建议为 scale_replicas 2 -> 3（由 TTFT 触发）时，旧逻辑只比对
+        action 名称就把冷却期当成未缩容的确切原因，并让读者「见上一条被压制
+        建议」——上一条实际是扩容。现须区分方向并回退到「候选均被压制」口径。
+        """
+        summary = {
+            "pending_low_util_windows": 6,
+            "cooldown_blocked": True,
+            "cooldown_blocked_action": {
+                "action": "scale_replicas",
+                "field": "replicas",
+                "from_value": 2,
+                "to_value": 3,
+                "reason": "TTFT SLO violated for 4 consecutive windows",
+                "origin": "ttft",
+            },
+        }
+        assert _echo_unresolved_signals(summary, has_actions=False) is True
+        out = capsys.readouterr().out
+        assert "处于冷却期未缩容" not in out
+        assert "所有候选建议（含缩容）都被压制" in out
 
     def test_pending_low_util_with_other_suppressed_action_names_cooldown(
         self, capsys
@@ -1717,6 +1841,7 @@ class TestCli:
                     "TTFT SLO violated for 4 consecutive windows, "
                     "scaling up to handle load"
                 ),
+                "origin": "ttft",
             },
         }
         assert _echo_unresolved_signals(summary, has_actions=False) is True

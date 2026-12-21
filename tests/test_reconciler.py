@@ -2750,12 +2750,14 @@ class TestWindowGranularity:
         assert analysis["pending_ttft_violations"] == 3
         # 编排层在此处补写冷却期标记与被打回的建议（见 orchestrator 的对应分支）。
         analysis["cooldown_blocked"] = True
+        assert analysis["cooldown_blocked_origin"] == "ttft"
         analysis["cooldown_blocked_action"] = {
             "action": "scale_replicas",
             "field": "replicas",
             "from_value": 2,
             "to_value": 3,
             "reason": "TTFT SLO violated for 3 consecutive windows",
+            "origin": analysis["cooldown_blocked_origin"],
         }
         report = generate_reconcile_report(
             ReconcileResult(

@@ -779,7 +779,7 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
             # TTFT SLO violated for 4 consecutive windows」，把已知答案退回成待
             # 排查项，运维会去核对一个不存在的原因。
             blocked = summary.get("cooldown_blocked_action") or {}
-            if summary.get("cooldown_blocked"):
+            if summary.get("cooldown_blocked") and blocked.get("origin") == metric.lower():
                 detail = ""
                 if blocked.get("action"):
                     target = (
@@ -795,6 +795,25 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
                     f"⚠️ 已连续 {windows_seen} 个窗口违反 {metric} SLO（已达 "
                     f"{need} 窗口确认阈值），本该执行的变更处于上次操作的冷却期内被"
                     f"压制{detail}：冷却期结束后会自动重新评估，通常无需人工介入。"
+                )
+            elif summary.get("cooldown_blocked"):
+                detail = ""
+                if blocked.get("action"):
+                    target = (
+                        blocked.get("to_value")
+                        if blocked.get("to_value") != ""
+                        else "（需人工指定目标池）"
+                    )
+                    detail = (
+                        f"（被压制建议：{blocked['action']}，{blocked.get('field')} "
+                        f"{blocked.get('from_value')} -> {target}，针对的是其他信号，"
+                        f"并非 {metric} 违反）"
+                    )
+                click.echo(
+                    f"⚠️ 已连续 {windows_seen} 个窗口违反 {metric} SLO（已达 "
+                    f"{need} 窗口确认阈值），但本轮未产出针对 {metric} 的可执行动作；"
+                    f"本轮候选处于上次操作的冷却期内被压制{detail}：冷却期结束后会自动"
+                    "重新评估，如违反持续请核对 decision_log 中的信号与守卫记录。"
                 )
             else:
                 click.echo(
@@ -822,7 +841,11 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         # 只有当被压制的建议就是「缩容」时，冷却期才是这次没缩容的确切原因；
         # 被压制的是别的动作（比如换池）时，仍按未知原因提示人工核对。
         cooldown_explains = bool(
-            summary.get("cooldown_blocked") and blocked.get("action") == "scale_replicas"
+            summary.get("cooldown_blocked")
+            and blocked.get("action") == "scale_replicas"
+            and blocked.get("to_value") != ""
+            and int(blocked.get("to_value", 0))
+            < int(blocked.get("from_value", 0) or 0)
         )
         if cooldown_explains:
             # 原因已知（上一条被压制建议已写明是缩容、且触发原因是低负载）：

@@ -1767,6 +1767,44 @@ class TestReconcileReporter:
         assert "Latency and SLO metrics are within bounds" in report
         assert "other unresolved signals are listed in this report" not in report
 
+    def test_pending_itl_does_not_claim_ttft_suppressed_action_is_needed(self):
+        """回归: 被冷却压制的动作来自 TTFT 时，ITL 段落不得宣称它就是所需变更.
+
+        双延迟违反时 TTFT 与 ITL 的 elif 只生成 TTFT 候选（如降并发）。旧报告让
+        ITL 段落也写「The change this breach needs is the suppressed suggestion
+        above (adjust_max_num_seqs)」——把针对 TTFT 的降并发错归因为 ITL 处置。
+        现仅当被压制动作 origin 与该指标一致才给出所需变更断言。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 4,
+                "pending_ttft_violations": 4,
+                "pending_itl_violations": 4,
+                "cooldown_blocked": True,
+                "cooldown_blocked_action": {
+                    "action": "adjust_max_num_seqs",
+                    "field": "max_num_seqs",
+                    "from_value": 64,
+                    "to_value": 32,
+                    "reason": "TTFT SLO violated for 4 consecutive windows",
+                    "origin": "ttft",
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        ttft_chunk = report[
+            report.index("**TTFT SLO violated") : report.index("**ITL SLO violated")
+        ]
+        itl_chunk = report[
+            report.index("**ITL SLO violated") : report.index("## Safety Notes")
+        ]
+        assert "is the suppressed suggestion above" in ttft_chunk
+        assert "is the suppressed suggestion above" not in itl_chunk
+        assert "was generated for another signal, not for this breach" in itl_chunk
+        assert "no action sized for this breach was emitted this cycle" in itl_chunk
+
     def test_cooldown_does_not_mask_error_rate(self):
         """回归: 冷却期压制操作时，错误率偏高的提示仍须输出."""
         result = ReconcileResult(

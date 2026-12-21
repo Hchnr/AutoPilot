@@ -700,8 +700,10 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                 # 触发原因是什么」写清楚了：此处再把原因写成未知（或不写），读者
                 # 就只能自己去把两段拼起来，甚至去核对一个并不存在的门禁。
                 blocked = analysis.get("cooldown_blocked_action") or {}
-                detail = ""
-                if blocked.get("action"):
+                # 被压制动作可能由另一信号触发（如 TTFT 降并发，而同一轮 ITL 也
+                # 连续违反）：把它写成「这条违反需要的变更」会错误归因，读者据此
+                # 会以为降并发已覆盖 ITL（GPU 饱和时真正需要的是扩容）。
+                if blocked.get("origin") == metric.lower():
                     target = (
                         blocked.get("to_value")
                         if blocked.get("to_value") != ""
@@ -714,13 +716,35 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                         "cooldown is holding back and it is re-evaluated once the "
                         "cooldown ends."
                     )
-                notes.append(
-                    f"**{metric} SLO violated for {windows_seen} consecutive "
-                    f"window(s) (at or above the {need}-window confirmation "
-                    "threshold); the suggested change is held by the post-action "
-                    f"cooldown, so no action was made this cycle.**{detail} This is "
-                    "not a statement that the deployment is healthy.\n"
-                )
+                    notes.append(
+                        f"**{metric} SLO violated for {windows_seen} consecutive "
+                        f"window(s) (at or above the {need}-window confirmation "
+                        "threshold); the suggested change is held by the post-action "
+                        f"cooldown, so no action was made this cycle.**{detail} This is "
+                        "not a statement that the deployment is healthy.\n"
+                    )
+                else:
+                    detail = ""
+                    if blocked.get("action"):
+                        target = (
+                            blocked.get("to_value")
+                            if blocked.get("to_value") != ""
+                            else "a target that requires manual selection"
+                        )
+                        detail = (
+                            f" The suppressed suggestion above (`{blocked['action']}`, "
+                            f"{blocked.get('field')} {blocked.get('from_value')} -> "
+                            f"{target}) was generated for another signal, not for this "
+                            "breach, and will be re-evaluated once the cooldown ends."
+                        )
+                    notes.append(
+                        f"**{metric} SLO violated for {windows_seen} consecutive "
+                        f"window(s) (at or above the {need}-window confirmation "
+                        "threshold); no action sized for this breach was emitted this "
+                        "cycle, and the candidates raised were held by the post-action "
+                        f"cooldown.**{detail} This is not a statement that the "
+                        "deployment is healthy.\n"
+                    )
                 continue
             notes.append(
                 f"**{metric} SLO violated for {windows_seen} consecutive "

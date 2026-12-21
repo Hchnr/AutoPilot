@@ -419,6 +419,7 @@ def reconcile_workflow(
                 # pending_* 兜底披露的那个信号（它一旦被压制，摘要里只剩一行
                 # "OOM events: N"），读者因此无法判断要不要立刻人工执行同样的变更。
                 "reason": blocked.reason,
+                "origin": analysis.get("cooldown_blocked_origin", ""),
             }
     # 错误率异常（即使延迟/SLO 正常）：延迟指标健康不代表服务健康，37% 请求
     # 失败却被报「在可接受范围内」会误导运维。不自动产出配置操作，仅标记供
