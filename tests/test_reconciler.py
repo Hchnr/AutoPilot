@@ -740,6 +740,44 @@ class TestDecisionPriority:
         )
         assert actions_ok[0].action == "change_kv_cache_dtype"
 
+    def test_floor_relief_quality_gate_includes_weight_precision(self):
+        """回归: 并发下限的显存兜底切 KV 时，质量门禁同样须计入权重精度损失.
+
+        fp8 权重 + fp16 KV 的方案自身质量保持率 0.995 合法，但兜底切到 fp8 KV
+        后合并保持率变为 0.99301 < 0.995。此前只比较 KV 单项 0.998，误放行并
+        产出违反 minimum_quality_retention 的切换；修复后应降级到换池兜底。
+        """
+        plan = DeploymentPlan(
+            gpu_pool="h800",
+            gpu_type="H800-80GB",
+            backend="vllm",
+            replicas=1,
+            tensor_parallel=4,
+            pipeline_parallel=1,
+            precision="fp8",
+            kv_cache_dtype="fp16",
+            max_num_seqs=MIN_MAX_NUM_SEQS,
+            max_num_batched_tokens=8192,
+            enable_prefix_cache=True,
+            enable_chunked_prefill=True,
+        )
+        constraints = SloConstraints(minimum_quality_retention=0.995)
+        telemetry = _make_telemetry(count=1, kv_util=0.97)
+        actions = decide_actions(
+            plan, telemetry, analyze_telemetry(telemetry), constraints=constraints
+        )
+        assert len(actions) == 1
+        assert actions[0].action == "change_gpu_pool"
+        assert "0.99301" in actions[0].reason
+        # 对照: 约束低于合并保持率时仍可切 fp8 KV 缓解显存
+        relaxed = SloConstraints(minimum_quality_retention=0.99)
+        telemetry_ok = _make_telemetry(count=1, kv_util=0.97)
+        actions_ok = decide_actions(
+            plan, telemetry_ok, analyze_telemetry(telemetry_ok), constraints=relaxed
+        )
+        assert actions_ok[0].action == "change_kv_cache_dtype"
+        assert actions_ok[0].to_value == "fp8"
+
     def test_oom_reduction_never_goes_below_planner_floor(self):
         """回归: OOM 降批量不得低于规划器下限 MIN_MAX_NUM_SEQS.
 
@@ -1252,6 +1290,50 @@ class TestDecisionPriority:
             assert len(actions) == 1, q
             assert actions[0].action == "change_kv_cache_dtype", q
             assert "kv_dtype_quality_blocked" not in analysis, q
+
+    def test_quality_constraint_includes_weight_precision_on_kv_fp8_switch(self):
+        """回归: 切 fp8 KV 的质量门禁须按「权重精度 × KV dtype」合并口径判定.
+
+        方案本身是 fp8 权重 + fp16 KV：planner 侧保持率 0.995 × 1.0 = 0.995，
+        在 minimum_quality_retention=0.995 下合法（等值放行）。但切 fp8 KV 后合并
+        保持率降为 0.995 × 0.998 = 0.99301 < 0.995。此前 reconcile 只拿 KV 单项
+        系数 0.998 与约束比较，误判 0.995 ≤ 0.998 从而放行切换——把一个 planner
+        会淘汰的配置强加给用户；现在与 planner 同口径拦截并披露合并保持率。
+        """
+        plan = _build_plan(precision="fp8", kv_cache_dtype="fp16")
+        telemetry = _make_telemetry(count=1, kv_util=0.92)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(minimum_quality_retention=0.995)
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert all(a.action != "change_kv_cache_dtype" for a in actions)
+        blocked = analysis["kv_dtype_quality_blocked"]
+        assert blocked["minimum_quality_retention"] == 0.995
+        assert blocked["fp8_quality_retention"] == pytest.approx(0.99301)
+        assert "kv_high_unactionable" not in analysis
+        # 对照: 约束低于合并保持率（0.99 ≤ 0.99301）时照常允许切换
+        relaxed = SloConstraints(minimum_quality_retention=0.99)
+        telemetry_ok = _make_telemetry(count=1, kv_util=0.92)
+        analysis_ok = analyze_telemetry(telemetry_ok)
+        actions_ok = decide_actions(
+            plan, telemetry_ok, analysis_ok, constraints=relaxed
+        )
+        assert len(actions_ok) == 1
+        assert actions_ok[0].action == "change_kv_cache_dtype"
+        assert "kv_dtype_quality_blocked" not in analysis_ok
+        # int8 权重（0.99）同样叠加：0.99 × 0.998 = 0.98802，0.99 声明应被拦截
+        int8_plan = _build_plan(precision="int8", kv_cache_dtype="fp16")
+        telemetry_int8 = _make_telemetry(count=1, kv_util=0.92)
+        analysis_int8 = analyze_telemetry(telemetry_int8)
+        actions_int8 = decide_actions(
+            int8_plan,
+            telemetry_int8,
+            analysis_int8,
+            constraints=SloConstraints(minimum_quality_retention=0.99),
+        )
+        assert all(a.action != "change_kv_cache_dtype" for a in actions_int8)
+        assert analysis_int8["kv_dtype_quality_blocked"][
+            "fp8_quality_retention"
+        ] == pytest.approx(0.98802)
 
 
 class TestErrorRateHealth:

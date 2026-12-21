@@ -475,7 +475,7 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             f"**KV cache utilization high, but switching to fp8 is blocked by the "
             f"quality constraint.** The declared `minimum_quality_retention` "
             f"({blocked_quality.get('minimum_quality_retention', 0)}) is stricter "
-            f"than fp8 KV cache quality retention "
+            f"than the combined weight + fp8 KV quality retention "
             f"({blocked_quality.get('fp8_quality_retention', 0)}), so no dtype "
             "change is applied. Watch capacity headroom; if memory pressure "
             "matters more than the extra quality, relax the constraint or move "

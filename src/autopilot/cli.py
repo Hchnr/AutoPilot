@@ -625,8 +625,9 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         click.echo(
             f"⚠️ KV cache 利用率持续偏高，但切 fp8 被 slo.yaml 的质量约束拦下："
             f"声明的 minimum_quality_retention "
-            f"（{quality_blocked.get('minimum_quality_retention', 0)}）高于 fp8 KV "
-            f"的质量保持率（{quality_blocked.get('fp8_quality_retention', 0)}），"
+            f"（{quality_blocked.get('minimum_quality_retention', 0)}）高于该方案切 "
+            f"fp8 KV 后的合并质量保持率（权重精度 × KV dtype，"
+            f"{quality_blocked.get('fp8_quality_retention', 0)}），"
             "本次未切换 dtype：请关注容量风险；若显存压力比这点质量损失更重要，"
             "可放宽约束或人工换更大显存的 GPU 池。"
         )

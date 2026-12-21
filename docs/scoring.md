@@ -24,7 +24,7 @@ GPU 池 × 后端 × 精度 × TP × PP × KV Cache 精度
 | `num_layers % PP == 0` | Pipeline 各阶段必须等层数 |
 | `TP × PP ≤ pool.count` | 不能超过可用 GPU 数 |
 | `总显存 ≤ GPU 显存 × 0.95` | 必须装得下 |
-| `质量保持率 ≥ 阈值` | bf16/fp16 视为无损；fp8 ≈0.995、int8 ≈0.99、int4 ≈0.96；再叠加**生效** KV dtype 的额外损失（`auto` 跟随权重精度，fp8 权重 + auto 与显式 fp8 同按 0.995×0.998 判定） |
+| `质量保持率 ≥ 阈值` | bf16/fp16 视为无损；fp8 ≈0.995、int8 ≈0.99、int4 ≈0.96；再叠加**生效** KV dtype 的额外损失（`auto` 跟随权重精度，fp8 权重 + auto 与显式 fp8 同按 0.995×0.998 判定）。reconcile 的 fp8 KV 切换门禁与并发下限兜底复用同一套合并保持率（权重精度 × 目标 KV dtype），不得只看 KV 单项系数 |
 | `总 GPU 数 ≤ max_gpu_count` | SLO 定义的资源预算 |
 
 ### Batch 参数选择

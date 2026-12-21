@@ -14,8 +14,8 @@ from autopilot.models.slo import (
 )
 from autopilot.models.telemetry import TelemetryRecord
 from autopilot.planner.candidate_generator import (
-    KV_DTYPE_QUALITY_RETENTION,
     MIN_MAX_NUM_SEQS,
+    combined_quality_retention,
 )
 from autopilot.reconciler.safeguards import SafeguardEngine
 from autopilot.reconciler.state import window_index
@@ -424,11 +424,12 @@ def decide_actions(
     if _above_ratio_threshold(avg_kv, KV_CACHE_HIGH_THRESHOLD):
         if current_kv_bytes > _FP8_KV_BYTES:
             # 质量约束一致性：plan 侧候选生成会按 minimum_quality_retention 过滤
-            # fp8 KV 候选（KV_DTYPE_QUALITY_RETENTION），用户声明 0.999 时 planner
-            # 永远不会推荐 fp8 方案；若 reconcile 在 KV 偏高时无视同一约束把
-            # dtype 切到 fp8，就等于替用户接受了一个他已显式拒绝的质量损失。
-            # 此处与 planner 用同一系数表判定，被约束拦下时显式披露而非静默跳过。
-            fp8_retention = KV_DTYPE_QUALITY_RETENTION["fp8"]
+            # fp8 KV 候选（权重精度 × 生效 KV dtype 的合并保持率），用户声明
+            # 0.999 时 planner 永远不会推荐 fp8 方案；若 reconcile 在 KV 偏高时
+            # 无视同一约束把 dtype 切到 fp8，就等于替用户接受了一个他已显式拒绝
+            # 的质量损失（fp8 权重/int8 权重下权重损失同样计入，不能只看 KV 系数）。
+            # 此处复用 planner 的合并保持率判定，被约束拦下时显式披露而非静默跳过。
+            fp8_retention = combined_quality_retention(plan.precision, "fp8")
             min_quality = (
                 constraints.minimum_quality_retention
                 if constraints is not None
@@ -825,9 +826,9 @@ def _memory_relief_action(
     min_quality = (
         constraints.minimum_quality_retention if constraints is not None else None
     )
+    fp8_target_retention = combined_quality_retention(plan.precision, "fp8")
     quality_allows_fp8 = (
-        min_quality is None
-        or min_quality <= KV_DTYPE_QUALITY_RETENTION["fp8"]
+        min_quality is None or min_quality <= fp8_target_retention
     )
     if current_kv_bytes > _FP8_KV_BYTES and quality_allows_fp8:
         return ReconcileAction(
@@ -845,7 +846,7 @@ def _memory_relief_action(
         dtype_reason = (
             f"{reason}; max_num_seqs already at floor, and switching to fp8 KV "
             f"cache is blocked by the declared minimum_quality_retention "
-            f"({min_quality} > {KV_DTYPE_QUALITY_RETENTION['fp8']}), so a "
+            f"({min_quality} > {fp8_target_retention}), so a "
             "larger-memory GPU pool is suggested instead"
         )
     else:

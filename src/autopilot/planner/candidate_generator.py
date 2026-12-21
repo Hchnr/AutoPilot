@@ -43,6 +43,19 @@ KV_DTYPE_QUALITY_RETENTION: dict[str, float] = {
 }
 
 
+def combined_quality_retention(precision: str, kv_dtype: str) -> float:
+    """权重精度与实际生效 KV dtype 的合并质量保持率（planner/reconcile 同判）.
+
+    ``auto`` 跟随权重精度，因此 fp8 权重 + ``auto`` 与显式 ``fp8`` KV 是同一份
+    物理配置，必须按相同保持率判定。收在一处避免 planner 候选过滤与 reconcile
+    的 fp8 切换门禁各自计算、口径漂移。
+    """
+    effective_kv_dtype = precision if kv_dtype == "auto" else kv_dtype
+    return PRECISION_QUALITY_RETENTION.get(
+        precision, 1.0
+    ) * KV_DTYPE_QUALITY_RETENTION.get(effective_kv_dtype, 1.0)
+
+
 def _resolve_profile(
     profile_lookup: ProfileLookup | None,
     gpu_type: str,
@@ -304,14 +317,8 @@ def generate_candidates(
                             # auto 跟随权重精度，因此 fp8 权重 + auto 与显式 fp8 KV
                             # 是同一份物理配置，必须按相同保持率判定，否则显式
                             # fp8 因 0.995×0.998 被剪、auto 却按 0.995 放行。
-                            quality_retention = PRECISION_QUALITY_RETENTION.get(
-                                precision, 1.0
-                            )
-                            effective_kv_dtype = (
-                                precision if kv_dtype == "auto" else kv_dtype
-                            )
-                            quality_retention *= KV_DTYPE_QUALITY_RETENTION.get(
-                                effective_kv_dtype, 1.0
+                            quality_retention = combined_quality_retention(
+                                precision, kv_dtype
                             )
                             if (
                                 quality_retention

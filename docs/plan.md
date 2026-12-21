@@ -266,8 +266,8 @@ d 个连 1 副本都超出 maximum_gpu_count，e 个 TTFT 超 SLO，f 个 ITL �
 |------|----------|------|----------|
 | TTFT > SLO（队列平稳且可降并发则降 batch，否则扩容） | ≥3 | adjust_max_num_seqs / scale_replicas（low）；达 GPU 上限时 change_tp / change_gpu_pool（high） | low / high |
 | ITL > SLO（GPU util ≤ 0.9 且可降并发则降 batch，否则扩容） | ≥3 | adjust_max_num_seqs / scale_replicas（low）；达 GPU 上限时 change_tp / change_gpu_pool（high） | low / high |
-| KV Cache util > 0.95（临界，预防 OOM） | 1（立即） | adjust_max_num_seqs（可降并发时）；并发已在下限则升级 change_kv_cache_dtype（`minimum_quality_retention` 不高于 fp8 保持率 0.998 时）/ change_gpu_pool（约束更严时跳过切 dtype 直接换池，reason 披露被拦） | low / medium / high |
-| KV Cache util > 0.90（偏高，切换 FP8 KV） | 1（立即） | change_kv_cache_dtype（仅当现有 dtype 每元素占用比 fp8 更多，且 `minimum_quality_retention` 不高于 fp8 KV 质量保持率 0.998——约束更严时与 plan 侧候选过滤同判，置 `kv_dtype_quality_blocked` 披露，此时不再置 `kv_high_unactionable`——dtype 并非最低占用）；dtype 已是最低占用时标记 `kv_high_unactionable` 提示人工 | medium |
+| KV Cache util > 0.95（临界，预防 OOM） | 1（立即） | adjust_max_num_seqs（可降并发时）；并发已在下限则升级 change_kv_cache_dtype（切 fp8 后合并保持率「权重精度 × KV dtype」不低于 `minimum_quality_retention` 时）/ change_gpu_pool（约束更严时跳过切 dtype 直接换池，reason 披露被拦与合并保持率） | low / medium / high |
+| KV Cache util > 0.90（偏高，切换 FP8 KV） | 1（立即） | change_kv_cache_dtype（仅当现有 dtype 每元素占用比 fp8 更多，且切 fp8 后合并保持率「权重精度 × KV dtype」不低于 `minimum_quality_retention`——约束更严时与 plan 侧候选过滤同判，置 `kv_dtype_quality_blocked` 披露合并保持率，此时不再置 `kv_high_unactionable`——dtype 并非最低占用）；dtype 已是最低占用时标记 `kv_high_unactionable` 提示人工 | medium |
 | OOM count > 0 | 1（立即） | adjust_max_num_seqs（可降并发时）；并发已在下限则升级 change_kv_cache_dtype / change_gpu_pool | low / medium / high |
 | GPU util < 0.25（连续） | ≥5 | scale_replicas -1；副本数已为 1 时标记 `low_util_unactionable` 提示人工评估更小 GPU 池 | low |
 | 持续 SLO 违规, scale 已到 GPU 上限 | ≥3 | change_tp（TP>1 且为偶数，TP 减半必仍整除 KV head 数）或 change_gpu_pool（TP=1，或 TP 为奇数时无法保证减半后仍整除 head 数） | high (需重启) |
