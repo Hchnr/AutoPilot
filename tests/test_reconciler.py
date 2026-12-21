@@ -281,6 +281,35 @@ class TestReconciler:
         actions = decide_actions(current_plan, telemetry, analysis)
         assert len(actions) == 0
 
+    def test_latency_slo_float_error_boundary_not_violation(self, current_plan):
+        """回归: 观测延迟落在 SLO 浮点误差带内时不得判成延迟违反.
+
+        上游 percentile 聚合可能给出 800.0000000000001 / 45.00000000000001，
+        报告两位小数打印仍是 800ms / 45ms，与阈值完全相同；旧实现严格 ``>``
+        会把连续 3 窗判成违反并触发降批/扩容，与规划器 ``_within_limit`` 的
+        容差口径分叉。
+        """
+        edge = _make_telemetry(
+            count=3, ttft=800.0000000000001, itl=45.00000000000001
+        )
+        edge_analysis = analyze_telemetry(edge)
+        assert decide_actions(current_plan, edge, edge_analysis) == []
+        assert "pending_ttft_violations" not in edge_analysis
+        assert "pending_itl_violations" not in edge_analysis
+        # 对照: 明确越线时两条信号仍各自触发操作
+        ctrl_ttft = _make_telemetry(count=3, ttft=800.001)
+        ttft_actions = decide_actions(
+            current_plan, ctrl_ttft, analyze_telemetry(ctrl_ttft)
+        )
+        assert len(ttft_actions) == 1
+        assert "TTFT SLO violated" in ttft_actions[0].reason
+        ctrl_itl = _make_telemetry(count=3, itl=45.001)
+        itl_actions = decide_actions(
+            current_plan, ctrl_itl, analyze_telemetry(ctrl_itl)
+        )
+        assert len(itl_actions) == 1
+        assert "ITL SLO violated" in itl_actions[0].reason
+
     def test_four_windows_low_util_no_scale_down(self, current_plan):
         """验证: 4 个窗口低利用率（未达 5 窗口阈值）不触发缩容."""
         telemetry = _make_telemetry(count=4, gpu_util=0.15)

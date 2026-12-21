@@ -81,6 +81,19 @@ def _below_ratio_threshold(value: float, threshold: float) -> bool:
     return value < threshold
 
 
+def _exceeds_latency_slo(value: float, limit: float) -> bool:
+    """观测延迟是否明确超过 SLO 上限（阈值上的浮点误差视为达标）.
+
+    与规划器 ``scorer._within_limit`` 同一容差口径：上游 percentile/聚合导出的
+    P95 可能带着浮点噪声（如 800.0000000000001），报告按两位小数打印仍是
+    「800ms vs 800ms 上限」；严格 ``>`` 会把数学上恰等于预算的窗判成违反，
+    连续 3 窗后触发扩容/降批。两条延迟信号必须共用同一判据。
+    """
+    if value <= limit:
+        return False
+    return not math.isclose(value, limit, rel_tol=1e-12, abs_tol=1e-9)
+
+
 def _above_error_threshold(rate: float) -> bool:
     """错误率是否**明确**超过健康阈值（浮点误差内等值视为未超过）.
 
@@ -173,10 +186,14 @@ def decide_actions(
     # 3 小时的 2 条记录 + 1 条记录被算成「持续违反 15 分钟」）。
     windows = [window_index(r.timestamp) for r in telemetry]
     ttft_violations = _trailing_streak(
-        windows, [r.p95_ttft_ms for r in telemetry], lambda v: v > ttft_slo
+        windows,
+        [r.p95_ttft_ms for r in telemetry],
+        lambda v: _exceeds_latency_slo(v, ttft_slo),
     )
     itl_violations = _trailing_streak(
-        windows, [r.p95_itl_ms for r in telemetry], lambda v: v > itl_slo
+        windows,
+        [r.p95_itl_ms for r in telemetry],
+        lambda v: _exceeds_latency_slo(v, itl_slo),
     )
     kv_utils = [r.kv_cache_utilization for r in telemetry]
     avg_kv = sum(kv_utils) / len(kv_utils)
