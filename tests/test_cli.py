@@ -1860,6 +1860,30 @@ class TestCli:
         assert "184%" in out
         assert "延迟指标正常" not in out
 
+    def test_unresolved_signal_percentages_keep_precision_above_thresholds(self, capsys):
+        """回归: CLI 摘要里的百分比不能把刚越线的值舍入成阈值本身.
+
+        报告层已修复 :.0% 的精度问题，但 CLI 仍把 5.04% 印成「均值 5%」与
+        「最近窗口错误率 5% 已超过 5% 健康阈值」，同样自相矛盾。
+        """
+        summary = {
+            "error_rate_elevated": True,
+            "errors": {"avg_error_rate": 0.0504},
+            "error_rate_rising": {
+                "latest_error_rate": 0.0504,
+                "threshold": 0.05,
+                "avg_error_rate": 0.045,
+                "windows": 20,
+                "windows_above": 1,
+            },
+        }
+        assert _echo_unresolved_signals(summary, has_actions=False) is True
+        out = capsys.readouterr().out
+        assert "错误率偏高（均值 5.04%）" in out
+        assert "最近窗口错误率 5.04% 已超过 5% 健康阈值" in out
+        assert "20 个窗口均值仅 4.5%" in out
+        assert "均值 5%）" not in out
+
     def test_scale_down_capacity_shortfall_is_reported_in_summary(self, capsys):
         """回归: 缩容把容量余量压到下限以下时，终端摘要必须写明投影.
 

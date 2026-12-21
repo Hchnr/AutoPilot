@@ -20,7 +20,7 @@ _THRESHOLD_LABELS = {"p95_ttft_ms": "p95 TTFT", "p95_itl_ms": "p95 ITL"}
 _ASSERTED_ORIGINS = ("snapshot_assumed", "default")
 
 
-def _format_percent(ratio: float) -> str:
+def format_percent(ratio: float) -> str:
     """按需保留精度，避免结论里的数值被四舍五入成阈值本身.
 
     5.04% 用 ``:.0%`` 会显示成「5%, above the 5% threshold」，读者看到的
@@ -620,10 +620,10 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         # 其余干净时均值 3%，低于 5% 阈值，报告只印 avg 与「可接受」。
         notes.append(
             f"**Error rate spiked in the latest window "
-            f"({_format_percent(rising_error.get('latest_error_rate', 0))}, above the "
-            f"{_format_percent(rising_error.get('threshold', 0))} health threshold) while the "
+            f"({format_percent(rising_error.get('latest_error_rate', 0))}, above the "
+            f"{format_percent(rising_error.get('threshold', 0))} health threshold) while the "
             f"{rising_error.get('windows', 0)}-window average stays at "
-            f"{_format_percent(rising_error.get('avg_error_rate', 0))} "
+            f"{format_percent(rising_error.get('avg_error_rate', 0))} "
             f"({rising_error.get('windows_above', 0)} of them above the "
             "threshold).** Averaging historically clean windows must not be read as "
             "a healthy deployment: requests are failing right now, so check the "

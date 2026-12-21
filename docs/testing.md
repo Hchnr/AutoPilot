@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 794 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 795 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -290,10 +290,11 @@ python -m mypy  # 类型检查门禁
 | `test_kv_high_threshold_float_edge_avoids_dtype_switch`（test_reconciler）| 回归：3 窗 KV 均为 `0.9000000000000002`（均值同值 > 0.9 但在浮点容差带内），旧严格比较误报 `change_kv_cache_dtype` 且理由打印自相矛盾的 "KV cache utilization high (90%)"；现 KV 临界/偏高/缩容余量/不可执行/上升及 `_tp_halving_overflows_memory` 统一共用 `_above_ratio_threshold`，边界返回 `[]` 且不置 `kv_high_rising`/`kv_high_unactionable`；对照 `0.92` 仍切 fp8 且理由含 "high (92%)" |
 | `test_tp_halving_at_half_kv_does_not_claim_overflow`（test_reconciler）| 回归：KV 恰为 `0.5000000000000001`（均值 > 0.5 但在容差带内）时，旧 `* 2 > 1.0` 误判 TP 减半会溢出并改提 `change_gpu_pool`，理由却写 "observed KV cache utilization 50%"；现返回 `change_tp 4 → 2` 且理由不含 "would not fit"；对照 `0.55` 仍提 `change_gpu_pool` 且理由含 "observed KV cache utilization 55%" |
 | `test_historical_oom_is_not_current_memory_pressure`（test_reporter）| 回归：`oom_historical` 已置位的 20 窗遥测（总计 OOM 2 次但最近 5 窗无 OOM）+ 单副本低利用，旧输出层按累计 `total_oom` 把成本提示写成「本周期存在显存压力（OOM 或 KV 接近上限）」，与同报告「最近 5 窗无 OOM」矛盾；现共用 `has_active_memory_pressure`，恢复「单副本无法缩容」措辞且仍输出历史 OOM 披露 |
-| `test_latest_error_spike_just_above_threshold_keeps_precision`（test_reporter）| 回归：错误率上升披露中 5.04% 曾被 `:.0%` 压成「5%, above the 5% health threshold」，均值 4.5% 也曾被压成阈值本身；现采用 `_format_percent` 按需保留最多两位小数并去掉尾随 0，60%/5% 仍简洁、越线与未越线可区分 |
+| `test_latest_error_spike_just_above_threshold_keeps_precision`（test_reporter）| 回归：错误率上升披露中 5.04% 曾被 `:.0%` 压成「5%, above the 5% health threshold」，均值 4.5% 也曾被压成阈值本身；现采用 `format_percent` 按需保留最多两位小数并去掉尾随 0，60%/5% 仍简洁、越线与未越线可区分 |
 | `test_kv_suppressed_scale_down_projects_from_blocking_average`（test_reconciler）| 回归：前 9 窗 KV 99%、最新一窗 40%（均值 93%）触发 `low_util_blocked_by_kv` 时，旧投影用最新值 40% × 2 = 80%（低于 90% 高水位），与「KV 压力导致不缩容」矛盾；现按 `max(latest, avg)` 投影为 186% |
 | `test_scale_down_capacity_shortfall_at_zero_headroom`（test_reconciler）| 回归：合法 `estimated_capacity_headroom=0`（新产物带 `planned_avg_rps`/`planned_peak_rps`）缩容时曾因 `headroom > 0` 门控跳过 `scale_down_capacity_shortfall`；现照常披露 0% → −100%，旧产物（无 planned 速率、默认 0）对照组仍不误报 |
 | `test_action_reasons_keep_precision_just_above_thresholds`（test_reconciler）| 回归：动作 reason 的 `:.0%` 把 KV 临界 95.04% 印成 `critical (95%)`、把 TP 减半拦截的观测 KV 50.04% 印成 `utilization 50%`，判定越线而数字等于阈值；现统一走 `_format_percent`（最多两位小数、去尾随 0），51%→55% 既有对照仍通过 |
+| `test_unresolved_signal_percentages_keep_precision_above_thresholds`（test_cli）| 回归：报告层修复后 CLI 仍用 `:.0%` 把 5.04% 印成「均值 5%」「最近窗口错误率 5% 已超过 5% 健康阈值」；现 CLI 共用报告层 `format_percent`，覆盖错误率均值、上升提示、KV 无手段/上升、缩容被 KV 压制与容量余量塌陷等所有比例展示 |
 | `test_reconcile_low_util_with_historical_oom_not_called_current_pressure`（test_cli）| 回归：CLI 端到端 20 窗仅第 3 窗 OOM 2 次、GPU 5%、副本 1，旧输出同时出现「最近 5 窗无 OOM」与「本周期存在显存压力」；现输出「无法进一步缩容」与历史 OOM 提示，且不含「本周期存在显存压力」 |
 | `test_scale_up_at_budget_treats_zero_memory_headroom_as_full`（test_reconciler）| 回归：plan 快照 `peak=80GB / headroom=0.0`（峰值等于单卡显存，合法 100% 占用）且观测 KV 30%、池 8 卡已满时，旧代码把 `headroom <= 0` 当旧产物缺字段而返回 `change_tp 4→2`（减半后需 160GB 必然 OOM）；现仅以 `peak <= 0` 标记缺失，判否并改建议 `change_gpu_pool`，理由含 "per-GPU memory already 100% used (plan estimate)" 与 "would not fit"；旧产物（peak=0）对照仍保留 `change_tp` |
 

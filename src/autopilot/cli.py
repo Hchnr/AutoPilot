@@ -18,7 +18,7 @@ from autopilot.reporter.plan_reporter import (
     confidence_level,
     scale_out_allowance,
 )
-from autopilot.reporter.reconcile_reporter import UNRESOLVED_SIGNAL_KEYS
+from autopilot.reporter.reconcile_reporter import UNRESOLVED_SIGNAL_KEYS, format_percent
 
 #: 置信度档位 → 终端摘要里的画像来源说明（与报告 Confidence 一节同口径）
 _CONFIDENCE_NOTES = {
@@ -547,7 +547,7 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         err = summary.get("errors", {}).get("avg_error_rate", 0)
         if has_actions:
             click.echo(
-                f"⚠️ 错误率偏高（均值 {err:.0%}）：本次动作只针对延迟/SLO 信号，"
+                f"⚠️ 错误率偏高（均值 {format_percent(err)}）：本次动作只针对延迟/SLO 信号，"
                 "并不解决请求失败，请排查应用层/上游故障。"
             )
         elif _has_unresolved_non_error_signal(summary):
@@ -555,7 +555,7 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
             # 容量风险）：此时不能断言「延迟指标正常」，否则与紧接着的
             # 「已连续 N 个窗口违反 TTFT」自相矛盾。
             click.echo(
-                f"⚠️ 错误率偏高（均值 {err:.0%}）：延迟/容量信号也未全部解决，"
+                f"⚠️ 错误率偏高（均值 {format_percent(err)}）：延迟/容量信号也未全部解决，"
                 "本次无自动配置操作建议，请排查应用层/上游故障。"
             )
         else:
@@ -581,10 +581,10 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         # 均值把「此刻正在失败」平均掉了：20 个窗口里最新一个 60% 失败、其余干净
         # 时均值 3%，低于 5% 阈值，终端此前只打「无需调整：当前部署在可接受范围内」。
         click.echo(
-            f"⚠️ 最近窗口错误率 {rising_error.get('latest_error_rate', 0):.0%} 已超过 "
-            f"{rising_error.get('threshold', 0):.0%} 健康阈值，但 "
+            f"⚠️ 最近窗口错误率 {format_percent(rising_error.get('latest_error_rate', 0))} 已超过 "
+            f"{format_percent(rising_error.get('threshold', 0))} 健康阈值，但 "
             f"{rising_error.get('windows', 0)} 个窗口均值仅 "
-            f"{rising_error.get('avg_error_rate', 0):.1%}"
+            f"{format_percent(rising_error.get('avg_error_rate', 0))}"
             f"（{rising_error.get('windows_above', 0)} 个窗口越线）：历史干净窗口"
             "把正在发生的故障平均掉了，不能据此认为部署健康——请先排查最新窗口的"
             "上游/应用日志。"
@@ -613,7 +613,7 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
                 f"{per_replica} 张——当天能做的只有换更大显存的池（或先扩池）。"
             )
         click.echo(
-            f"⚠️ KV cache 利用率持续偏高（均值 {kv_avg:.0%}），但生效的 KV dtype "
+            f"⚠️ KV cache 利用率持续偏高（均值 {format_percent(kv_avg)}），但生效的 KV dtype "
             f"已是最低占用，无自动可执行的缓解手段：请关注容量风险，{remedy}"
         )
         noticed = True
@@ -634,8 +634,8 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
     if rising:
         # 最近窗口越线、均值未达标：不做 dtype 切换，但也绝不能说「可接受」。
         click.echo(
-            f"⚠️ 最近窗口 KV cache 利用率 {rising.get('latest_kv', 0):.0%} 已越过"
-            f"高水位，但均值 {rising.get('avg_kv', 0):.0%}"
+            f"⚠️ 最近窗口 KV cache 利用率 {format_percent(rising.get('latest_kv', 0))} 已越过"
+            f"高水位，但均值 {format_percent(rising.get('avg_kv', 0))}"
             f"（{rising.get('windows', 0)} 个窗口中 {rising.get('windows_above_high', 0)} 个越线）"
             "尚未构成持续偏高：本次不切换 KV dtype，但不能据此认为部署健康——"
             "KV 正在逼近临界阈值，请盯住后续窗口，必要时降低 max_num_seqs 或换更大显存的池。"
@@ -709,10 +709,10 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         # 成本信号与容量信号冲突：缩容会把单副本 KV 占用放大到 184%，执行即 OOM。
         click.echo(
             f"⚠️ GPU 利用率已连续 {blocked.get('windows', 0)} 个窗口偏低，但 KV cache 已到 "
-            f"{blocked.get('latest_kv', 0):.0%}（均值 {blocked.get('avg_kv', 0):.0%}）："
+            f"{format_percent(blocked.get('latest_kv', 0))}（均值 {format_percent(blocked.get('avg_kv', 0))}）："
             f"从 {blocked.get('replicas', 0)} 缩到 "
             f"{max(blocked.get('replicas', 0) - 1, 1)} 个副本会让单副本承担约 "
-            f"{blocked.get('projected_kv', 0):.0%} 的 KV 预算，本次不缩容。"
+            f"{format_percent(blocked.get('projected_kv', 0))} 的 KV 预算，本次不缩容。"
             "请先降低 max_num_seqs 或换更大显存的池。"
         )
         noticed = True
@@ -724,10 +724,10 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         click.echo(
             f"⚠️ 缩容会把容量余量压到声明下限以下：plan 以 "
             f"{shortfall.get('replicas', 0)} 个副本规划时余量为 "
-            f"{shortfall.get('planned_headroom', 0):.0%}（门槛 "
-            f"{shortfall.get('minimum_headroom', 0):.0%}），按当前观测负载缩到 "
+            f"{format_percent(shortfall.get('planned_headroom', 0))}（门槛 "
+            f"{format_percent(shortfall.get('minimum_headroom', 0))}），按当前观测负载缩到 "
             f"{shortfall.get('target_replicas', 0)} 个副本后，同一份规划流量下余量约为 "
-            f"{shortfall.get('projected_headroom', 0):.0%}。缩容依据的是实测低负载，"
+            f"{format_percent(shortfall.get('projected_headroom', 0))}。缩容依据的是实测低负载，"
             "若流量回到规划峰值这份配置将不再成立：请先用实测速率重跑 plan，再把它"
             "当作正确的选型。"
         )
