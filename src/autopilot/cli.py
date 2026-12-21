@@ -12,6 +12,7 @@ from autopilot.orchestrator import plan_workflow, reconcile_workflow
 from autopilot.reconciler.decision_engine import (
     CONSECUTIVE_WINDOWS_SCALE_DOWN,
     CONSECUTIVE_WINDOWS_SCALE_UP,
+    ERROR_RATE_HEALTH_THRESHOLD,
     has_active_memory_pressure,
 )
 from autopilot.reporter.plan_reporter import (
@@ -549,7 +550,7 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         err = summary.get("errors", {}).get("avg_error_rate", 0)
         if has_actions:
             click.echo(
-                f"⚠️ 错误率偏高（均值 {format_percent(err)}）：本次动作只针对延迟/SLO 信号，"
+                f"⚠️ 错误率偏高（均值 {format_percent(err, reference=ERROR_RATE_HEALTH_THRESHOLD)}）：本次动作只针对延迟/SLO 信号，"
                 "并不解决请求失败，请排查应用层/上游故障。"
             )
         elif _has_unresolved_non_error_signal(summary):
@@ -557,7 +558,7 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
             # 容量风险）：此时不能断言「延迟指标正常」，否则与紧接着的
             # 「已连续 N 个窗口违反 TTFT」自相矛盾。
             click.echo(
-                f"⚠️ 错误率偏高（均值 {format_percent(err)}）：延迟/容量信号也未全部解决，"
+                f"⚠️ 错误率偏高（均值 {format_percent(err, reference=ERROR_RATE_HEALTH_THRESHOLD)}）：延迟/容量信号也未全部解决，"
                 "本次无自动配置操作建议，请排查应用层/上游故障。"
             )
         else:
@@ -586,7 +587,7 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
             f"⚠️ 最近窗口错误率 {format_percent(rising_error.get('latest_error_rate', 0), reference=rising_error.get('threshold', 0))} 已超过 "
             f"{format_percent(rising_error.get('threshold', 0))} 健康阈值，但 "
             f"{rising_error.get('windows', 0)} 个窗口均值仅 "
-            f"{format_percent(rising_error.get('avg_error_rate', 0))}"
+            f"{format_percent(rising_error.get('avg_error_rate', 0), reference=rising_error.get('threshold', 0))}"
             f"（共 {rising_error.get('windows', 0)} 个窗口，截至最新已连续 "
             f"{rising_error.get('windows_above', 0)} 个窗口越线）：历史干净窗口"
             "把正在发生的故障平均掉了，不能据此认为部署健康——请先排查最新窗口的"

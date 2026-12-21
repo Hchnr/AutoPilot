@@ -2223,6 +2223,38 @@ class TestCli:
         assert "20 个窗口均值仅 4.5%" in out
         assert "均值 5%）" not in out
 
+    def test_error_average_precision_near_health_threshold(self, capsys):
+        """回归: CLI 均值提示 5.0004% 与 4.99996% 均被压成阈值「5%」.
+
+        偏高分支：5.0004% 印成「均值 5%」，等于把刚越线的值说成正好在 5%
+        阈值上。rising 分支：均值 4.99996% 低于阈值，却印成「均值仅 5%」，
+        与紧邻的「5% 健康阈值」持平，显得「仅」字毫无依据。两处现均以阈值
+        为参考保留必要小数位。
+        """
+        elevated = {
+            "error_rate_elevated": True,
+            "errors": {"avg_error_rate": 0.050004},
+            "pending_ttft_violations": 1,
+        }
+        assert _echo_unresolved_signals(elevated, has_actions=False) is True
+        out = capsys.readouterr().out
+        assert "错误率偏高（均值 5.0004%）" in out
+        assert "错误率偏高（均值 5%）" not in out
+
+        rising = {
+            "error_rate_rising": {
+                "latest_error_rate": 0.06,
+                "threshold": 0.05,
+                "avg_error_rate": 0.0499996,
+                "windows": 20,
+                "windows_above": 1,
+            },
+        }
+        assert _echo_unresolved_signals(rising, has_actions=False) is True
+        out = capsys.readouterr().out
+        assert "20 个窗口均值仅 4.99996%" in out
+        assert "20 个窗口均值仅 5%" not in out
+
     def test_scale_down_capacity_shortfall_is_reported_in_summary(self, capsys):
         """回归: 缩容把容量余量压到下限以下时，终端摘要必须写明投影.
 

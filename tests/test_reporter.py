@@ -1040,6 +1040,51 @@ class TestReconcileReporter:
         assert "(5.004%, above the 5% health threshold)" in report
         assert "(5%, above the 5% health threshold)" not in report
 
+    def test_elevated_error_average_above_threshold_keeps_precision(self):
+        """回归: 均值 5.0004% 略高于 5% 阈值时，不得印成「Elevated (5%)」.
+
+        阈值比较已容忍浮点误差，但报告仍用默认两位小数展示均值：5.0004% 被
+        舍入成 5%。文案一边把 5% 标成偏高，一边它正好等于 5% 健康阈值，读者
+        无法判断究竟越线还是持平。现以阈值为参考按需保留精度。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 20,
+                "error_rate_elevated": True,
+                "errors": {"avg_error_rate": 0.050004},
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "**Elevated error rate (5.0004%).**" in report
+        assert "Elevated error rate (5%)." not in report
+
+    def test_latest_error_spike_average_below_threshold_keeps_precision(self):
+        """回归: 均值 4.99996% 低于 5% 阈值时，不得印成「stays at 5%」.
+
+        rising 文案用「均值仅」强调均值尚未越线；若均值 4.99996% 被舍入为 5%，
+        同一句就出现「stays at 5%」与「5% health threshold」的持平矛盾，误导为
+        均值已越线。现以阈值为参考显示 4.99996%。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 20,
+                "error_rate_rising": {
+                    "latest_error_rate": 0.06,
+                    "avg_error_rate": 0.0499996,
+                    "threshold": 0.05,
+                    "windows": 20,
+                    "windows_above": 1,
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "20-window average stays at 4.99996%" in report
+        assert "20-window average stays at 5%" not in report
+
     def test_remaining_report_percentages_keep_precision(self):
         """回归: 报告其余比例展示也曾用 :.0% / :.1% 截断小数.
 

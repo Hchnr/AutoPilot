@@ -4,7 +4,10 @@ from autopilot.formatting import format_number, format_percent
 from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 from autopilot.models.telemetry import ReconcileAction, ReconcileResult
 from autopilot.reconciler.analyzer import MIN_TREND_SAMPLES
-from autopilot.reconciler.decision_engine import has_active_memory_pressure
+from autopilot.reconciler.decision_engine import (
+    ERROR_RATE_HEALTH_THRESHOLD,
+    has_active_memory_pressure,
+)
 
 # 阈值来源的可读名（与 orchestrator 写入的 slo_source 取值一一对应）
 SLO_SOURCE_LABELS = {
@@ -415,7 +418,7 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         err = analysis.get("errors", {}).get("avg_error_rate", 0)
         if has_actions:
             notes.append(
-                f"**Elevated error rate ({format_percent(err)}).** The action above only addresses "
+                f"**Elevated error rate ({format_percent(err, reference=ERROR_RATE_HEALTH_THRESHOLD)}).** The action above only addresses "
                 "the latency/SLO signal; it will not fix requests that fail. Error "
                 "rates this high usually indicate application or upstream faults — "
                 "investigate manually before treating this deployment as healthy.\n"
@@ -425,7 +428,7 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                 # 同周期还有延迟/容量信号（冷却期压制、未达阈值的违反、
                 # 无自动手段的容量风险）：不能声称「延迟与 SLO 正常」。
                 notes.append(
-                    f"**Elevated error rate ({format_percent(err)}).** Latency and SLO metrics "
+                    f"**Elevated error rate ({format_percent(err, reference=ERROR_RATE_HEALTH_THRESHOLD)}).** Latency and SLO metrics "
                     "are not the only problem here — other unresolved signals are "
                     "listed in this report. No automated configuration change is "
                     "recommended (high error rates usually indicate application or "
@@ -434,7 +437,7 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                 )
             else:
                 notes.append(
-                    f"**Elevated error rate ({format_percent(err)}).** Latency and SLO metrics are "
+                    f"**Elevated error rate ({format_percent(err, reference=ERROR_RATE_HEALTH_THRESHOLD)}).** Latency and SLO metrics are "
                     "within bounds, but the error rate is abnormal. No automated "
                     "configuration change is recommended (high error rates usually "
                     "indicate application or upstream faults); investigate manually. "
@@ -623,7 +626,7 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             f"({format_percent(rising_error.get('latest_error_rate', 0), reference=rising_error.get('threshold', 0))}, above the "
             f"{format_percent(rising_error.get('threshold', 0))} health threshold) while the "
             f"{rising_error.get('windows', 0)}-window average stays at "
-            f"{format_percent(rising_error.get('avg_error_rate', 0))} ("
+            f"{format_percent(rising_error.get('avg_error_rate', 0), reference=rising_error.get('threshold', 0))} ("
             f"consecutive streak above the threshold: "
             f"{rising_error.get('windows_above', 0)} window(s)).** "
             "Averaging historically clean windows must not be read as "
