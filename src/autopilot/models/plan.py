@@ -3,9 +3,10 @@
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from autopilot.models.backend import VALID_KV_CACHE_DTYPES, VALID_PRECISIONS
+from autopilot.models.base import StrictInputModel
 
 
-class DeploymentPlan(BaseModel):
+class DeploymentPlan(StrictInputModel):
     """部署方案.
 
     禁止未知字段：reconcile 读取的是外部提供的 deployment_plan.yaml，字段名拼写

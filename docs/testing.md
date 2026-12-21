@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 887 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 897 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -493,6 +493,7 @@ python -m mypy  # 类型检查门禁
 | `test_rising_counts_are_consecutive_streaks_not_total_windows`（test_reconciler）/ `test_reconcile_rising_wording_reports_consecutive_streak`（test_cli） | 回归：`windows_above` / `windows_above_high` 记录的是截至最新窗口的连续越线数（`_trailing_streak`），旧文案却写成「N 个窗口中 N 个越线」「N of them above」。KV `[95,50,50,50,92]`、错误率 20 窗中首窗 60% 末窗 6% 时实际各有 2 个越线窗口，旧文案显示为 5/20 窗中仅 1 窗越线。现报告与 CLI 均明确为「截至最新已连续 N 个窗口越线 / consecutive streak above」；对照连续/非连续尖峰均验证 |
 | `test_out_of_range_metric_rejected` / `test_metric_boundary_values_accepted` / `test_reconcile_load_rejects_negative_cost_and_over_confident`（test_loader） | 回归：DeploymentPlan 的估算字段此前只禁止 NaN/Inf，仍接受负成本、负延迟、越界余量与越界置信度：`estimated_hourly_cost: -500` 让报告打印「$-500.00」「月成本 $-360000」并触发「成本未知（单价为 0）」的矛盾说明；`estimated_memory_headroom: 1.5` 让 reconcile 占用估算 `1 - headroom` 变成负数，峰值显存超单卡容量也判不出 TP 减半会 OOM；`confidence: 1.5` 让 CLI/报告显示「置信度 1.50（exact）」。现为成本/峰值显存/延迟加 `ge=0`，两类余量与 `score`/`confidence` 加 `[0,1]`；对照边界值 0 与 1 及缺省旧 plan 均正常加载 |
 | `test_rising_counts_are_consecutive_streaks_not_total_windows`（test_reconciler）括号回归 | 回归：上轮把错误率 rising 文案从「avg 3%，仍低于阈值).**」改写为「avg 3%; consecutive streak ... window(s)).**」时删掉了前括号却留下孤立右括号，decision_log 渲染出 `window(s)).**` 的语法残缺。现改为 `avg 3% (consecutive streak above the threshold: N window(s)).**`，并新增精确括号断言（反向验证旧文案失败）；对照 KV rising 段同样成对括号 |
+| `TestBooleanNotCoercedToNumbers`（test_loader） | 回归：Pydantic 宽松模式把 YAML/JSON 布尔值静默转成 0/1 数值——telemetry 的 `error_rate: true` 变成 100% 错误率、`oom_count: true` 变成 1 次 OOM、`p95_ttft_ms: true` 变成 1ms；plan 的 `replicas: true` 变成单副本；SLO `maximum_gpu_count: true` 变成 1，直接触发/抑制 reconcile 动作并扭曲容量结论。现所有外部输入模型继承 `StrictInputModel`，字段注解不允许 bool 时拒绝布尔值（含 loader 带路径的 `InputLoadError`）；对照合法布尔开关（`enable_prefix_cache: true`）与数值边界 0/1 仍正常加载 |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。

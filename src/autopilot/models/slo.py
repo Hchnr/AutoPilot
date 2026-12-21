@@ -2,7 +2,9 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field, field_validator
+
+from autopilot.models.base import StrictInputModel
 
 #: 内置默认 SLO 阈值。**唯一来源**：``SloConstraints`` 的字段默认值、reconcile 在既无
 #: ``--slo`` 又无 plan 快照时的回退值、以及终端/报告里展示的「内置默认阈值」都读这里。
@@ -12,7 +14,7 @@ DEFAULT_P95_TTFT_MS = 800.0
 DEFAULT_P95_ITL_MS = 45.0
 
 
-class SloConstraints(BaseModel):
+class SloConstraints(StrictInputModel):
     """延迟和资源约束.
 
     禁止非有限数值：YAML/JSON 均允许 ``.inf``/``Infinity`` 字面量，而
@@ -53,7 +55,7 @@ class SloConstraints(BaseModel):
         return value
 
 
-class SloObjective(BaseModel):
+class SloObjective(StrictInputModel):
     """优化目标.
 
     primary 决定评分权重向量；secondary 不参与加权，
@@ -73,7 +75,7 @@ class SloObjective(BaseModel):
     )
 
 
-class SloConfig(BaseModel):
+class SloConfig(StrictInputModel):
     """完整 SLO 配置."""
 
     model_config = ConfigDict(extra="forbid")

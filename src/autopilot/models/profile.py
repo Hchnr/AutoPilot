@@ -2,9 +2,10 @@
 
 from typing import get_args
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field, field_validator
 
 from autopilot.models.backend import VALID_PRECISIONS
+from autopilot.models.base import StrictInputModel
 from autopilot.models.cluster import Topology
 
 # 通信惩罚的合法拓扑键（单一来源：复用 cluster 的 Topology 枚举）。
@@ -15,7 +16,7 @@ VALID_TOPOLOGIES = frozenset(get_args(Topology))
 DEFAULT_COMMUNICATION_PENALTY: dict[str, float] = {"nvlink": 1.0, "pcie": 1.35}
 
 
-class RuntimeProfile(BaseModel):
+class RuntimeProfile(StrictInputModel):
     """单个配置组合的运行画像.
 
     禁止未知字段：字段名拼写偏差（如 ``runtime_memory_overhead``）会被静默
@@ -90,7 +91,7 @@ class RuntimeProfile(BaseModel):
         return v
 
 
-class ProfilesConfig(BaseModel):
+class ProfilesConfig(StrictInputModel):
     """所有运行画像.
 
     禁止未知字段：顶层键拼写偏差（如把 ``profiles`` 写成 ``profile``）会被

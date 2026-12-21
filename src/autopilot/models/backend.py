@@ -1,6 +1,8 @@
 """推理后端能力定义."""
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import ConfigDict, field_validator
+
+from autopilot.models.base import StrictInputModel
 
 # 权重精度与 KV cache dtype 的合法取值（单一来源，供模型/后端/部署方案共用）。
 # 未知取值（如拼写错误 "f8"、"int-4"）会让显存估算静默回退到 2 字节、质量惩罚
@@ -14,7 +16,7 @@ VALID_KV_CACHE_DTYPES = {"auto", "bf16", "fp16", "fp8", "int8", "int4"}
 SUPPORTED_BACKEND_FEATURES = {"prefix_cache", "chunked_prefill"}
 
 
-class BackendSpec(BaseModel):
+class BackendSpec(StrictInputModel):
     """单个推理后端的能力声明.
 
     禁止未知字段：字段名拼写偏差（如 ``tp_value``）会被静默忽略并回退到
@@ -118,7 +120,7 @@ class BackendSpec(BaseModel):
         return v
 
 
-class BackendsConfig(BaseModel):
+class BackendsConfig(StrictInputModel):
     """所有后端配置.
 
     禁止未知顶层字段：顶层键拼写偏差（如把 ``backends`` 写成 ``backend``）会让

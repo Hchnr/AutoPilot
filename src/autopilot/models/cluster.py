@@ -3,7 +3,9 @@
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field, field_validator
+
+from autopilot.models.base import StrictInputModel
 
 # 互联拓扑：决定通信惩罚因子（scorer 按此查 profile.communication_penalty）。
 # 限定枚举以避免拼写偏差静默回退到 1.2 的保守值，导致延迟估算与 rationale 失真。
@@ -24,7 +26,7 @@ def declared_memory_gb(gpu_type: str) -> float | None:
     return float(m.group(1)) if m else None
 
 
-class GpuPool(BaseModel):
+class GpuPool(StrictInputModel):
     """单个 GPU 资源池.
 
     禁止未知字段：字段名拼写偏差（如 ``memory_g``）会被静默忽略并回退到
@@ -63,7 +65,7 @@ class GpuPool(BaseModel):
         return declared is not None and abs(declared - self.memory_gb) > 0.5
 
 
-class ClusterSpec(BaseModel):
+class ClusterSpec(StrictInputModel):
     """集群配置，包含多个 GPU Pool.
 
     禁止未知字段：顶层键拼写偏差（如把 ``gpu_pools`` 写成 ``gpu_pool``）会被

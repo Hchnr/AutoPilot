@@ -2042,6 +2042,131 @@ class TestFieldValidationErrorMessage:
         assert _CtxView({"ge": 0})["lt"] == ""
 
 
+class TestBooleanNotCoercedToNumbers:
+    """回归: YAML/JSON 布尔值不得被宽松模式悄悄当成 0/1 数值.
+
+    Python 中 ``bool`` 是 ``int`` 子类，Pydantic 宽松模式把 ``true`` 转成
+    ``1``/``1.0``、``false`` 转成 ``0``/``0.0``。这会让 telemetry 的
+    ``error_rate: true`` 变成 100% 错误率、``oom_count: true`` 变成 1 次 OOM、
+    ``queue_depth: false`` 变成 0，直接污染阈值判断并触发/抑制 reconcile 动作；
+    plan 的 ``replicas: true`` 被读成单副本。这些值在 schema 上非法，应在
+    所有输入模型边界拒绝，而真正的布尔字段（enable_prefix_cache 等）不受影响。
+    """
+
+    def _telemetry_row(self, **kw):
+        row = {
+            "timestamp": "2026-06-20T10:00:00Z",
+            "request_rate": 10.0,
+            "queue_depth": 2,
+            "p95_ttft_ms": 300.0,
+            "p95_itl_ms": 20.0,
+            "gpu_utilization": 0.5,
+            "kv_cache_utilization": 0.5,
+            "oom_count": 0,
+            "error_rate": 0.001,
+        }
+        row.update(kw)
+        return row
+
+    @pytest.mark.parametrize(
+        ("field", "bad", "good"),
+        [
+            ("request_rate", False, 0.0),
+            ("queue_depth", True, 0),
+            ("p95_ttft_ms", False, 0.0),
+            ("p95_itl_ms", True, 1.0),
+            ("gpu_utilization", True, 1.0),
+            ("kv_cache_utilization", False, 0.0),
+            ("oom_count", True, 0),
+            ("error_rate", True, 1.0),
+        ],
+    )
+    def test_telemetry_rejects_bool_and_accepts_number(
+        self, tmp_path, field, bad, good
+    ):
+        p = tmp_path / "telemetry.jsonl"
+        p.write_text(json.dumps(self._telemetry_row(**{field: bad})) + "\n")
+        with pytest.raises(InputLoadError, match=rf"{field}.*不接受布尔值"):
+            load_telemetry(p)
+        # 对照: 同一字段的合法数值（含边界 0 与 1）仍正常加载
+        p.write_text(json.dumps(self._telemetry_row(**{field: good})) + "\n")
+        assert getattr(load_telemetry(p)[0], field) == good
+
+    def test_plan_rejects_bool_for_count_fields(self, tmp_path):
+        from autopilot.loader import load_deployment_plan
+
+        base = (
+            "gpu_pool: p\ngpu_type: H800-80GB\nbackend: vllm\nreplicas: 2\n"
+            "tensor_parallel: 1\npipeline_parallel: 1\nprecision: bf16\n"
+            "kv_cache_dtype: auto\nmax_num_seqs: 64\nmax_num_batched_tokens: 8192\n"
+            "enable_prefix_cache: false\nenable_chunked_prefill: false\n"
+        )
+        for field, line in [
+            ("replicas", "replicas: true\n"),
+            ("tensor_parallel", "tensor_parallel: true\n"),
+            ("max_num_seqs", "max_num_seqs: true\n"),
+            ("max_num_batched_tokens", "max_num_batched_tokens: true\n"),
+            ("gpu_pool_capacity", "gpu_pool_capacity: true\n"),
+        ]:
+            p = tmp_path / f"{field}.yaml"
+            # 用 true 覆盖原字段行（同名键重复会先被重复键校验拦住，故重写整份）
+            rewritten = "\n".join(
+                line.rstrip("\n") if part.split(":")[0] == field else part
+                for part in base.strip().splitlines()
+            )
+            if field not in base:
+                rewritten += "\n" + line.rstrip("\n")
+            p.write_text(rewritten + "\n")
+            with pytest.raises(InputLoadError, match=rf"{field}.*不接受布尔值"):
+                load_deployment_plan(p)
+        # 对照: 真正的布尔开关仍正常接受
+        p = tmp_path / "ok.yaml"
+        p.write_text(base.replace("enable_prefix_cache: false", "enable_prefix_cache: true"))
+        assert load_deployment_plan(p).enable_prefix_cache is True
+
+    def test_slo_cluster_traffic_profile_reject_bool(self, tmp_path):
+        from autopilot.loader import load_cluster, load_traffic
+        from autopilot.models import RuntimeProfile, SloConstraints
+
+        slo = tmp_path / "slo.yaml"
+        slo.write_text(
+            "objective:\n  primary: minimize_hourly_cost\n"
+            "  secondary: maximize_goodput\nconstraints:\n  maximum_gpu_count: true\n"
+        )
+        with pytest.raises(InputLoadError, match="maximum_gpu_count.*不接受布尔值"):
+            load_slo(slo)
+        assert SloConstraints(maximum_gpu_count=4).maximum_gpu_count == 4
+
+        cluster = tmp_path / "cluster.yaml"
+        cluster.write_text(
+            "gpu_pools:\n  - id: p\n    gpu_type: H800-80GB\n    count: true\n"
+            "    memory_gb: 80\n    topology: nvlink\n    hourly_cost_per_gpu: 2\n"
+        )
+        with pytest.raises(InputLoadError, match="count.*不接受布尔值"):
+            load_cluster(cluster)
+
+        traffic = tmp_path / "traffic.jsonl"
+        traffic.write_text(
+            '{"timestamp_ms": 0, "input_tokens": true, "output_tokens": 1}\n'
+        )
+        with pytest.raises(InputLoadError, match="input_tokens.*不接受布尔值"):
+            load_traffic(traffic)
+
+        with pytest.raises(ValidationError, match="不接受布尔值"):
+            RuntimeProfile(
+                gpu_type="H800-80GB",
+                backend="vllm",
+                precision="bf16",
+                tp=True,  # type: ignore[arg-type]
+                maximum_prefill_tokens_per_second=1000,
+                maximum_decode_tokens_per_second=100,
+                base_ttft_ms=100,
+                base_itl_ms=10,
+                runtime_memory_overhead_gb=7,
+                communication_penalty={"nvlink": 1.0, "pcie": 1.35},
+            )
+
+
 class TestNaiveTimestamps:
     """无时区后缀的时间戳按 UTC 处理."""
 

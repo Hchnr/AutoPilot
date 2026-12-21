@@ -4,8 +4,10 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from autopilot.models.base import StrictInputModel
 
-class TelemetryRecord(BaseModel):
+
+class TelemetryRecord(StrictInputModel):
     """单个时间窗口的 Telemetry.
 
     数值带有物理边界：利用率/错误率必须落在 [0,1]，计数与速率为非负。

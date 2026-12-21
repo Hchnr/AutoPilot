@@ -3,9 +3,10 @@
 import math
 import re
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from autopilot.models.backend import VALID_PRECISIONS
+from autopilot.models.base import StrictInputModel
 
 # 参数量字符串：可选小数 + 可选 B 后缀（大小写不敏感），如 "32B"、"0.5B"、"32"
 _PARAM_COUNT_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*[Bb]?\s*$")
@@ -45,7 +46,7 @@ def _parse_param_count_billion(value: str) -> float:
     return billion
 
 
-class ModelSpec(BaseModel):
+class ModelSpec(StrictInputModel):
     """模型架构和属性定义.
 
     禁止未知字段：字段名拼写偏差（如 ``num_layer``）会被静默忽略并回退到

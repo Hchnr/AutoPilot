@@ -4,11 +4,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from autopilot.models.base import StrictInputModel
+
 # 请求优先级：仅这三类参与 workload 分析（interactive 计入延迟敏感）
 Priority = Literal["interactive", "batch", "background"]
 
 
-class TrafficRecord(BaseModel):
+class TrafficRecord(StrictInputModel):
     """单条流量记录.
 
     token 数为非负整数：负数会污染百分位/均值与并发估算，故在加载边界拒绝。
