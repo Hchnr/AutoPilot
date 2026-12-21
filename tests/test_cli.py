@@ -1380,6 +1380,84 @@ class TestCli:
         assert "只针对触发的配置/SLO 信号" in result.output
         assert "只针对延迟/SLO 信号" not in result.output
 
+    def test_reconcile_kv_watermark_messages_keep_precision_near_threshold(
+        self, tmp_path
+    ):
+        """回归: 刚越过/略低于 90% 高水位时，CLI 不得把数值显示成 90%."""
+        import yaml
+
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        plan_file = plan_out / "deployment_plan.yaml"
+        data = yaml.safe_load(plan_file.read_text())
+        data["replicas"] = 1
+        data["precision"] = "int4"
+        data["kv_cache_dtype"] = "int4"
+        plan_file.write_text(yaml.safe_dump(data, allow_unicode=True))
+
+        kv_values = [0.89999999] * 4 + [0.90000001]
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T15:{i * 5:02d}:00Z", '
+                '"request_rate": 1.0, "queue_depth": 0, '
+                '"p95_ttft_ms": 100, "p95_itl_ms": 10, '
+                '"gpu_utilization": 0.50, '
+                f'"kv_cache_utilization": {kv}, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i, kv in enumerate(kv_values)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_file),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "最近窗口 KV cache 利用率 90.000001% 已越过高水位" in result.output
+        assert "但均值 89.999999%" in result.output
+
+        unactionable = tmp_path / "telemetry_unactionable.jsonl"
+        unactionable.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T16:{i * 5:02d}:00Z", '
+                '"request_rate": 1.0, "queue_depth": 0, '
+                '"p95_ttft_ms": 100, "p95_itl_ms": 10, '
+                '"gpu_utilization": 0.50, '
+                '"kv_cache_utilization": 0.90000001, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i in range(5)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_file),
+                "--telemetry",
+                str(unactionable),
+                "--output",
+                str(tmp_path / "recon_unactionable"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "KV cache 利用率持续偏高（均值 90.000001%）" in result.output
+        assert "均值 90%）" not in result.output
+
     def test_reconcile_cooldown_suppressed_reports_not_healthy(self, tmp_path):
         """回归: 同一批违反 SLO 的 telemetry 第二次因冷却被压制时，不得报「可接受范围」."""
         plan_out = tmp_path / "plan"

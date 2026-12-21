@@ -6,6 +6,7 @@ from autopilot.models.telemetry import ReconcileAction, ReconcileResult
 from autopilot.reconciler.analyzer import MIN_TREND_SAMPLES
 from autopilot.reconciler.decision_engine import (
     ERROR_RATE_HEALTH_THRESHOLD,
+    KV_CACHE_HIGH_THRESHOLD,
     has_active_memory_pressure,
 )
 
@@ -470,7 +471,7 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                 "per-GPU memory (or a bigger pool)."
             )
         notes.append(
-            f"**KV cache utilization high ({format_percent(kv_avg)}) but no automated "
+            f"**KV cache utilization high ({format_percent(kv_avg, reference=KV_CACHE_HIGH_THRESHOLD)}) but no automated "
             "relief available.** The effective KV dtype is already the "
             "lowest-overhead option, so no automatic change can reduce "
             f"memory pressure. Watch capacity headroom; {remedy} This is not a "
@@ -607,8 +608,8 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         # 的判断），也绝不能输出「在可接受范围内」——同屏的 max 已经写着越线了。
         notes.append(
             f"**KV cache utilization crossed the high watermark in the latest "
-            f"window ({format_percent(rising.get('latest_kv', 0))}) but not yet on average "
-            f"({format_percent(rising.get('avg_kv', 0))} over {rising.get('windows', 0)} "
+            f"window ({format_percent(rising.get('latest_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)}) but not yet on average "
+            f"({format_percent(rising.get('avg_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)} over {rising.get('windows', 0)} "
             f"window(s), consecutive streak above it: "
             f"{rising.get('windows_above_high', 0)} window(s)).** "
             "Switching KV dtype is only recommended once the pressure is sustained, "

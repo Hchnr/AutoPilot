@@ -1594,6 +1594,47 @@ class TestReconcileReporter:
         assert "only addresses the configuration signal it was triggered by" in report
         assert "only addresses the latency/SLO signal" not in report
 
+    def test_kv_watermark_messages_keep_precision_within_rounding_margin(self):
+        """回归: 刚越过/略低于 90% 高水位时，文案不得显示成阈值本身.
+
+        - 无自动缓解：均值 0.90000001 旧打印 "KV ... high (90%)"，像 90% 本身就是
+          high；
+        - 刚越线：最新 0.90000001 旧打印 "90%" 却称已越过高水位，均值 0.89999999
+          也打印 "90%" 却称未持续偏高，同屏两句互相打脸。
+        """
+        base = {
+            "status": "analyzed",
+            "windows": 5,
+            "errors": {"total_oom": 0, "avg_error_rate": 0.0},
+        }
+        unactionable = {
+            **base,
+            "kv_cache_utilization": {
+                "avg": 0.90000001,
+                "values": [0.90000001] * 5,
+            },
+            "kv_high_unactionable": True,
+        }
+        report = generate_reconcile_report(
+            ReconcileResult(actions=[], analysis_summary=unactionable)
+        )
+        assert "KV cache utilization high (90.000001%)" in report
+        assert "high (90%)" not in report
+
+        rising = {
+            **base,
+            "kv_high_rising": {
+                "latest_kv": 0.90000001,
+                "avg_kv": 0.89999999,
+                "windows": 5,
+                "windows_above_high": 1,
+            },
+        }
+        report = generate_reconcile_report(
+            ReconcileResult(actions=[], analysis_summary=rising)
+        )
+        assert "window (90.000001%) but not yet on average (89.999999% over" in report
+
     def test_kv_high_unactionable_not_reported_as_healthy(self):
         """回归: KV 偏高但生效 dtype 已是最低占用时，不得声称「可接受范围」."""
         result = ReconcileResult(

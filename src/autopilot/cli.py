@@ -13,6 +13,7 @@ from autopilot.reconciler.decision_engine import (
     CONSECUTIVE_WINDOWS_SCALE_DOWN,
     CONSECUTIVE_WINDOWS_SCALE_UP,
     ERROR_RATE_HEALTH_THRESHOLD,
+    KV_CACHE_HIGH_THRESHOLD,
     has_active_memory_pressure,
 )
 from autopilot.reporter.plan_reporter import (
@@ -617,7 +618,7 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
                 f"{per_replica} 张——当天能做的只有换更大显存的池（或先扩池）。"
             )
         click.echo(
-            f"⚠️ KV cache 利用率持续偏高（均值 {format_percent(kv_avg)}），但生效的 KV dtype "
+            f"⚠️ KV cache 利用率持续偏高（均值 {format_percent(kv_avg, reference=KV_CACHE_HIGH_THRESHOLD)}），但生效的 KV dtype "
             f"已是最低占用，无自动可执行的缓解手段：请关注容量风险，{remedy}"
         )
         noticed = True
@@ -639,8 +640,8 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
     if rising:
         # 最近窗口越线、均值未达标：不做 dtype 切换，但也绝不能说「可接受」。
         click.echo(
-            f"⚠️ 最近窗口 KV cache 利用率 {format_percent(rising.get('latest_kv', 0))} 已越过"
-            f"高水位，但均值 {format_percent(rising.get('avg_kv', 0))}"
+            f"⚠️ 最近窗口 KV cache 利用率 {format_percent(rising.get('latest_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)} 已越过"
+            f"高水位，但均值 {format_percent(rising.get('avg_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)}"
             f"（共 {rising.get('windows', 0)} 个窗口，截至最新已连续 "
             f"{rising.get('windows_above_high', 0)} 个窗口越线）"
             "尚未构成持续偏高：本次不切换 KV dtype，但不能据此认为部署健康——"
