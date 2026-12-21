@@ -162,10 +162,10 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                     # 里写一下」这么轻，plan 从一开始就是按默认值选型的。
                     lines.append(
                         f"- ⚠️ **Thresholds not set by `--slo`**: {parts} — inherited "
-                        "from the plan rather than declared by the explicit file, and "
-                        "the ones marked as built-in defaults were never declared by "
-                        "anyone: complete `slo.yaml` and re-run `plan` before acting on "
-                        "the violations below."
+                        "from the plan snapshot or built-in defaults rather than "
+                        "declared by the explicit file, and the ones marked as built-in "
+                        "defaults were never declared by anyone: complete `slo.yaml` "
+                        "and re-run `plan` before acting on the violations below."
                     )
                 else:
                     lines.append(

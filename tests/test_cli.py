@@ -2824,7 +2824,12 @@ class TestCli:
         assert "快照沿用的内置默认值" not in result.output
         log = (tmp_path / "recon" / "decision_log.md").read_text(encoding="utf-8")
         assert f"p95 ITL {DEFAULT_P95_ITL_MS:g}ms (built-in default)" in log
-        assert "from the plan snapshot" not in log
+        assert "(built-in default from the plan snapshot)" not in log
+        assert (
+            "inherited from the plan snapshot or built-in defaults"
+            in log
+        )
+        assert "inherited from the plan rather than" not in log
 
     def test_corrupt_state_file_warns_instead_of_silently_dropping_cooldown(
         self, tmp_path
