@@ -1081,6 +1081,36 @@ class TestDecisionPriority:
         actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
         assert actions[0].action == "change_tp"
 
+    def test_scale_up_at_budget_treats_zero_memory_headroom_as_full(
+        self, current_plan
+    ):
+        """回归: estimated_memory_headroom=0 是「已占满 100%」，不是「未知」.
+
+        实测 plan 快照 peak=80GB、headroom=0.0（峰值恰好等于单卡显存）、观测
+        KV 仅 30%、池 8 卡已满：旧代码把 headroom<=0 与旧产物的默认 0 一起当作
+        「无法判断」，给出 change_tp 4→2；但 TP 减半会让每卡权重+KV 翻倍到
+        160GB，必然 OOM——而这正是触发扩容的症状。只有 peak<=0 才能代表字段缺失。
+        """
+        plan = current_plan.model_copy(
+            update={
+                "gpu_pool_capacity": 8,
+                "estimated_peak_memory_per_gpu_gb": 80.0,
+                "estimated_memory_headroom": 0.0,
+            }
+        )
+        telemetry = _make_growing_queue_telemetry(ttft=920, kv=0.3)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(
+            p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=16
+        )
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert len(actions) == 1
+        assert actions[0].action == "change_gpu_pool"
+        assert (
+            "per-GPU memory already 100% used (plan estimate)" in actions[0].reason
+        )
+        assert "would not fit" in actions[0].reason
+
     def test_scale_up_at_budget_with_odd_tp_suggests_pool(self):
         """回归: TP 为奇数时不给出「减半 TP」建议.
 

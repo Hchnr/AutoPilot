@@ -858,10 +858,13 @@ def _tp_halving_overflows_memory(
 
     旧 plan 文件没有 estimated_peak_memory_per_gpu_gb / estimated_memory_headroom
     （反序列化为 0），无法判断，按「未知即不阻断」处理，仍给 change_tp 建议。
+    注意只有 peak <= 0 能标记「未知」：新产物的 estimated_memory_headroom 是
+    ``max(0, ...)``，0 是合法的「已占满 100%」，若把 0 当未知会允许 TP 减半这种
+    必然 OOM 的建议。
     """
     if kv_utilization is not None and _above_ratio_threshold(kv_utilization, 0.5):
         return True, f"observed KV cache utilization {kv_utilization:.0%}"
-    if plan.estimated_peak_memory_per_gpu_gb <= 0 or plan.estimated_memory_headroom <= 0:
+    if plan.estimated_peak_memory_per_gpu_gb <= 0:
         return False, ""
     used_ratio = 1.0 - plan.estimated_memory_headroom
     if _above_ratio_threshold(used_ratio, 0.5):
