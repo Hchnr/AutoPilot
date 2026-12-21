@@ -519,7 +519,8 @@ def decide_actions(
         # 「缩容会抬高单卡占用，不能算作缓解」，不能一边这样判定、一边照旧缩容。
         # 实测：副本 2、GPU 15% 持续 6 窗、KV 92%（dtype 已是 fp8）时，报告同时
         # 给出 scale_replicas 2→1 (risk=low) 与「KV 92% 请人工评估扩容或换池」。
-        scaling_up = any(
+        latency_action = any(origin in ("ttft", "itl") for origin in origins)
+        scaling_up = latency_action or any(
             action.action == "scale_replicas"
             and isinstance(action.from_value, int)
             and isinstance(action.to_value, int)

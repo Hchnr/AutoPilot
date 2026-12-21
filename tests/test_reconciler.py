@@ -2305,6 +2305,42 @@ class TestErrorRateHealth:
         ] == [("scale_replicas", 2, 3)]
         assert "low_util_blocked_by_kv" not in analysis
 
+    def test_latency_fallback_action_suppresses_low_util_cheaper_pool_advice(self):
+        """回归: 延迟违反触发换池/改 TP 回退时，不得再劝换更小更便宜的池.
+
+        副本 1、TP1、GPU 15%、KV 30%、TTFT 连续 6 窗违反且池容量仅 1 卡：
+        扩容不可行，回退动作为 change_gpu_pool 并说明「suggesting a
+        higher-compute GPU pool instead」。旧 scaling_up 只认 scale_replicas
+        上调，导致同时置位 low_util_unactionable，报告一边建议换更高算力池，
+        一边在 Unresolved Signals 劝人工换更小/更便宜 GPU 池省钱，两条完全相反。
+        任何 TTFT/ITL 触发的缓解动作（含无法扩副本时的换池/改 TP 回退）都代表
+        本轮在应对延迟容量问题，应抑制该成本建议。
+        """
+        plan = _build_plan("int4", "int4").model_copy(
+            update={
+                "replicas": 1,
+                "tensor_parallel": 1,
+                "max_num_seqs": 16,
+                "gpu_pool_capacity": 1,
+            }
+        )
+        telemetry = _make_telemetry(
+            count=6, ttft=1500, kv_util=0.30, gpu_util=0.15
+        )
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert [action.action for action in actions] == ["change_gpu_pool"]
+        assert "higher-compute GPU pool instead" in actions[0].reason
+        assert "low_util_unactionable" not in analysis
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=actions,
+                analysis_summary=analysis,
+                current_plan=plan.model_dump(),
+            )
+        )
+        assert "smaller/cheaper GPU pool" not in report
+
     def test_scale_down_reports_capacity_shortfall(self):
         """回归: 缩容同时砍供给，容量余量被压到声明下限以下时必须披露.
 
