@@ -1813,6 +1813,38 @@ class TestErrorRateHealth:
         assert "observed KV cache utilization 55%" in ctrl_actions[0].reason
         assert "would not fit" in ctrl_actions[0].reason
 
+    def test_action_reasons_keep_precision_just_above_thresholds(self):
+        """回归: 刚越过阈值时理由里的百分比不能舍入成阈值本身.
+
+        KV 最新值 95.04% 触发临界降批量，旧理由打印 "critical (95%)"；
+        扩容触顶且观测 KV 50.04% 触发 TP 减半拦截，旧理由打印
+        "observed KV cache utilization 50%"，与「超过 50% 会溢出」的判定矛盾。
+        """
+        plan = _build_plan("bf16", "auto")
+        critical = _make_telemetry(count=1, kv_util=0.9504, gpu_util=0.60)
+        critical_actions = decide_actions(plan, critical, analyze_telemetry(critical))
+        assert [action.action for action in critical_actions] == ["adjust_max_num_seqs"]
+        assert "critical (95.04% in the latest window)" in critical_actions[0].reason
+        assert "critical (95%" not in critical_actions[0].reason
+
+        plan_at_limit = _build_plan("bf16", "auto").model_copy(
+            update={
+                "gpu_pool_capacity": 8,
+                "estimated_peak_memory_per_gpu_gb": 32.0,
+                "estimated_memory_headroom": 0.6,
+            }
+        )
+        base = _make_telemetry(count=3, ttft=920, gpu_util=0.85)
+        loaded = [
+            record.model_copy(
+                update={"queue_depth": qd, "kv_cache_utilization": 0.5004}
+            )
+            for record, qd in zip(base, [2, 8, 14], strict=True)
+        ]
+        tp_actions = decide_actions(plan_at_limit, loaded, analyze_telemetry(loaded))
+        assert [action.action for action in tp_actions] == ["change_gpu_pool"]
+        assert "observed KV cache utilization 50.04%" in tp_actions[0].reason
+
     def test_plan_over_capacity_disclosed_even_when_metrics_healthy(self):
         """回归: plan 自身超出 GPU 上限时，健康指标不得被报成「可接受」.
 

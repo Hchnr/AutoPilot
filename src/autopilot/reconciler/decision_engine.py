@@ -51,6 +51,17 @@ ERROR_RATE_HEALTH_THRESHOLD = 0.05
 LOAD_BEYOND_PLAN_FACTOR = 2.0
 
 
+def _format_percent(ratio: float) -> str:
+    """按需保留精度，避免理由里的比例被舍入成阈值本身.
+
+    与报告层同一问题：90% 阈值刚被越过一点（90.04%）时 ``:.0%`` 会打印
+    "high (90%)"，50% 判据上 50.04% 会打印 "utilization 50%"，读者看到的
+    数字并未越线，理由却声称越线。保留最多两位小数并去掉尾随 0。
+    """
+    text = f"{ratio * 100:.2f}".rstrip("0").rstrip(".")
+    return f"{text}%"
+
+
 def _above_ratio_threshold(value: float, threshold: float) -> bool:
     """比值是否**明确**高于阈值（阈值上的浮点误差视为等值）.
 
@@ -304,7 +315,7 @@ def decide_actions(
     # 2. KV Cache 临界（预防 OOM）
     current_kv = kv_utils[-1]
     critical_reason = (
-        f"KV cache utilization critical ({current_kv:.0%} in the latest window)"
+        f"KV cache utilization critical ({_format_percent(current_kv)} in the latest window)"
     )
     if _above_ratio_threshold(current_kv, KV_CACHE_CRITICAL_THRESHOLD):
         reduced = max(int(plan.max_num_seqs * 0.75), MIN_MAX_NUM_SEQS)
@@ -434,7 +445,7 @@ def decide_actions(
                         field="kv_cache_dtype",
                         from_value=plan.kv_cache_dtype,
                         to_value="fp8",
-                        reason=f"KV cache utilization high ({avg_kv:.0%}), switching to fp8 KV cache to save memory",
+                        reason=f"KV cache utilization high ({_format_percent(avg_kv)}), switching to fp8 KV cache to save memory",
                         confidence=0.75,
                     )
                 )
@@ -465,7 +476,7 @@ def decide_actions(
                     from_value=plan.replicas,
                     to_value=plan.replicas - 1,
                     reason=(
-                        f"GPU utilization below {GPU_UTIL_LOW_THRESHOLD:.0%} for "
+                        f"GPU utilization below {_format_percent(GPU_UTIL_LOW_THRESHOLD)} for "
                         f"{consecutive_low} consecutive windows, scaling down"
                     ),
                     confidence=0.70,
@@ -876,12 +887,12 @@ def _tp_halving_overflows_memory(
     必然 OOM 的建议。
     """
     if kv_utilization is not None and _above_ratio_threshold(kv_utilization, 0.5):
-        return True, f"observed KV cache utilization {kv_utilization:.0%}"
+        return True, f"observed KV cache utilization {_format_percent(kv_utilization)}"
     if plan.estimated_peak_memory_per_gpu_gb <= 0:
         return False, ""
     used_ratio = 1.0 - plan.estimated_memory_headroom
     if _above_ratio_threshold(used_ratio, 0.5):
-        return True, f"per-GPU memory already {used_ratio:.0%} used (plan estimate)"
+        return True, f"per-GPU memory already {_format_percent(used_ratio)} used (plan estimate)"
     return False, ""
 
 
