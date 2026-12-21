@@ -88,6 +88,36 @@ class TestLoadYaml:
         p.write_text("release_date: 2024-02-29\n", encoding="utf-8")
         assert load_yaml(p)["release_date"].isoformat() == "2024-02-29"
 
+    def test_self_referential_yaml_alias_does_not_crash(self, tmp_path):
+        """回归: 自引用别名（``a: &x [*x]``）是合法 YAML，但 compose 会把别名
+        解析成同一个 Node 对象，重复键遍历此前无限递归抛 RecursionError（CLI
+        只捕获 RuntimeError/ValueError，直接泄漏裸 traceback）。"""
+        p = tmp_path / "recursive_alias.yaml"
+        p.write_text("a: &x [*x]\n", encoding="utf-8")
+        data = load_yaml(p)
+        assert data["a"][0] is data["a"]
+
+    def test_duplicate_key_inside_anchored_mapping_still_detected(self, tmp_path):
+        """对照: 给遍历加 visited 去重后，锚点映射内部的重复键仍必须报错."""
+        p = tmp_path / "anchor_dup.yaml"
+        p.write_text(
+            "defaults: &d\n  replicas: 1\n  replicas: 2\ncopy: *d\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(InputLoadError, match="重复键.*defaults.replicas"):
+            load_yaml(p)
+
+    def test_nested_alias_reuse_does_not_blow_up(self, tmp_path):
+        """回归: 多层别名复用会让节点被重复遍历（无 visited 时呈指数级展开），
+        现每个节点只检查一次；此配置按旧实现会遍历 2^22 个节点而卡死."""
+        lines = ["a0: &a0 [1, 2]"]
+        for i in range(1, 23):
+            lines.append(f"a{i}: &a{i} [*a{i - 1}, *a{i - 1}]")
+        p = tmp_path / "billion_laughs_lite.yaml"
+        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        data = load_yaml(p)
+        assert data["a22"][0] is data["a22"][1]
+
 
 class TestLoadJsonl:
     """JSONL 加载容错."""

@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 906 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 909 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -497,6 +497,7 @@ python -m mypy  # 类型检查门禁
 | `test_backend_list_bool_rejected_and_real_bool_feature_accepted` / `test_profile_communication_penalty_bool_rejected`（test_loader）嵌套容器回归 | 回归：上轮 `StrictInputModel` 只检查顶层字段值，容器内的布尔值仍被宽松转换：backends 的 `tp_values: [true]` 静默变成 `[1]`、profiles 的 `communication_penalty: {nvlink: true}` 变成 `1.0`，与顶层布尔转数字同源。现按字段注解递归检查 list/dict/union 元素（注解显式允许 bool 的 `dict[str, bool]` feature 不受影响）；对照合法整数列表与浮点惩罚因子正常加载 |
 | `test_load_state_rejects_duplicate_keys`（test_reconciler）/ `test_duplicate_key_state_file_warns_duplicate_instead_of_last_wins`（test_cli） | 回归：`reconcile_state.json` 出现重复键时 `json.loads` 静默 last-wins，例如 `{"last_action_window": 12345, "last_action_window": 12346}` 会悄悄选中后者，导致冷却期错位且产物看似正常历史。现用 `object_pairs_hook` 拒绝重复键并归为 `duplicate_key`，CLI 明确披露「JSON 中存在重复键…冷却期不生效」；对照正常状态文件仍正常读取 |
 | `test_invalid_yaml_timestamp_value_reports_path` / `test_invalid_yaml_timestamp_key_reports_path` / `test_invalid_explicit_int_scalar_reports_path` / `test_valid_yaml_timestamp_still_loads`（test_loader）/ `test_invalid_yaml_date_reports_file_path`（test_cli） | 回归：PyYAML 在构造阶段对非法日期字面量（如 `2024-13-45`、`2024-02-30`）与非法显式 `!!int abc` 抛 `ValueError` 而非 `YAMLError`，`load_yaml` 只捕获 `YAMLError`，导致 CLI 仅输出「Error: month must be in 1..12」而丢失「解析 YAML 失败」与文件路径，用户无从定位哪份配置写错日期。现重复键遍历与 `safe_load` 同时捕获 `ValueError` 并转为带路径的 `InputLoadError`；对照合法日期 `2024-02-29` 仍正常加载 |
+| `test_self_referential_yaml_alias_does_not_crash` / `test_duplicate_key_inside_anchored_mapping_still_detected` / `test_nested_alias_reuse_does_not_blow_up`（test_loader） | 回归：`yaml.compose` 会把别名解析成同一个 Node 对象，重复键遍历无 visited 保护，自引用别名 `a: &x [*x]` 无限递归抛 `RecursionError`（CLI 只捕获 `RuntimeError/ValueError`，直接裸 traceback），多层别名复用还会指数级重复遍历。现按节点 id 去重只检查一次；对照锚点映射内的重复键仍正常报错，多层复用不再指数展开 |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。

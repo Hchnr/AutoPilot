@@ -147,18 +147,35 @@ def _parse_iso_epoch(timestamp: str) -> float:
 
 
 def _walk_yaml_node(
-    node: yaml.Node, loader: yaml.SafeLoader, prefix: str = ""
+    node: yaml.Node,
+    loader: yaml.SafeLoader,
+    prefix: str = "",
+    visited: set[int] | None = None,
 ) -> list[str]:
     """遍历映射与序列节点，收集其下所有映射的重复键.
 
     序列（YAML 列表）节点必须显式下钻——如 backends.yaml ``gpu_pool:`` 下的
     池映射经列表包一层，直接在映射递归里只会对 value_node 判断 MappingNode，
     序列项内的嵌套映射会被漏检。
+
+    ``visited`` 记录已遍历节点的 id：``yaml.compose`` 会把别名解析为同一个节点
+    对象，自引用别名（``a: &x [*x]``）会让递归无限展开并抛 RecursionError，
+    多层别名复用时也会指数级重复遍历；同一节点的重复键在首次遍历已能查出。
     """
+    if visited is None:
+        visited = set()
+    node_id = id(node)
+    if node_id in visited:
+        return []
+    visited.add(node_id)
     if isinstance(node, yaml.MappingNode):
-        return _duplicate_yaml_keys(node, loader, prefix)
+        return _duplicate_yaml_keys(node, loader, prefix, visited)
     if isinstance(node, yaml.SequenceNode):
-        return [d for item in node.value for d in _walk_yaml_node(item, loader, prefix)]
+        return [
+            d
+            for item in node.value
+            for d in _walk_yaml_node(item, loader, prefix, visited)
+        ]
     return []
 
 
@@ -179,7 +196,10 @@ def _resolved_yaml_key(loader: yaml.SafeLoader, key_node: yaml.Node) -> object:
 
 
 def _duplicate_yaml_keys(
-    node: yaml.Node, loader: yaml.SafeLoader, prefix: str = ""
+    node: yaml.Node,
+    loader: yaml.SafeLoader,
+    prefix: str = "",
+    visited: set[int] | None = None,
 ) -> list[str]:
     """递归收集 YAML 映射节点里的重复键（PyYAML safe_load 静默取最后一个值）.
 
@@ -195,8 +215,8 @@ def _duplicate_yaml_keys(
             dups.append(f"{prefix}{display}")
         seen.add(key)
         child_prefix = f"{prefix}{display}."
-        dups.extend(_walk_yaml_node(key_node, loader, child_prefix))
-        dups.extend(_walk_yaml_node(value_node, loader, child_prefix))
+        dups.extend(_walk_yaml_node(key_node, loader, child_prefix, visited))
+        dups.extend(_walk_yaml_node(value_node, loader, child_prefix, visited))
     return dups
 
 
