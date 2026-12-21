@@ -1,5 +1,6 @@
 """Reconcile 报告生成器."""
 
+from autopilot.formatting import format_percent
 from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 from autopilot.models.telemetry import ReconcileAction, ReconcileResult
 from autopilot.reconciler.analyzer import MIN_TREND_SAMPLES
@@ -18,17 +19,6 @@ _THRESHOLD_LABELS = {"p95_ttft_ms": "p95 TTFT", "p95_itl_ms": "p95 ITL"}
 
 #: 「其实是内置默认」的来源取值：据此判定的违反可能根本不成立
 _ASSERTED_ORIGINS = ("snapshot_assumed", "default")
-
-
-def format_percent(ratio: float) -> str:
-    """按需保留精度，避免结论里的数值被四舍五入成阈值本身.
-
-    5.04% 用 ``:.0%`` 会显示成「5%, above the 5% threshold」，读者看到的
-    数值与阈值完全相同却声称已经越线。保留两位小数并去掉尾随 0，既让
-    60% / 5% 保持简洁，也让 5.04% / 4.5% 如实呈现。
-    """
-    text = f"{ratio * 100:.2f}".rstrip("0").rstrip(".")
-    return f"{text}%"
 
 
 def _inherited_thresholds(analysis: dict) -> list[tuple[str, str, float]]:

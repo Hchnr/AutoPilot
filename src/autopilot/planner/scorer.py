@@ -4,6 +4,7 @@ import logging
 import math
 
 from autopilot.estimator.profile_lookup import ProfileLookup
+from autopilot.formatting import format_percent
 from autopilot.models import (
     ClusterSpec,
     DeploymentPlan,
@@ -451,8 +452,8 @@ def _explain_larger_tp(
         f"{recommended.replicas} 副本）：每小时成本 "
         f"{best.estimated_hourly_cost:.1f} vs {recommended.estimated_hourly_cost:.1f}，"
         f"差异含副本数影响、不代表 TP 自身代价；{latency_note}，容量余量 "
-        f"{best.estimated_capacity_headroom:.0%} vs "
-        f"{recommended.estimated_capacity_headroom:.0%}，综合得分更低"
+        f"{format_percent(best.estimated_capacity_headroom)} vs "
+        f"{format_percent(recommended.estimated_capacity_headroom)}，综合得分更低"
     )
 
 
@@ -576,8 +577,8 @@ def _generate_rationale(
     # Prefix cache
     if plan.enable_prefix_cache:
         rationale["prefix_cache"] = (
-            f"启用 Prefix Cache，流量 prefix 覆盖率 {_prefix_coverage(workload):.0%}、"
-            f"复用率 {workload.prefix_reuse_rate:.0%}，可显著减少重复 prefill 计算"
+            f"启用 Prefix Cache，流量 prefix 覆盖率 {format_percent(_prefix_coverage(workload))}、"
+            f"复用率 {format_percent(workload.prefix_reuse_rate)}，可显著减少重复 prefill 计算"
         )
     else:
         rationale["prefix_cache"] = (
@@ -619,14 +620,17 @@ def _disabled_prefix_cache_reason(workload: WorkloadSummary) -> str:
         return "当前后端未声明支持 Prefix Cache"
     if low_coverage and low_reuse:
         return (
-            f"流量 prefix 覆盖率仅 {coverage:.0%}(需 >{PREFIX_CACHE_MIN_COVERAGE:.0%})、"
-            f"复用率仅 {workload.prefix_reuse_rate:.0%}(需 >{PREFIX_CACHE_MIN_REUSE:.0%})"
+            f"流量 prefix 覆盖率仅 {format_percent(coverage)}"
+            f"(需 >{format_percent(PREFIX_CACHE_MIN_COVERAGE)})、"
+            f"复用率仅 {format_percent(workload.prefix_reuse_rate)}"
+            f"(需 >{format_percent(PREFIX_CACHE_MIN_REUSE)})"
         )
     if low_coverage:
         return (
-            f"流量 prefix 覆盖率仅 {coverage:.0%}(需 >{PREFIX_CACHE_MIN_COVERAGE:.0%})"
+            f"流量 prefix 覆盖率仅 {format_percent(coverage)}"
+            f"(需 >{format_percent(PREFIX_CACHE_MIN_COVERAGE)})"
         )
     return (
-        f"流量 prefix 复用率仅 {workload.prefix_reuse_rate:.0%}"
-        f"(需 >{PREFIX_CACHE_MIN_REUSE:.0%})"
+        f"流量 prefix 复用率仅 {format_percent(workload.prefix_reuse_rate)}"
+        f"(需 >{format_percent(PREFIX_CACHE_MIN_REUSE)})"
     )

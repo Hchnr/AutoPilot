@@ -5,6 +5,7 @@ import logging
 import click
 
 from autopilot import __version__
+from autopilot.formatting import format_percent
 from autopilot.loader import load_cluster, load_model_spec, load_slo
 from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 from autopilot.orchestrator import plan_workflow, reconcile_workflow
@@ -18,7 +19,7 @@ from autopilot.reporter.plan_reporter import (
     confidence_level,
     scale_out_allowance,
 )
-from autopilot.reporter.reconcile_reporter import UNRESOLVED_SIGNAL_KEYS, format_percent
+from autopilot.reporter.reconcile_reporter import UNRESOLVED_SIGNAL_KEYS
 
 #: 置信度档位 → 终端摘要里的画像来源说明（与报告 Confidence 一节同口径）
 _CONFIDENCE_NOTES = {
@@ -244,7 +245,7 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
             f"⚠️ 推荐方案的 PP={rec.pipeline_parallel} 从未被实测：runtime_profiles 的键是"
             f"(GPU, backend, precision, TP={rec.tensor_parallel})，没有流水线维度，"
             "上面的置信度只覆盖单段画像；TTFT / ITL 与容量余量都不含流水线 bubble"
-            f"（最坏约 {bubbles:.0%} 效率损失，micro-batch 多时远小于此），容量余量是"
+            f"（最坏约 {format_percent(bubbles)} 效率损失，micro-batch 多时远小于此），容量余量是"
             "上界——按它定副本数之前请在目标部署上实测每 token 延迟与吞吐"
         )
     # slo.yaml 未声明的约束会取内置默认值，且直接参与候选淘汰：不提示的话，终端
@@ -292,7 +293,7 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
     if sizing_context is not None and sizing_context < model_spec.max_model_len:
         kv_ratio = model_spec.max_model_len / sizing_context
         click.echo(
-            f"⚠️ 显存余量 {rec.estimated_memory_headroom:.1%} 不是最坏情况上界：它按 "
+            f"⚠️ 显存余量 {format_percent(rec.estimated_memory_headroom)} 不是最坏情况上界：它按 "
             f"{sizing_context} token/序列 估算，而模型可接收 {model_spec.max_model_len} "
             f"token，接近窗口的请求单序列 KV 约为假设值的 {kv_ratio:.1f} 倍，几条并发的"
             "长上下文请求就能吃光余量并 OOM；长上下文占比不低时请按它重定 KV 池，或"

@@ -162,7 +162,7 @@ class TestCli:
         """
         result = CliRunner().invoke(main, _plan_args(str(tmp_path / "plan")))
         assert result.exit_code == 0, result.output
-        assert "显存余量 77.8% 不是最坏情况上界" in result.output
+        assert "显存余量 77.84% 不是最坏情况上界" in result.output
         assert "按 5465 token/序列 估算" in result.output
         assert "6.0 倍" in result.output
         assert "OOM" in result.output

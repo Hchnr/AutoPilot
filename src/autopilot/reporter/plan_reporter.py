@@ -4,6 +4,7 @@ from autopilot.analyzer.workload import (
     ASSUMED_DECODE_MS_PER_TOKEN,
     ASSUMED_PREFILL_MS_PER_TOKEN,
 )
+from autopilot.formatting import format_percent
 from autopilot.models import (
     BackendsConfig,
     DeploymentPlan,
@@ -14,7 +15,6 @@ from autopilot.models import (
 )
 from autopilot.models.cluster import declared_memory_gb
 from autopilot.models.slo import assumed_constraint_fields
-from autopilot.reporter.reconcile_reporter import format_percent
 
 
 def scale_out_allowance(plan: DeploymentPlan, slo: SloConfig) -> tuple[int, str]:

@@ -538,6 +538,22 @@ class TestLargerTpRationale:
         assert "性价比不足" not in note
         assert "综合得分更低" in note
 
+    def test_tradeoff_headroom_and_tp_reason_keep_precision(self):
+        """回归: plan 理由里的 :.0% 会把不同容量余量印成同一个整数百分比."""
+        from autopilot.planner.scorer import _explain_larger_tp
+
+        recommended = _make_plan(
+            tensor_parallel=4, replicas=4, estimated_hourly_cost=14.0
+        )
+        recommended.estimated_p95_ttft_ms = 285.0
+        recommended.estimated_capacity_headroom = 0.246
+        larger = _make_plan(tensor_parallel=8, replicas=2, estimated_hourly_cost=28.0)
+        larger.estimated_p95_ttft_ms = 234.0
+        larger.estimated_capacity_headroom = 0.2504
+        note = _explain_larger_tp(recommended, [recommended, larger])
+        assert "容量余量 25.04% vs 24.6%" in note
+        assert "25% vs 25%" not in note
+
     def test_no_note_when_no_larger_tp(self, profiles, cluster, workload):
         from autopilot.planner.scorer import _explain_larger_tp
 
@@ -752,6 +768,20 @@ class TestPrefixCacheRationale:
         )
         base.update(kw)
         return WorkloadSummary(**base)
+
+    def test_prefix_cache_rationale_keeps_precision_below_thresholds(self):
+        """回归: 覆盖率 29.96% / 复用率 19.96% 曾被印成 30% / 20%（需 >30% / >20%）."""
+        from autopilot.planner.scorer import _disabled_prefix_cache_reason
+
+        workload = self._workload(
+            total_requests=10000,
+            requests_with_prefix=2996,
+            prefix_reuse_rate=0.1996,
+        )
+        reason = _disabled_prefix_cache_reason(workload)
+        assert "覆盖率仅 29.96%(需 >30%)" in reason
+        assert "复用率仅 19.96%(需 >30%)" in reason
+        assert "覆盖率仅 30%" not in reason
 
     def test_low_coverage_cited_when_reuse_ok(self):
         """验证: 复用率达标但覆盖率不足时，理由指向覆盖率而非复用率。

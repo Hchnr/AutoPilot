@@ -5,6 +5,7 @@ import math
 from collections.abc import Callable
 
 from autopilot.estimator.memory import KV_DTYPE_BYTES
+from autopilot.formatting import format_percent as _format_percent
 from autopilot.models import DeploymentPlan, ReconcileAction
 from autopilot.models.slo import (
     DEFAULT_P95_ITL_MS,
@@ -49,17 +50,6 @@ ERROR_RATE_HEALTH_THRESHOLD = 0.05
 # 延迟、副本数都是按规划 trace 的速率算的，2 倍以内仍属同一量级（可继续按延迟
 # 信号做扩缩容），超过即说明 plan 的输入已经过期。
 LOAD_BEYOND_PLAN_FACTOR = 2.0
-
-
-def _format_percent(ratio: float) -> str:
-    """按需保留精度，避免理由里的比例被舍入成阈值本身.
-
-    与报告层同一问题：90% 阈值刚被越过一点（90.04%）时 ``:.0%`` 会打印
-    "high (90%)"，50% 判据上 50.04% 会打印 "utilization 50%"，读者看到的
-    数字并未越线，理由却声称越线。保留最多两位小数并去掉尾随 0。
-    """
-    text = f"{ratio * 100:.2f}".rstrip("0").rstrip(".")
-    return f"{text}%"
 
 
 def _above_ratio_threshold(value: float, threshold: float) -> bool:
