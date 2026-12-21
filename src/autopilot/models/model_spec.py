@@ -1,5 +1,6 @@
 """模型 Spec 数据结构."""
 
+import math
 import re
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -26,6 +27,11 @@ def _parse_param_count_billion(value: str) -> float:
             f"无法解析参数量: {value!r}（应形如 '32B'、'0.5B' 或 '32'）"
         )
     billion = float(m.group(1))
+    if not math.isfinite(billion) or not math.isfinite(billion * 1e9):
+        raise ValueError(
+            f"参数量过大，无法换算为整数参数量: {value!r}"
+            "（param_count 交由 int() 时会 OverflowError，应加载期拒绝）"
+        )
     if billion <= 0:
         raise ValueError(
             f"参数量必须为正数: {value!r}（0 参数模型物理不存在，"

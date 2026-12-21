@@ -715,7 +715,7 @@ class TestModelSpecParameterCount:
 
     @pytest.mark.parametrize(
         "value,expected",
-        [("32B", 32.0), ("0.5b", 0.5), ("32", 32.0), (" 7B ", 7.0)],
+        [("32B", 32.0), ("0.5b", 0.5), ("32", 32.0), (" 7B ", 7.0), ("405B", 405.0)],
     )
     def test_valid_parsing(self, value, expected):
         assert self._make(parameter_count=value).param_count_billion == expected
@@ -729,6 +729,20 @@ class TestModelSpecParameterCount:
     @pytest.mark.parametrize("bad", ["0B", "0", "0.0B"])
     def test_zero_param_count_rejected(self, bad):
         """回归: 0 参数模型物理不存在，按 0 估算会让所有候选显存虚宽."""
+        with pytest.raises(ValidationError):
+            self._make(parameter_count=bad)
+
+    @pytest.mark.parametrize("bad", ["9" * 400, "1" + "0" * 300])
+    def test_overflowing_param_count_rejected_at_load(self, bad):
+        """回归: 极长数字字符串能通过正则并加载, 直到 plan 才 OverflowError.
+
+        ``"9"*400`` 被 float() 解析为 inf 仍通过 ``billion <= 0`` 校验；
+        ``"1" + "0"*300`` 本身有限但与 1e9 相乘变 inf。两者在读取
+        ``param_count`` 时都会以裸 ``OverflowError: cannot convert float
+        infinity to integer`` 崩溃，而不是在加载边界给出参数数量错误。现要求
+        解析结果与换算后的十亿倍都有限，加载期即拒绝；405B 超大但合法的对照
+        仍可正常解析。
+        """
         with pytest.raises(ValidationError):
             self._make(parameter_count=bad)
 
