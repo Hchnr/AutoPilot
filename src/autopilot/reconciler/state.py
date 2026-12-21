@@ -126,5 +126,10 @@ def save_last_action_window(
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(path)
     except OSError as e:
-        tmp.unlink(missing_ok=True)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            # 父路径不是目录（如 output_dir 被普通文件占用）时清理也会抛
+            # NotADirectoryError；清理失败不得掩盖原始的写入 OSError。
+            pass
         raise ValueError(f"写入跨周期状态文件失败: {path}: {e}") from e

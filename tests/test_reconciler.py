@@ -2464,6 +2464,15 @@ class TestReconcileStateLoading:
         with pytest.raises(ValueError, match="写入跨周期状态文件失败"):
             save_last_action_window(tmp_path, 12345, "2026-06-20T10:00:00Z")
 
+    def test_output_dir_occupied_by_file_raises_value_error(self, tmp_path):
+        """回归: output_dir 被普通文件占用时，临时文件清理也会抛
+        NotADirectoryError，旧实现从 except 分支泄漏该异常掩盖原始写入错误，
+        违反「写入失败转 ValueError」契约."""
+        occupied = tmp_path / "reconcile"
+        occupied.write_text("not a directory", encoding="utf-8")
+        with pytest.raises(ValueError, match="写入跨周期状态文件失败"):
+            save_last_action_window(occupied, 12345, "2026-06-20T10:00:00Z")
+
     def test_load_state_distinguishes_missing_from_corrupt(self, tmp_path):
         """回归: 「没有历史」与「历史读不出来」必须可区分.
 
@@ -2561,6 +2570,14 @@ class TestAtomicWriteGuard:
         """目标目录不存在时写入失败，须抛 ValueError 而非裸 OSError."""
         with pytest.raises(ValueError, match="写入文件失败"):
             _atomic_write_text(Path("/nonexistent_dir_xyz_no_perm/f.md"), "x")
+
+    def test_parent_occupied_by_file_raises_value_error(self, tmp_path):
+        """回归: 父路径被普通文件占用时，清理临时文件抛 NotADirectoryError
+        会掩盖原始写入 OSError，须仍转换并抛出 ValueError."""
+        occupied = tmp_path / "occupied"
+        occupied.write_text("file", encoding="utf-8")
+        with pytest.raises(ValueError, match="写入文件失败"):
+            _atomic_write_text(occupied / "report.md", "x")
 
     def test_concurrent_writers_do_not_steal_shared_tmp(self, tmp_path):
         """回归: 并发写同一目标文件时唯一临时文件名应消除 replace 竞态.

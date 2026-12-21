@@ -63,7 +63,12 @@ def _atomic_write_text(path: Path, content: str) -> None:
         tmp.write_text(content, encoding="utf-8")
         os.replace(tmp, path)
     except OSError as e:
-        tmp.unlink(missing_ok=True)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            # 父路径不是目录时清理也会抛 NotADirectoryError；清理失败不得
+            # 掩盖原始的写入 OSError，否则 ValueError 契约失效。
+            pass
         raise ValueError(f"写入文件失败: {path}: {e}") from e
 
 
