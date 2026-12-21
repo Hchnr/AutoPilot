@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 833 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 838 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -305,6 +305,7 @@ python -m mypy  # 类型检查门禁
 | `test_sub_one_param_count_rejected_after_truncation` + `test_one_param_count_boundary_still_accepted`（test_loader）| 回归：参数量的正数校验拦不住截断为 0——`"0.0000000001B"`、`"0.0000000009"` 换算后 `int()` 得 0，与显式 `0B` 一样让所有权重显存按 0 计算、候选显存虚宽；现要求取整后的整数参数量 ≥ 1，恰好 1 个参数的边界仍可加载 |
 | `test_larger_tp_worse_latency_pair_not_rounded_equal`（test_scorer）| 回归：「反而变差约 Nms（A → B）」两端曾用 `:.0f`——推荐 800.6ms 对更大 TP 的 801.4ms 会印成「变差约 1ms（801ms → 801ms）」，两端相同却称变差；现两端用 `format_number`，scenario_2 产物同步为 158.39ms → 171.92ms（报告与 deployment_plan.rationale） |
 | `test_upscale_rationale_keeps_fractional_ms_precision`（test_scorer）| 回归：延迟 SLO 顶高副本数的理由行曾用 `:.0f`——显式 SLO 799.6ms / 44.7ms 被写成「SLO 上限 800ms / 45ms」，与用户配置不符；估算值与两个上限现均用 `format_number`，保留实际小数 |
+| `test_duplicate_parallelism_rejected` + `test_duplicate_precisions_rejected` + `test_duplicate_kv_cache_dtypes_rejected`（test_loader）+ `test_duplicate_model_precisions_rejected`（test_loader）| 回归：`tp_values`/`pp_values`/`supported_precisions`/`supported_kv_cache_dtypes` 重复项未被校验——候选生成器按列表直接穷举，同一组合（如 tp_values [1,2,2] 或 kv dtype [auto,auto]）会产出完全相同的候选并挤占 top-2/3 备选名额；现四类列表在加载期拒绝重复 |
 | `test_declared_end_to_end_budget_violation_keeps_precision`（test_reporter）| 回归：e2e=12285.3995ms、预算 12285.2ms 时告警曾被 `:.0f` 印成「12285ms > 12285.2ms」，看起来没有超额；共享 `format_number` 现让越线行保留所需小数（场景输出 8237.12/64429.49/47895.01ms），整数值仍简洁，既有 12285ms 对照不变 |
 | `test_plan_e2e_warning_keeps_precision_when_budget_rounds_to_same_ms`（test_cli）+ `test_end_to_end_formula_is_reproducible_with_fractional_operands`（test_reporter）| 回归：推算 e2e 在摘要行与 CLI 仍按 `:.0f` 取整——预算设为 8237ms 时终端打印「8237ms 已超过 … p99_e2e_ms=8237ms」自相矛盾，报告摘要 8237ms 与下一行越线告警 8237.12ms 也不一致；现两处共用 `format_number`，场景产物摘要同步为 8237.12/64429.49/47895.01ms，公式复算误差 < 0.005ms，整数值（12285ms）对照保持不变 |
 | `test_unaddressed_latency_notice_keeps_boundary_precision`（test_cli）+ `test_unaddressed_latency_report_keeps_boundary_precision`（test_reconciler）| 回归：未处置延迟告警的 `latest_ms`/`threshold_ms` 与报告 TTFT/ITL 汇总行曾按 `:.0f` 取整——实测 800.4ms 超过 800ms 阈值会印成「800ms > 阈值 800ms」，且同一报告写 `TTFT max=800ms`；现统一 `format_number`，越线行显示 `latest 800.4ms vs the 800ms limit`，场景一汇总行保留 908.33/39.83ms，整数值不变 |

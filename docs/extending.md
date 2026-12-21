@@ -90,8 +90,8 @@ backends:
 
 系统读取的字段：
 - `supported_precisions` — 与模型支持的精度取交集
-- `supported_kv_cache_dtypes` — 在候选方案生成时穷举
-- `tp_values` / `pp_values` — 定义并行度搜索空间
+- `supported_kv_cache_dtypes` — 在候选方案生成时穷举（取值不得重复，重复会生成重复候选挤占备选名额）
+- `tp_values` / `pp_values` — 定义并行度搜索空间（不得重复）
 - `features` — 只接受 `prefix_cache` / `chunked_prefill` 两个键（候选生成器真正读取
   的能力）；其他键（含拼写偏差 `prefix_cach`、以及从未被读取的 `cuda_graph` /
   `in_flight_batching`）一律在加载期报「不支持的 feature」，因为 `.get(key, False)`

@@ -47,6 +47,12 @@ class BackendSpec(BaseModel):
         for x in v:
             if x < 1:
                 raise ValueError(f"TP/PP 取值必须 >= 1，实际: {x}")
+        dupes = sorted({x for x in v if v.count(x) > 1})
+        if dupes:
+            raise ValueError(
+                f"TP/PP 取值列表不能重复，重复: {dupes}"
+                "（重复项会生成完全相同的候选，挤占备选方案名额）"
+            )
         return v
 
     @field_validator("supported_precisions")
@@ -65,6 +71,12 @@ class BackendSpec(BaseModel):
                 raise ValueError(
                     f"不支持的精度: {p}, 可选: {VALID_PRECISIONS}"
                 )
+        dupes = sorted({p for p in v if v.count(p) > 1})
+        if dupes:
+            raise ValueError(
+                f"supported_precisions 不能重复，重复: {dupes}"
+                "（重复项会生成完全相同的候选，挤占备选方案名额）"
+            )
         return v
 
     @field_validator("features")
@@ -97,6 +109,12 @@ class BackendSpec(BaseModel):
                 raise ValueError(
                     f"不支持的 KV cache dtype: {d}, 可选: {VALID_KV_CACHE_DTYPES}"
                 )
+        dupes = sorted({d for d in v if v.count(d) > 1})
+        if dupes:
+            raise ValueError(
+                f"supported_kv_cache_dtypes 不能重复，重复: {dupes}"
+                "（重复项会生成完全相同的候选，挤占备选方案名额）"
+            )
         return v
 
 

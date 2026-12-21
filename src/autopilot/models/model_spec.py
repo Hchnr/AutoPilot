@@ -116,6 +116,12 @@ class ModelSpec(BaseModel):
         for p in v:
             if p not in VALID_PRECISIONS:
                 raise ValueError(f"不支持的精度: {p}, 可选: {VALID_PRECISIONS}")
+        dupes = sorted({p for p in v if v.count(p) > 1})
+        if dupes:
+            raise ValueError(
+                f"supported_precisions 不能重复，重复: {dupes}"
+                "（重复项会生成完全相同的候选，挤占备选方案名额）"
+            )
         return v
 
     @model_validator(mode="after")

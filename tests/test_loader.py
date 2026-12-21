@@ -788,6 +788,11 @@ class TestModelSpecParameterCount:
         # 正常非空列表仍通过
         assert self._make(supported_precisions=["bf16"]).supported_precisions == ["bf16"]
 
+    def test_duplicate_model_precisions_rejected(self):
+        """回归: 模型重复声明精度会让交集遍历重复产出相同候选."""
+        with pytest.raises(ValidationError, match="supported_precisions 不能重复"):
+            self._make(supported_precisions=["bf16", "bf16"])
+
 
 class TestModelHeadDivisibility:
     """attention head / KV head 整除约束的加载期校验.
@@ -858,6 +863,14 @@ class TestBackendParallelismValidation:
         with pytest.raises(ValidationError):
             self._load([1, 2], bad_pp)
 
+    @pytest.mark.parametrize(
+        "tp, pp", [([1, 2, 2], [1]), ([1], [1, 1])]
+    )
+    def test_duplicate_parallelism_rejected(self, tp, pp):
+        """回归: 重复的 TP/PP 取值会生成完全相同的候选并挤占备选方案."""
+        with pytest.raises(ValidationError, match="不能重复"):
+            self._load(tp, pp)
+
 
 class TestBackendPrecisions:
     """后端 supported_precisions 取值校验.
@@ -895,6 +908,11 @@ class TestBackendPrecisions:
     def test_empty_rejected(self):
         with pytest.raises(ValidationError):
             self._load([])
+
+    def test_duplicate_precisions_rejected(self):
+        """回归: 重复精度会让候选生成器对同一精度生成重复候选."""
+        with pytest.raises(ValidationError, match="不能重复"):
+            self._load(["bf16", "bf16"])
 
 
 class TestTrafficRecordBounds:
@@ -1028,6 +1046,11 @@ class TestBackendKvCacheDtypes:
     def test_empty_rejected(self):
         with pytest.raises(ValidationError):
             self._load([])
+
+    def test_duplicate_kv_cache_dtypes_rejected(self):
+        """回归: 重复 KV dtype 会生成重复候选并挤占备选方案."""
+        with pytest.raises(ValidationError, match="不能重复"):
+            self._load(["auto", "auto"])
 
 
 class TestBackendsConfigStructure:
