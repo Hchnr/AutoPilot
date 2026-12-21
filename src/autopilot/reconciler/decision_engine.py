@@ -135,8 +135,16 @@ def has_active_memory_pressure(analysis: dict) -> bool:
     recent_oom = bool(analysis.get("errors", {}).get("total_oom", 0)) and not (
         analysis.get("oom_historical")
     )
+    kv_utilization = analysis.get("kv_cache_utilization") or {}
+    kv_values = kv_utilization.get("values") or []
+    kv_avg = float(kv_utilization.get("avg", 0))
+    kv_latest = float(kv_values[-1]) if kv_values else 0.0
+    kv_elevated = _above_ratio_threshold(
+        kv_avg, KV_CACHE_HIGH_THRESHOLD
+    ) or _above_ratio_threshold(kv_latest, KV_CACHE_HIGH_THRESHOLD)
     return bool(
-        analysis.get("kv_high_unactionable")
+        kv_elevated
+        or analysis.get("kv_high_unactionable")
         or analysis.get("kv_dtype_quality_blocked")
         or analysis.get("kv_high_rising")
         or recent_oom

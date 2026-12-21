@@ -2384,6 +2384,31 @@ class TestErrorRateHealth:
         assert analysis.get("kv_high_unactionable") is True
         assert analysis.get("low_util_unactionable") is True
 
+    def test_low_util_with_actionable_kv_high_counts_as_memory_pressure(self):
+        """回归: KV 均值偏高且已给出切 dtype 建议时，低利用提示不得劝换更小池.
+
+        实测：副本数 1、GPU 连续偏低、KV 均值 92% 触发 change_kv_cache_dtype
+        （为了省显存防 OOM）。旧 has_active_memory_pressure 只看 kv_high_rising/
+        unactionable/quality_blocked/OOM，漏掉「KV 偏高但自动手段可用」，报告
+        一边建议切 fp8 省显存，一边建议人工换更小的 GPU 池省钱。
+        """
+        plan = _build_plan("bf16", "auto").model_copy(update={"replicas": 1})
+        telemetry = _make_telemetry(count=6, kv_util=0.92, gpu_util=0.10)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "change_kv_cache_dtype"
+        assert analysis.get("low_util_unactionable") is True
+        report = generate_reconcile_report(
+            ReconcileResult(
+                actions=actions,
+                analysis_summary=analysis,
+                current_plan=plan.model_dump(),
+            )
+        )
+        assert "this cycle also shows memory pressure" in report
+        assert "evaluate a smaller/cheaper GPU pool manually" not in report
+
 
 class TestReconcileStateLoading:
     """跨周期状态文件读取的健壮性（损坏文件不应让 reconcile 崩溃）."""

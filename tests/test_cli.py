@@ -2766,6 +2766,51 @@ class TestCli:
         assert "本周期存在显存压力" not in result.output
         assert "本批窗口内曾发生 OOM" in result.output
 
+    def test_reconcile_low_util_with_actionable_kv_high_does_not_advise_smaller_pool(
+        self, tmp_path
+    ):
+        """回归: KV 偏高已触发切 dtype 时，低利用提示不得建议换更小 GPU 池."""
+        import yaml
+
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        plan_file = plan_out / "deployment_plan.yaml"
+        data = yaml.safe_load(plan_file.read_text())
+        data["replicas"] = 1
+        data["precision"] = "bf16"
+        data["kv_cache_dtype"] = "auto"
+        plan_file.write_text(yaml.safe_dump(data, allow_unicode=True))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 1.0, "queue_depth": 0, '
+                '"p95_ttft_ms": 100, "p95_itl_ms": 10, '
+                '"gpu_utilization": 0.10, "kv_cache_utilization": 0.92, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i in range(6)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_file),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "change_kv_cache_dtype" in result.output
+        assert "本周期存在显存压力" in result.output
+        assert "如需节省成本请人工评估更换更小的 GPU 池" not in result.output
+
     def test_reconcile_low_util_with_kv_rising_does_not_advise_smaller_pool(
         self, tmp_path
     ):
