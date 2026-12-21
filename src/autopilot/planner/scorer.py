@@ -4,7 +4,7 @@ import logging
 import math
 
 from autopilot.estimator.profile_lookup import ProfileLookup
-from autopilot.formatting import format_percent
+from autopilot.formatting import format_number, format_percent
 from autopilot.models import (
     ClusterSpec,
     DeploymentPlan,
@@ -427,8 +427,8 @@ def _explain_larger_tp(
     else:
         latency_note = (
             f"P95 TTFT 反而变差约 {-ttft_delta_ms}ms"
-            f"（{recommended.estimated_p95_ttft_ms:.0f}ms → "
-            f"{best.estimated_p95_ttft_ms:.0f}ms）"
+            f"（{format_number(recommended.estimated_p95_ttft_ms)}ms → "
+            f"{format_number(best.estimated_p95_ttft_ms)}ms）"
         )
 
     if same_replicas:

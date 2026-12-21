@@ -652,12 +652,31 @@ class TestLargerTpRationale:
 
         note = _explain_larger_tp(recommended, [recommended, larger])
         assert "P95 TTFT 反而变差约 14ms" in note
-        assert "158ms → 172ms" in note
+        assert "158.39ms → 171.92ms" in note
         # 持平的说法会掩盖倒退方向
         assert "未见改善" not in note
         # 更贵且更慢，性价比结论仍然成立
         assert "2.0 倍" in note
         assert "性价比不足" in note
+
+    def test_larger_tp_worse_latency_pair_not_rounded_equal(self):
+        """回归: 「反而变差」括号里的两端按 :.0f 会把不同值印成同一个数.
+
+        推荐 800.6ms、更大 TP 801.4ms 差 0.8ms（注明「变差约 1ms」），旧文案
+        写「（801ms → 801ms）」——两端相等却称变差，读者看不出倒退发生在哪。
+        """
+        from autopilot.planner.scorer import _explain_larger_tp
+
+        recommended = _make_plan(tensor_parallel=4)
+        recommended.estimated_hourly_cost = 14.0
+        recommended.estimated_p95_ttft_ms = 800.6
+        larger = _make_plan(tensor_parallel=8)
+        larger.estimated_hourly_cost = 28.0
+        larger.estimated_p95_ttft_ms = 801.4
+
+        note = _explain_larger_tp(recommended, [recommended, larger])
+        assert "P95 TTFT 反而变差约 1ms（800.6ms → 801.4ms）" in note
+        assert "（801ms → 801ms）" not in note
 
     def test_larger_tp_sub_ms_delta_not_rounded_to_zero_gain(self):
         """回归: 差值不足 1ms 时写「未见改善」，不能写「仅改善约 0ms」."""
