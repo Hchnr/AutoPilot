@@ -519,10 +519,17 @@ def decide_actions(
         # 「缩容会抬高单卡占用，不能算作缓解」，不能一边这样判定、一边照旧缩容。
         # 实测：副本 2、GPU 15% 持续 6 窗、KV 92%（dtype 已是 fp8）时，报告同时
         # 给出 scale_replicas 2→1 (risk=low) 与「KV 92% 请人工评估扩容或换池」。
+        scaling_up = any(
+            action.action == "scale_replicas"
+            and isinstance(action.from_value, int)
+            and isinstance(action.to_value, int)
+            and action.to_value > action.from_value
+            for action in candidates
+        )
         kv_has_headroom = not _above_ratio_threshold(
             kv_utils[-1], KV_CACHE_HIGH_THRESHOLD
         ) and not _above_ratio_threshold(avg_kv, KV_CACHE_HIGH_THRESHOLD)
-        if plan.replicas > 1 and kv_has_headroom:
+        if plan.replicas > 1 and kv_has_headroom and not scaling_up:
             scale_down_candidate = ReconcileAction(
                 action="scale_replicas",
                 field="replicas",
@@ -561,7 +568,7 @@ def decide_actions(
                         "projected_headroom": projected_headroom,
                         "minimum_headroom": minimum_headroom,
                     }
-        elif plan.replicas > 1:
+        elif plan.replicas > 1 and not scaling_up:
             # 成本信号成立，但缩容会把 KV 占用推到危险区：显式记录抑制原因与
             # 投影占用（2→1、92% → 184%），供输出层说明「为什么这次不省钱」。
             # 拦截条件取 latest 与 avg 任一越线，投影也必须基于两者较高者：
@@ -577,7 +584,7 @@ def decide_actions(
                 "replicas": plan.replicas,
                 "windows": consecutive_low,
             }
-        else:
+        elif plan.replicas == 1 and not scaling_up:
             # 副本数已为 1，无法进一步缩容：同样是「有信号但不可执行」，
             # 需显式标记供输出层如实提示人工评估，而非误报部署健康。
             # 但若本轮已经因为延迟违反要**加副本**，再补一句「GPU 持续偏低、请换更
@@ -585,15 +592,7 @@ def decide_actions(
             # TTFT 连续违反时，CLI 同时打印「scale_replicas 1 -> 2」与「GPU 利用率
             # 持续偏低…请人工评估更换更小的 GPU 池」，decision_log 的 Unresolved
             # Signals 也照旧声明 not healthy，运维无法同时执行这两条。
-            scaling_up = any(
-                action.action == "scale_replicas"
-                and isinstance(action.from_value, int)
-                and isinstance(action.to_value, int)
-                and action.to_value > action.from_value
-                for action in candidates
-            )
-            if not scaling_up:
-                analysis["low_util_unactionable"] = True
+            analysis["low_util_unactionable"] = True
 
     _tag("low_util")
 

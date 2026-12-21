@@ -2281,6 +2281,30 @@ class TestErrorRateHealth:
         assert actions[0].to_value == 1
         assert "low_util_blocked_by_kv" not in analysis
 
+    def test_scale_up_suppresses_scale_down_when_kv_pressure(self):
+        """回归: 副本 >1 且同轮要扩容时，不得再生成/披露缩容建议.
+
+        实测副本 2、TTFT 连续 6 窗违反、GPU 15%、KV 92%（int4 无 dtype 手段）：
+        旧实现只给副本 1 的情况做了 scaling_up 抑制，副本 2 仍记录
+        low_util_blocked_by_kv，报告一边建议 scale_replicas 2→3，一边在
+        Unresolved Signals 写「缩容被 KV 压力拦下，先降 max_num_seqs 或换大池」，
+        既凭空多出逆向建议又漏掉正在执行的扩容本身就是 KV 缓解手段。现在副本>1
+        与副本 1 一致，扩容存在时既不加缩容候选也不写抑制披露。
+        """
+        plan = _build_plan("int4", "int4").model_copy(
+            update={"max_num_seqs": 16}
+        )
+        telemetry = _make_telemetry(
+            count=6, ttft=1500, kv_util=0.92, gpu_util=0.15
+        )
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert [
+            (action.action, action.from_value, action.to_value)
+            for action in actions
+        ] == [("scale_replicas", 2, 3)]
+        assert "low_util_blocked_by_kv" not in analysis
+
     def test_scale_down_reports_capacity_shortfall(self):
         """回归: 缩容同时砍供给，容量余量被压到声明下限以下时必须披露.
 
