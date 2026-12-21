@@ -1563,6 +1563,37 @@ class TestReconcileReporter:
         # 有动作时不能再写「延迟与 SLO 正常」——那个前提不成立
         assert "Latency and SLO metrics are within bounds" not in report
 
+    def test_elevated_error_rate_with_kv_action_does_not_claim_latency_action(self):
+        """回归: 同周期动作是切 KV dtype 时，不得说动作针对延迟/SLO 信号.
+
+        旧文案固定写 action above only addresses the latency/SLO signal，
+        但触发动作的其实是 KV 偏高，同批数据并无延迟违规——读者会误以为存在
+        延迟 SLO 问题，同时真正被处理/未处理的信号反被说错。
+        """
+        action = ReconcileAction(
+            action="change_kv_cache_dtype",
+            field="kv_cache_dtype",
+            from_value="auto",
+            to_value="fp8",
+            reason="KV cache utilization high (92%), switching to fp8 KV cache",
+            confidence=0.75,
+            risk_level="medium",
+            requires_restart=True,
+        )
+        result = ReconcileResult(
+            actions=[action],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 3,
+                "errors": {"total_oom": 0, "avg_error_rate": 0.37},
+                "error_rate_elevated": True,
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "Elevated error rate (37%)." in report
+        assert "only addresses the configuration signal it was triggered by" in report
+        assert "only addresses the latency/SLO signal" not in report
+
     def test_kv_high_unactionable_not_reported_as_healthy(self):
         """回归: KV 偏高但生效 dtype 已是最低占用时，不得声称「可接受范围」."""
         result = ReconcileResult(

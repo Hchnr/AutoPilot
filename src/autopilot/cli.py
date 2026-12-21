@@ -550,7 +550,7 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         err = summary.get("errors", {}).get("avg_error_rate", 0)
         if has_actions:
             click.echo(
-                f"⚠️ 错误率偏高（均值 {format_percent(err, reference=ERROR_RATE_HEALTH_THRESHOLD)}）：本次动作只针对延迟/SLO 信号，"
+                f"⚠️ 错误率偏高（均值 {format_percent(err, reference=ERROR_RATE_HEALTH_THRESHOLD)}）：本次动作只针对触发的配置/SLO 信号，"
                 "并不解决请求失败，请排查应用层/上游故障。"
             )
         elif _has_unresolved_non_error_signal(summary):

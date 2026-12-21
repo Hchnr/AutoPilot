@@ -1330,9 +1330,55 @@ class TestCli:
         )
         assert result.exit_code == 0, result.output
         assert "建议操作" in result.output
-        # 动作只针对延迟/SLO 信号，37% 的请求失败必须同时披露
+        # 动作只针对触发的配置信号，37% 的请求失败必须同时披露
         assert "错误率偏高" in result.output
         assert "并不解决请求失败" in result.output
+        assert "只针对触发的配置/SLO 信号" in result.output
+
+    def test_reconcile_error_rate_with_kv_action_does_not_claim_latency_action(
+        self, tmp_path
+    ):
+        """回归: 同周期只有 KV 偏高触发切 dtype 时，CLI 不得称动作针对延迟/SLO."""
+        import yaml
+
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        plan_file = plan_out / "deployment_plan.yaml"
+        data = yaml.safe_load(plan_file.read_text())
+        data["precision"] = "bf16"
+        data["kv_cache_dtype"] = "auto"
+        plan_file.write_text(yaml.safe_dump(data, allow_unicode=True))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T13:{i * 5:02d}:00Z", '
+                '"request_rate": 1.0, "queue_depth": 0, '
+                '"p95_ttft_ms": 100, "p95_itl_ms": 10, '
+                '"gpu_utilization": 0.50, "kv_cache_utilization": 0.92, '
+                '"oom_count": 0, "error_rate": 0.37'
+                "}"
+                for i in range(6)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_file),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "change_kv_cache_dtype" in result.output
+        assert "错误率偏高" in result.output
+        assert "只针对触发的配置/SLO 信号" in result.output
+        assert "只针对延迟/SLO 信号" not in result.output
 
     def test_reconcile_cooldown_suppressed_reports_not_healthy(self, tmp_path):
         """回归: 同一批违反 SLO 的 telemetry 第二次因冷却被压制时，不得报「可接受范围」."""

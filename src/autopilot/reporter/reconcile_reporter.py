@@ -419,7 +419,8 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         if has_actions:
             notes.append(
                 f"**Elevated error rate ({format_percent(err, reference=ERROR_RATE_HEALTH_THRESHOLD)}).** The action above only addresses "
-                "the latency/SLO signal; it will not fix requests that fail. Error "
+                "the configuration signal it was triggered by; it will not fix "
+                "requests that fail. Error "
                 "rates this high usually indicate application or upstream faults — "
                 "investigate manually before treating this deployment as healthy.\n"
             )
