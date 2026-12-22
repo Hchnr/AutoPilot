@@ -2281,6 +2281,7 @@ class TestErrorRateHealth:
         assert actions[0].action == "scale_replicas"
         assert actions[0].to_value == 1
         assert "low_util_blocked_by_kv" not in analysis
+        assert "low_util_deferred_for_scaling" not in analysis
 
     def test_scale_up_suppresses_scale_down_when_kv_pressure(self):
         """回归: 副本 >1 且同轮要扩容时，不得再生成/披露缩容建议.
@@ -2305,6 +2306,7 @@ class TestErrorRateHealth:
             for action in actions
         ] == [("scale_replicas", 2, 3)]
         assert "low_util_blocked_by_kv" not in analysis
+        assert analysis["low_util_deferred_for_scaling"] is True
 
     def test_latency_fallback_action_suppresses_low_util_cheaper_pool_advice(self):
         """回归: 延迟违反触发换池/改 TP 回退时，不得再劝换更小更便宜的池.
@@ -2333,6 +2335,7 @@ class TestErrorRateHealth:
         assert [action.action for action in actions] == ["change_gpu_pool"]
         assert "higher-compute GPU pool instead" in actions[0].reason
         assert "low_util_unactionable" not in analysis
+        assert analysis["low_util_deferred_for_scaling"] is True
         report = generate_reconcile_report(
             ReconcileResult(
                 actions=actions,

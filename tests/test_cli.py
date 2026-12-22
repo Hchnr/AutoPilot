@@ -1991,16 +1991,47 @@ class TestCli:
         assert _echo_unresolved_signals(summary, has_actions=False) is True
         out = capsys.readouterr().out
         assert "处于冷却期未缩容" not in out
-        assert "所有候选建议（含缩容）都被压制" in out
+        assert "候选建议被压制" in out
+        assert "含缩容" not in out
+
+    def test_pending_low_util_deferred_for_scaling_names_the_direction(
+        self, capsys
+    ):
+        """回归: 同轮存在扩容方向信号时，缩容候选是主动抑制而非冷却拦下.
+
+        实际工作流中 scaling_up 为真时 decision_engine 根本不会加入缩容候选，
+        输出层旧文案「所有候选建议（含缩容）都被压制」是假话。现据分析标记
+        说明缩容未同时提出的真实原因。
+        """
+        summary = {
+            "pending_low_util_windows": 6,
+            "cooldown_blocked": True,
+            "low_util_deferred_for_scaling": True,
+            "cooldown_blocked_action": {
+                "action": "change_gpu_pool",
+                "field": "gpu_pool",
+                "from_value": "h800-sxm",
+                "to_value": "",
+                "reason": "TTFT SLO violated for 6 consecutive windows",
+                "origin": "ttft",
+            },
+        }
+        assert _echo_unresolved_signals(summary, has_actions=False) is True
+        out = capsys.readouterr().out
+        assert "本轮存在扩容方向信号" in out
+        assert "未同时提出缩容" in out
+        assert "含缩容" not in out
 
     def test_pending_low_util_with_other_suppressed_action_names_cooldown(
         self, capsys
     ):
-        """对照: 被压制的是别的建议时，仍可断言「冷却期拦下了全部候选」.
+        """对照: 被压制的是别的建议时，仍可断言冷却期拦下了已生成的候选.
 
-        冷却期会拦下本轮**所有**候选（含缩容），所以这里不再需要猜测列表；
-        但要如实说明被压制的是哪一条（见上一条被压制建议），不能含混成「可能
-        被冷却期、错误率门禁或 KV 投影约束拦下」——错误率门禁在代码里不存在。
+        冷却期内已生成的候选都会被拦下，所以这里不再需要猜测列表；
+        但旧文案「所有候选建议（含缩容）」暗示缩容候选必然存在，对单副本或
+        同轮有扩容方向信号的场景并不成立，现只说「候选建议被压制」，并如实
+        说明被压制的是哪一条（见上一条被压制建议），不能含混成「可能被冷却期、
+        错误率门禁或 KV 投影约束拦下」——错误率门禁在代码里不存在。
         """
         summary = {
             "pending_low_util_windows": 6,
@@ -2015,7 +2046,8 @@ class TestCli:
         }
         assert _echo_unresolved_signals(summary, has_actions=False) is True
         out = capsys.readouterr().out
-        assert "所有候选建议（含缩容）都被压制" in out
+        assert "候选建议被压制" in out
+        assert "含缩容" not in out
         assert "见上一条被压制建议" in out
         assert "可能被" not in out
         assert "错误率门禁" not in out

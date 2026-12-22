@@ -593,6 +593,12 @@ def decide_actions(
             # 持续偏低…请人工评估更换更小的 GPU 池」，decision_log 的 Unresolved
             # Signals 也照旧声明 not healthy，运维无法同时执行这两条。
             analysis["low_util_unactionable"] = True
+        elif scaling_up:
+            # 本轮有扩容方向信号（含延迟触发的换池/改 TP 回退），缩容候选被主动
+            # 抑制而非冷却拦下。若最终因冷却没有动作，pending_low_util_windows 仍会
+            # 披露低负载，输出层需要据此说明「缩容未同时提出」的原因，不能谎称
+            # 「所有候选（含缩容）都被冷却压制」——真实运行的候选列表里没有缩容。
+            analysis["low_util_deferred_for_scaling"] = True
 
     _tag("low_util")
 

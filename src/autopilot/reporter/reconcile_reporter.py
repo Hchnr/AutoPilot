@@ -773,12 +773,21 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
     )
     pending_low = 0 if low_util_explained else analysis.get("pending_low_util_windows", 0)
     if pending_low >= 5:
-        notes.append(
-            f"**GPU utilization low for {pending_low} consecutive window(s) "
-            f"(at or above the 5-window confirmation threshold), but no "
-            "scale-down was made this cycle.** This is not a statement that "
-            "the deployment is healthy.\n"
-        )
+        if analysis.get("low_util_deferred_for_scaling"):
+            notes.append(
+                f"**GPU utilization low for {pending_low} consecutive window(s) "
+                f"(at or above the 5-window confirmation threshold); no scale-down "
+                "was proposed this cycle because a scale-up direction signal was "
+                "raised alongside it.** This is not a statement that the "
+                "deployment is healthy.\n"
+            )
+        else:
+            notes.append(
+                f"**GPU utilization low for {pending_low} consecutive window(s) "
+                f"(at or above the 5-window confirmation threshold), but no "
+                "scale-down was made this cycle.** This is not a statement that "
+                "the deployment is healthy.\n"
+            )
     elif pending_low:
         notes.append(
             f"**GPU utilization low for {pending_low} consecutive window(s), "

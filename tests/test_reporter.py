@@ -947,6 +947,21 @@ class TestReconcileReporter:
         assert "**No action needed.**" not in report
         assert "within acceptable parameters" not in report
 
+    def test_pending_low_util_deferred_for_scaling_states_reason(self):
+        """回归: 同轮有扩容信号时，报告应说明缩容未提出而非含糊称未缩容."""
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 6,
+                "pending_low_util_windows": 6,
+                "low_util_deferred_for_scaling": True,
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "a scale-up direction signal was raised alongside it" in report
+        assert "not a statement that the deployment is healthy" in report
+
     def test_load_beyond_plan_ratio_keeps_decimal_precision(self):
         """回归: ratio 2.4 用 ``:.0f`` 会被印成「2× more」，与紧邻的
         1.20 req/s / 0.50 req/s 对不上，也抹掉了刚越过 2 倍的量级信息。

@@ -862,14 +862,22 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         else:
             # 剩下的情形只有两种，都不该写成猜测列表（尤其「错误率门禁」这个
             # 机制在代码里并不存在：错误率偏高只挂提示，从不拦动作）：
-            # - 冷却期内被压制的是别的建议：所有候选都被冷却拦下，缩容自然也
-            #   没执行，原因是确定的；
+            # - 同轮有扩容方向信号：缩容候选被主动抑制，未提出（冷却期只是压住了
+            #   那条扩容建议），不能写成「含缩容都被冷却压制」；
+            # - 冷却期内被压制的是别的建议：所有已生成候选都被冷却拦下；
             # - 根本没产出候选：原因在 decision_log 里，让读者按线索核对。
-            if summary.get("cooldown_blocked"):
+            if summary.get("low_util_deferred_for_scaling"):
+                click.echo(
+                    f"⚠️ 已连续 {pending_low} 个窗口 GPU 利用率偏低（已达 "
+                    f"{CONSECUTIVE_WINDOWS_SCALE_DOWN} 窗口确认阈值），但本轮存在"
+                    "扩容方向信号（见上一条被压制建议），未同时提出缩容：冷却期结束"
+                    "后会重新评估，通常无需人工介入。"
+                )
+            elif summary.get("cooldown_blocked"):
                 click.echo(
                     f"⚠️ 已连续 {pending_low} 个窗口 GPU 利用率偏低（已达 "
                     f"{CONSECUTIVE_WINDOWS_SCALE_DOWN} 窗口确认阈值），但本次处于"
-                    "冷却期，所有候选建议（含缩容）都被压制（见上一条被压制建议）："
+                    "冷却期，候选建议被压制（见上一条被压制建议）："
                     "冷却期结束后会重新评估，通常无需人工介入。"
                 )
             else:
