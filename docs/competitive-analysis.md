@@ -33,6 +33,16 @@ AutoPilot 是**离线「规划 + 对账建议」工具**：plan 阶段基于模�
 4. **Prefill/Decode 分离规划**。长生成场景（scenario_2_long_generation）下 P/D 分离已是主流方案；规划器目前只有单副本内 TP/PP 一维，缺分离拓扑维度。
 5. **多集群放置**。SkyPilot 式「单份 YAML 声明 + 跨集群调度 + 故障重建」；对自有专有云场景优先级较低。
 
+### 实施状态（全部落地）
+
+| # | 缺口 | 落地实现 | 证据 |
+|---|------|----------|------|
+| 1 | Prometheus 导出 | `reporter/metrics_exporter.py`：reconcile 产出 `metrics.txt`（信号口径与决策口径一致，激活信号键与 reporter 披露键同步测试防漂移） | PR #1 前身提交 `9a13497` |
+| 2 | 预测式扩容 | reconcile 决策引擎：TTFT 处于 SLO 预算 80%–100% 且队列持续增长、无活动违反时产出置信度 0.65 的低优先级 scale_up 建议（池无余卡时 `predictive_scale_up_blocked` 披露） | 提交 `7ecdf31` |
+| 3 | apply + 回滚 | `reconciler/executor.py` + `autopilot apply/rollback`：先校验后写入的原子 apply、逐字节备份、apply_log.json、拒绝二次回滚；dry-run 零写入 | PR #1（`a2489e3`） |
+| 4 | P/D 分离建议 | `planner/disaggregation.py`：单相主导负载 + 双池集群产出两池分配 advisory，明示 KV 传输开销未建模、不改推荐方案 | PR #2（`a800765`） |
+| 5 | 多池放置 | `planner/placement.py`：池打满时溢出副本按最便宜同类池优先放置，部分吸收显式披露 shortfall，注明跨池路由未建模 | PR #3（`8f93260`） |
+
 ## 四、AutoPilot 领先项（应保持的差异化）
 
 - **决策可解释性**：plan/reconcile 均产出全链路决策报告，含被否决备选的量化权衡说明。
