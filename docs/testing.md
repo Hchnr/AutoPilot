@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 999 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 1005 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -538,5 +538,6 @@ python -m mypy  # 类型检查门禁
 | Apply/回滚执行器 | apply 原子改写 plan（先校验后写入、含备份与日志）、dry-run 零写入、非法动作/越界值拒绝、回滚恢复原文并拒绝二次回滚 | test_executor.py |
 | P/D 分离建议 | 单相主导负载 + 双池集群产出 advisory（含 unmodeled-overhead caveat）、单池/均衡负载/同规格池不产出 | test_disaggregation.py |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
+| 多池放置建议 | 池打满且有同 GPU 类型其他池时产出溢出放置（同类池优先、部分吸收披露 shortfall、单池/未打满不产出） | test_placement.py |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。

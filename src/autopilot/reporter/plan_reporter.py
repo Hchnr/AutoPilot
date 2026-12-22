@@ -612,6 +612,24 @@ def generate_plan_report(
         )
         lines.append("")
 
+    # 多池放置建议（advisory）：池打满且同 GPU 类型还有别的池时，给出溢出
+    # 副本放置。建议不改推荐方案本身，必须明示路由开销未建模。
+    placement = result.multi_pool_placement
+    if placement:
+        lines.append("## Multi-Pool Placement Advisory\n")
+        for entry in placement["placements"]:
+            lines.append(
+                f"- `{entry['pool_id']}`: {entry['replicas']} replica(s)"
+            )
+        if "shortfall" in placement:
+            lines.append(
+                f"- ⚠️ Still short {placement['shortfall']} replica(s) — no same-GPU-type "
+                "pool can absorb the overflow; the plan remains "
+                "under-provisioned against needed capacity."
+            )
+        lines.append(f"- ⚠️ {placement['caveat']}")
+        lines.append("")
+
     return "\n".join(lines)
 
 
