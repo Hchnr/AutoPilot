@@ -110,3 +110,12 @@
 3. Validate KV cache utilization stays below 90% under peak concurrency
 4. Run quality evaluation to confirm fp8 quality meets retention threshold
 5. Verify prefix cache hit rate with production traffic
+
+## P/D Disaggregation Advisory
+
+- Trigger: prefill_dominated workload
+- Suggested prefill pool: `h800-sxm`
+- Suggested decode pool: `l40s-pcie`
+- Rationale: Input/output token ratio is 11.8 (> 3, prefill-heavy): prefill is compute-bound and competes with decode for the same batch budget. Running prefill on the higher-memory pool and decode on a separate cheaper pool decouples TTFT from ITL.
+- ⚠️ KV cache transfer and cross-pool communication overhead are not modeled; treat this as a topology-level hint, not an executable deployment plan.
+

@@ -597,6 +597,21 @@ def generate_plan_report(
         )
     lines.append("")
 
+    # P/D 分离建议（advisory）：负载单相主导且集群 >= 2 池时给出两池分配的提示。
+    # 建议不改变推荐方案本身，报告必须明说 KV 传输开销未建模，否则读者会把
+    # advisory 当成可执行方案。
+    advisory = result.disaggregation_advisory
+    if advisory:
+        lines.append("## P/D Disaggregation Advisory\n")
+        lines.append(
+            f"- Trigger: {advisory['trigger']} workload\n"
+            f"- Suggested prefill pool: `{advisory['prefill_pool_id']}`\n"
+            f"- Suggested decode pool: `{advisory['decode_pool_id']}`\n"
+            f"- Rationale: {advisory['rationale']}\n"
+            f"- ⚠️ {advisory['caveat']}\n"
+        )
+        lines.append("")
+
     return "\n".join(lines)
 
 
