@@ -9,6 +9,7 @@ from autopilot.formatting import format_number, format_percent, format_rate
 from autopilot.loader import load_cluster, load_model_spec, load_slo
 from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 from autopilot.orchestrator import plan_workflow, reconcile_workflow
+from autopilot.reconciler import executor as _executor
 from autopilot.reconciler.decision_engine import (
     CONSECUTIVE_WINDOWS_SCALE_DOWN,
     CONSECUTIVE_WINDOWS_SCALE_UP,
@@ -499,6 +500,55 @@ def reconcile(plan_path, telemetry, slo_path, output):
         elif not _echo_unresolved_signals(summary, has_actions=False):
             click.echo("无需调整：当前部署在可接受范围内。")
     click.echo(f"输出目录: {output}")
+
+
+@main.command()
+@click.option(
+    "--plan",
+    "plan_path",
+    required=True,
+    type=click.Path(exists=True),
+    help="部署方案 YAML（apply 会原地改写该文件）",
+)
+@click.option(
+    "--actions",
+    "actions_path",
+    required=True,
+    type=click.Path(exists=True),
+    help="reconcile 产出的 actions.json",
+)
+@click.option("--output", required=True, type=click.Path(), help="apply 备份与日志目录")
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    default=False,
+    help="只打印将要做的变更，不写任何文件",
+)
+def apply(plan_path, actions_path, output, dry_run):
+    """把 reconcile 建议动作写回 deployment_plan.yaml（含备份与回滚日志）."""
+    try:
+        _executor.apply_actions(
+            plan_path=plan_path,
+            actions_path=actions_path,
+            output_dir=output,
+            dry_run=dry_run,
+        )
+    except _executor.ApplyError as e:
+        raise click.ClickException(str(e)) from e
+    if dry_run:
+        return
+    click.echo(f"applied to {plan_path}")
+
+
+@main.command()
+@click.option("--output", required=True, type=click.Path(exists=True), help="apply 的输出目录")
+def rollback(output):
+    """回滚上一次 apply：从备份恢复 deployment_plan.yaml."""
+    try:
+        restored = _executor.rollback(output)
+    except _executor.ApplyError as e:
+        raise click.ClickException(str(e)) from e
+    click.echo(f"restored: {restored}")
 
 
 def _has_unresolved_non_error_signal(summary: dict) -> bool:
