@@ -618,6 +618,38 @@ class TestLargerTpRationale:
         assert "2.0 倍" in note
         assert "性价比不足" in note
 
+    def test_same_replicas_cost_ratio_above_one_keeps_precision(self):
+        """回归: 成本高 4% 时 ``:.1f`` 印成「1.0 倍」却断言「性价比不足」."""
+        from autopilot.planner.scorer import _explain_larger_tp
+
+        recommended = _make_plan(tensor_parallel=4, replicas=4)
+        recommended.estimated_hourly_cost = 14.0
+        recommended.estimated_p95_ttft_ms = 285.0
+        larger = _make_plan(tensor_parallel=8, replicas=4)
+        larger.estimated_hourly_cost = 14.56
+        larger.estimated_p95_ttft_ms = 285.0
+
+        note = _explain_larger_tp(recommended, [recommended, larger])
+        assert "1.04 倍" in note
+        assert "1.0 倍" not in note
+        assert "性价比不足" in note
+
+    def test_same_replicas_cost_float_noise_not_called_poor_value(self):
+        """对照: 成本相同的浮点噪声不得把结论从综合得分改成性价比不足."""
+        from autopilot.planner.scorer import _explain_larger_tp
+
+        recommended = _make_plan(tensor_parallel=4, replicas=4)
+        recommended.estimated_hourly_cost = 10.0
+        recommended.estimated_p95_ttft_ms = 285.0
+        larger = _make_plan(tensor_parallel=8, replicas=4)
+        larger.estimated_hourly_cost = 10.0 + 1e-13
+        larger.estimated_p95_ttft_ms = 285.0
+
+        note = _explain_larger_tp(recommended, [recommended, larger])
+        assert "1.0 倍" in note
+        assert "综合得分更低" in note
+        assert "性价比不足" not in note
+
     def test_cheaper_same_replicas_alt_not_called_poor_value(self):
         """验证: 同副本数但总卡数不变（PP 更小）时也不断言「性价比不足」."""
         from autopilot.planner.scorer import _explain_larger_tp

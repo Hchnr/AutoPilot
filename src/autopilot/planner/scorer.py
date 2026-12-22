@@ -468,8 +468,16 @@ def _explain_larger_tp(
         # 成本为 0（如免费池）时比值无意义，退化为只说明延迟未获益
         if recommended.estimated_hourly_cost > 0:
             ratio = best.estimated_hourly_cost / recommended.estimated_hourly_cost
-            cost_note = f"其成本约为推荐的 {ratio:.1f} 倍，"
-            if ratio > 1.0:
+            # 差 4% 时 ``:.1f`` 会写成「1.0 倍，性价比不足」；成本与推荐相同时的
+            # 浮点噪声也不得触发性价比结论。越线展示必须与实际倍数一致。
+            costlier = ratio > 1.0 and not math.isclose(
+                ratio, 1.0, rel_tol=1e-12, abs_tol=1e-15
+            )
+            ratio_text = f"{ratio:.1f}"
+            if costlier and float(ratio_text) <= 1.0:
+                ratio_text = format_number(ratio, reference=1.0)
+            cost_note = f"其成本约为推荐的 {ratio_text} 倍，"
+            if costlier:
                 verdict = "性价比不足"
         return (
             f"未选择更大 TP（如 TP={best.tensor_parallel}）：{cost_note}"
