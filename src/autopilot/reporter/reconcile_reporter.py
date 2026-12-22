@@ -358,7 +358,34 @@ UNRESOLVED_SIGNAL_KEYS: tuple[str, ...] = (
     "plan_over_capacity",
     "error_rate_rising",
     "oom_historical",
+    "predictive_scale_up_blocked",
 )
+
+
+def _predictive_scale_up_blocked_note(analysis: dict) -> str | None:
+    """预测式扩容被余卡限制挡住时的披露：前瞻信号不能静默丢弃."""
+    blocked = analysis.get("predictive_scale_up_blocked")
+    if not isinstance(blocked, dict):
+        return None
+    latest = blocked.get("latest_ttft_ms")
+    slo = blocked.get("ttft_slo_ms")
+    next_total = blocked.get("next_total_gpus")
+    detail = ""
+    if latest is not None and slo:
+        detail = (
+            f" Latest TTFT p95 is {format_percent(latest, reference=slo)} of the "
+            f"{slo:.0f}ms budget with increasing queue depth — the next windows "
+            "are likely to breach the SLO."
+        )
+    if next_total is not None:
+        detail += (
+            f" Scaling out by one replica would need {next_total} GPUs; "
+            "no headroom in the GPU pool or budget."
+        )
+    return (
+        "**Predictive scale-up blocked.** TTFT is approaching the SLO with "
+        "rising queue depth, but no replica headroom is available." + detail + "\n"
+    )
 
 
 def _has_unresolved_non_error_signal(analysis: dict) -> bool:
@@ -798,6 +825,9 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             "cycle — observation continues. This is not a statement that the "
             "deployment is healthy.\n"
         )
+    blocked_predictive = _predictive_scale_up_blocked_note(analysis)
+    if blocked_predictive:
+        notes.append(blocked_predictive)
     return notes
 
 

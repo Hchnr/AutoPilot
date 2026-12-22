@@ -33,6 +33,7 @@ SIGNAL_KEYS: tuple[str, ...] = (
     "pending_low_util_windows",
     "unaddressed_ttft_violations",
     "unaddressed_itl_violations",
+    "predictive_scale_up_blocked",
 )
 
 

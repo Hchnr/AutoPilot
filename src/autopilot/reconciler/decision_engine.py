@@ -52,6 +52,10 @@ ERROR_RATE_HEALTH_THRESHOLD = 0.05
 # 信号做扩缩容），超过即说明 plan 的输入已经过期。
 LOAD_BEYOND_PLAN_FACTOR = 2.0
 
+# 预测式扩容触发线：TTFT 进入 SLO 预算 80%-100% 区间且队列持续增长时提前建议
+# 扩容（置信度 0.65，低于任何反应式分支），把动作提前到违反之前。
+PREDICTIVE_SCALE_UP_TRIGGER_RATIO = 0.8
+
 
 def _above_ratio_threshold(value: float, threshold: float) -> bool:
     """比值是否**明确**高于阈值（阈值上的浮点误差视为等值）.
@@ -104,6 +108,26 @@ def _above_error_threshold(rate: float) -> bool:
     又不满足「均值未越线」，最新窗口的故障被静默成「在可接受范围内」。
     """
     return _above_ratio_threshold(rate, ERROR_RATE_HEALTH_THRESHOLD)
+
+
+def _predictive_scale_up_allowed(
+    plan: DeploymentPlan, constraints: SloConstraints | None
+) -> bool:
+    """预测式扩容的余卡检查：加 1 副本后总 GPU 是否仍在池容量/预算内.
+
+    与反应式 ``_append_scale_up`` 不同，预测分支**不允许**退化到
+    change_tp / change_gpu_pool（高风险重配置不应由低置信度的预测信号
+    触发）；池里没有余卡时只做披露，不产出动作。
+    """
+    gpus_per_replica = max(plan.tensor_parallel * plan.pipeline_parallel, 1)
+    next_total = (plan.replicas + 1) * gpus_per_replica
+    if constraints is not None and constraints.maximum_gpu_count is not None:
+        if next_total > constraints.maximum_gpu_count:
+            return False
+    if plan.gpu_pool_capacity is not None:
+        if next_total > plan.gpu_pool_capacity:
+            return False
+    return True
 
 
 def is_error_rate_elevated(analysis: dict) -> bool:
@@ -301,8 +325,6 @@ def decide_actions(
 
     # --- 按优先级生成候选操作（文档约定的优先级顺序）---
     candidates: list[ReconcileAction] = []
-    # 每个候选是哪条信号产出的：最终只输出 candidates[0]，若它是 OOM/KV/成本信号
-    # 选出来的，本轮就没有任何一处为准入的延迟违反选档（见 _record_latency_breach）。
     origins: list[str] = []
     # 低负载缩容候选与其容量投影披露：只有这条候选真正被选中时，报告才能写
     # 「上面的缩容会突破余量下限」；若更高优先级扩容被选中，同轮仍可能生成缩容
@@ -601,6 +623,55 @@ def decide_actions(
             analysis["low_util_deferred_for_scaling"] = True
 
     _tag("low_util")
+
+    # 预测式扩容（predictive scale-up）：反应式分支要等 TTFT/ITL 连续 3 窗违反
+    # 才动作，高峰爬坡期（延迟逼近但未违反 SLO、队列持续加深）会空转 2-3 个对账
+    # 周期。Dynamo Planner / llm-d 这类竞品都内置预测式扩缩容，AutoPilot 此前
+    # 只有反应式——这里补最低限度的前瞻：TTFT 进入 SLO 预算 80%-100% 区间且
+    # 队列持续增长时，产出低置信度的扩容建议，把动作提前到违反之前。
+    latest_ttft = telemetry[-1].p95_ttft_ms
+    ttft_approaching = _above_ratio_threshold(
+        latest_ttft, PREDICTIVE_SCALE_UP_TRIGGER_RATIO * ttft_slo
+    ) and not _exceeds_latency_slo(latest_ttft, ttft_slo)
+    if (
+        ttft_violations == 0
+        and itl_violations == 0
+        and ttft_approaching
+        and queue_trend == "increasing"
+        and not analysis.get("load_beyond_plan")
+        and len(telemetry) >= 2
+    ):
+        if _predictive_scale_up_allowed(plan, constraints):
+            candidates.append(
+                ReconcileAction(
+                    action="scale_replicas",
+                    field="replicas",
+                    from_value=plan.replicas,
+                    to_value=plan.replicas + 1,
+                    reason=(
+                        f"Predictive: TTFT p95 {_format_percent(latest_ttft, reference=ttft_slo)} of "
+                        f"the {ttft_slo:.0f}ms budget with increasing queue depth — "
+                        "scaling up before the SLO is breached"
+                    ),
+                    confidence=0.65,
+                )
+            )
+        else:
+            # 池里没有余卡（或预算不允许）时，前瞻提示只能止步于披露：
+            # 硬推 scale_replicas 会产出一条执行不了的建议；change_tp /
+            # change_gpu_pool 这类高风险重配置不应由低置信度的预测信号触发。
+            gpus_per_replica = max(
+                plan.tensor_parallel * plan.pipeline_parallel, 1
+            )
+            analysis["predictive_scale_up_blocked"] = {
+                "latest_ttft_ms": latest_ttft,
+                "ttft_slo_ms": ttft_slo,
+                "queue_trend": queue_trend,
+                "replicas": plan.replicas,
+                "gpus_per_replica": gpus_per_replica,
+                "next_total_gpus": (plan.replicas + 1) * gpus_per_replica,
+            }
+    _tag("predictive")
 
     # 「KV 偏高但无自动缓解手段」必须等候选列表成型后再判定：只要本轮存在任何真正
     # 降显存的建议（降批量 / 切更低占用 dtype / 扩容 / 换更大显存池），「没有任何
