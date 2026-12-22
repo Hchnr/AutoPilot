@@ -209,7 +209,7 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 f"telemetry peaks at {beyond.get('observed_peak_rps', 0):.2f} req/s while "
                 "this plan was sized for "
                 f"{beyond.get('planned_peak_rps', 0):.2f} req/s peak{avg_text} — "
-                f"{beyond.get('ratio', 0):.0f}× more. Capacity, latency and replica "
+                f"{format_number(float(beyond.get('ratio', 0)))}× more. Capacity, latency and replica "
                 "count in the plan all follow from that planning rate, so any "
                 "violation below means the plan's input is out of date rather than "
                 "that the deployment is a few replicas short: re-run `plan` with "
@@ -582,7 +582,7 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             f" (avg {planned_avg:.2f} req/s)" if planned_avg is not None else ""
         )
         notes.append(
-            f"**Plan input is out of date ({beyond.get('ratio', 0):.0f}× the planned "
+            f"**Plan input is out of date ({format_number(float(beyond.get('ratio', 0)))}× the planned "
             f"peak).** Telemetry peaks at {beyond.get('observed_peak_rps', 0):.2f} "
             f"req/s while this plan was sized for "
             f"{beyond.get('planned_peak_rps', 0):.2f} req/s{planned_avg_text}, so the "

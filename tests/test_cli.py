@@ -931,8 +931,42 @@ class TestCli:
         )
         assert result.exit_code == 0, result.output
         assert "观测负载远超规划假设" in result.output
+        assert "相差 11 倍" in result.output
         assert "重跑 plan" in result.output
         assert "无需调整" not in result.output
+
+    def test_reconcile_load_beyond_plan_ratio_keeps_decimal_precision(self, tmp_path):
+        """回归: 2.4 倍用 ``:.0f`` 会印成「相差 2 倍」，终端与报告数值不一致."""
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 1.2, "queue_depth": 1, '
+                '"p95_ttft_ms": 500, "p95_itl_ms": 30, '
+                '"gpu_utilization": 0.6, "kv_cache_utilization": 0.7, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i in range(3)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "相差 2.4 倍" in result.output
 
     def test_reconcile_plan_with_peak_but_no_avg_rps_does_not_crash(self, tmp_path):
         """回归: plan 只写了 planned_peak_rps 时，reconcile 不得崩成裸 traceback.

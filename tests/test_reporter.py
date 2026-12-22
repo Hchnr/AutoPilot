@@ -947,6 +947,27 @@ class TestReconcileReporter:
         assert "**No action needed.**" not in report
         assert "within acceptable parameters" not in report
 
+    def test_load_beyond_plan_ratio_keeps_decimal_precision(self):
+        """回归: ratio 2.4 用 ``:.0f`` 会被印成「2× more」，与紧邻的
+        1.20 req/s / 0.50 req/s 对不上，也抹掉了刚越过 2 倍的量级信息。
+        """
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 4,
+                "load_beyond_plan": {
+                    "observed_peak_rps": 1.2,
+                    "planned_peak_rps": 0.5,
+                    "planned_avg_rps": 0.2,
+                    "ratio": 2.4,
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "2.4× more" in report
+        assert "out of date (2.4× the planned peak)" in report
+
     def test_historical_oom_not_reported_as_healthy(self):
         """回归: OOM 只发生在旧窗口时，报告须说明时间且不得称「在可接受范围内」."""
         result = ReconcileResult(

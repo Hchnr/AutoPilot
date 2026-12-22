@@ -268,9 +268,8 @@ def decide_actions(
     # 的扩容结论，所以必须显式暴露。
     planned_peak_rps = plan.planned_peak_rps
     observed_peak_rps = max((r.request_rate for r in telemetry), default=0.0)
-    if (
-        planned_peak_rps
-        and observed_peak_rps > LOAD_BEYOND_PLAN_FACTOR * planned_peak_rps
+    if planned_peak_rps and _above_ratio_threshold(
+        observed_peak_rps, LOAD_BEYOND_PLAN_FACTOR * planned_peak_rps
     ):
         analysis["load_beyond_plan"] = {
             "observed_peak_rps": observed_peak_rps,

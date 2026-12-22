@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 965 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 968 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -525,6 +525,7 @@ python -m mypy  # 类型检查门禁
 | `test_latency_fallback_action_suppresses_low_util_cheaper_pool_advice`（test_reconciler） | 回归：副本 1、TP1、GPU 15%、KV 30%、TTFT 连续违反且池容量仅 1 卡时，回退动作为 `change_gpu_pool`（建议换更高算力池），但旧 scaling_up 只认 `scale_replicas` 上调，仍置位 `low_util_unactionable`，报告同时劝人工换更小更便宜 GPU 池省钱，方向完全相反。现任何 TTFT/ITL 触发的缓解动作（含换池/改 TP 回退）均视为扩容侧动作，抑制低利用成本建议；既有只应对 KV 偏高、无延迟动作的用例仍保留标记 |
 | `test_low_util_blocked_by_kv_message_keeps_precision_at_watermark`（test_reporter）、`test_reconcile_low_util_blocked_by_kv_keeps_precision_at_watermark`（test_cli） | 回归：低负载缩容被 KV 拦下时，最新/均值处于 90% 高水位极小余量处（`0.90000001` / `0.89999999`）旧报告与 CLI 均打印「KV cache 90%（均值 90%）」却声称 KV 压力阻止缩容，读起来像 90% 本身已算高压。现两处 latest/avg 格式化传入 `reference=KV_CACHE_HIGH_THRESHOLD`，显示 `90.000001%` / `89.999999%` |
 | `test_prefix_cache_exactly_thirty_percent_reuse_stays_disabled`（test_candidate_generator）、`test_reuse_float_noise_at_threshold_attributed_to_reuse`（test_scorer） | 回归：Prefix Cache 阈值要求「需 >30%」，但复用率 `1 - 7/10` 的浮点结果为 `0.30000000000000004`，旧 `_decide_prefix_cache` 严格 `>` 把数学上的 30% 判为达标而启用；同口径覆盖率恰好 30% 却被正确关闭，且关闭理由因两项都被判达标而错误归咎「后端未声明支持」。现两处共用 `exceeds_prefix_cache_threshold`（`isclose` 容差），阈值附近展示吸附为 30%，31% 覆盖率与 40% 复用率的正向对照仍启用 |
+| `test_load_at_exact_factor_with_float_noise_is_not_flagged`（test_reconciler）、`test_load_beyond_plan_ratio_keeps_decimal_precision`（test_reporter）、`test_reconcile_load_beyond_plan_ratio_keeps_decimal_precision`（test_cli） | 回归：观测峰值数学上恰为规划峰值 2 倍时，浮点噪声（如 0.6000000000000001）令旧严格 `>` 误报「负载远超规划假设」，且报告与终端用 `:.0f` 把 ratio 2.4 印成「2× / 2 倍」，与并排的 1.20 vs 0.50 req/s 不符。现判断复用 `_above_ratio_threshold` 容差，ratio 展示改用 `format_number` 保留两位小数；阈值上方 0.61 的正向对照仍告警 |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。

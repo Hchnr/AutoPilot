@@ -1,6 +1,7 @@
 """Reconciler 决策引擎测试."""
 
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -3033,6 +3034,34 @@ class TestWindowGranularity:
         assert "Observed load is far above the planning assumption" in report
         assert "20× more" in report
         assert "re-run `plan` with traffic that matches the observed rate" in report
+
+    def test_load_at_exact_factor_with_float_noise_is_not_flagged(
+        self, current_plan
+    ):
+        """回归: 观测峰值数学上恰为规划峰值 2 倍时，浮点噪声不得误报方案过期.
+
+        2×0.3 的阈值是 0.6，若监控导出的观测值比该浮点值高 1 ulp（0.6000000000000001），
+        旧实现用严格 ``>`` 判为「远超规划假设」，报告还会把 ratio 用 ``:.0f`` 印成
+        「2× more」——文字声称超出 2 倍，数字却正好是 2 倍，自相矛盾。
+        """
+        plan = current_plan.model_copy(
+            update={"planned_peak_rps": 0.3, "planned_avg_rps": 0.1}
+        )
+        boundary = math.nextafter(0.6, math.inf)
+        telemetry = _make_telemetry(count=3)
+        telemetry = [
+            record.model_copy(update={"request_rate": boundary}) for record in telemetry
+        ]
+        analysis = analyze_telemetry(telemetry)
+        decide_actions(plan, telemetry, analysis)
+        assert "load_beyond_plan" not in analysis
+
+        above = [
+            record.model_copy(update={"request_rate": 0.61}) for record in telemetry
+        ]
+        analysis_above = analyze_telemetry(above)
+        decide_actions(plan, above, analysis_above)
+        assert "load_beyond_plan" in analysis_above
 
     def test_load_within_plan_factor_is_not_flagged(self, current_plan):
         """对照: 观测速率在规划峰值的 2 倍以内时不告警，避免噪声."""

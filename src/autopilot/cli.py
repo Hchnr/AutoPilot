@@ -663,7 +663,7 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
             f"⚠️ 观测负载远超规划假设：telemetry 峰值 "
             f"{beyond.get('observed_peak_rps', 0):.2f} req/s，而本方案是按 "
             f"{beyond.get('planned_peak_rps', 0):.2f} req/s 峰值{planned_avg_text}规划的，"
-            f"相差 {beyond.get('ratio', 0):.0f} 倍——"
+            f"相差 {format_number(float(beyond.get('ratio', 0)))} 倍——"
             "报告里的副本数、容量余量与延迟估算都只对那个更小的负载成立："
             + (
                 # 同周期已有动作（扩容 / OOM 降并发）时不能再说「本次不改配置」，
