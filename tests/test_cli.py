@@ -164,8 +164,54 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert "显存余量 77.84% 不是最坏情况上界" in result.output
         assert "按 5465 token/序列 估算" in result.output
-        assert "6.0 倍" in result.output
+        assert "6 倍" in result.output
         assert "OOM" in result.output
+
+    def test_plan_worst_case_kv_ratio_just_above_one_keeps_precision(self, tmp_path):
+        """回归: KV 放大倍数略大于 1 时不得印成「1.0 倍」.
+
+        max_model_len 只比 KV 估算上下文（P99 输入 + P99 输出 = 5000）大 4% 时
+        比值为 1.04，``:.1f`` 会写成「约为假设值的 1.0 倍」——告警在说余量不是
+        最坏情况上界，数值却与假设相同，自相矛盾。
+        """
+        model_path = tmp_path / "model.yaml"
+        model_path.write_text(
+            (EXAMPLES / "model.yaml")
+            .read_text(encoding="utf-8")
+            .replace("max_model_len: 32768", "max_model_len: 5200"),
+            encoding="utf-8",
+        )
+        slo_path = tmp_path / "slo.yaml"
+        slo_path.write_text(
+            (EXAMPLES / "slo.yaml")
+            .read_text(encoding="utf-8")
+            .replace("p95_ttft_ms: 800", "p95_ttft_ms: 5000"),
+            encoding="utf-8",
+        )
+        traffic = tmp_path / "traffic.jsonl"
+        traffic.write_text(
+            "\n".join(
+                json.dumps(
+                    {
+                        "timestamp_ms": 1735732800000 + i * 800,
+                        "input_tokens": 3000,
+                        "output_tokens": 2000,
+                    }
+                )
+                for i in range(30)
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        args = _plan_args(str(tmp_path / "plan"))
+        args[args.index("--model") + 1] = str(model_path)
+        args[args.index("--slo") + 1] = str(slo_path)
+        args[args.index("--traffic") + 1] = str(traffic)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        assert "不是最坏情况上界" in result.output
+        assert "1.04 倍" in result.output
+        assert "1.0 倍" not in result.output
 
     def test_plan_no_worst_case_note_when_sized_at_full_window(self, tmp_path):
         """对照: 上下文已按 max_model_len 封顶时，不得再声称「不是最坏情况上界」."""

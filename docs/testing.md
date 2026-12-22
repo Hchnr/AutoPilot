@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 978 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 979 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -532,6 +532,7 @@ python -m mypy  # 类型检查门禁
 | `test_load_beyond_plan_low_rates_do_not_round_to_zero`（test_reporter）/ `test_reconcile_load_beyond_plan_low_rates_do_not_round_to_zero`（test_cli） | 回归：低速率场景 `observed_peak_rps=0.004`、`planned_peak_rps=0.001` 时，报告与终端用 `:.2f` 并排印成「0.00 req/s ... 0.00 req/s — 4× more」，倍数结论失去可核对依据（均值 0.0005 同样变成 0.00）。新增 `format_rate` 仅在会舍入为 0.00 时保留有效小数，报告/终端四处峰值与均值展示统一替换；正常速率仍保持 `0.50` 两位格式（既有 `sized for 0.50 req/s` 断言不变） |
 | `test_plan_report_low_measured_rps_not_rounded_to_zero` / `test_reconcile_report_low_request_rate_not_rounded_to_zero`（test_reporter） | 回归：低速率实测场景 `avg_rps=0.003`、`peak_rps=0.004`（reconcile 请求率同为 0.003/0.004）仍用 `:.2f` 展示，规划报告与基线报告分别印成「Average RPS: 0.00, Peak RPS: 0.00」「Request rate: avg=0.00, max=0.00」，读者会误判为零流量。现统一改用 `format_rate` 保留有效小数；对照 `10.00/15.00` 正常速率展示保持不变 |
 | `test_plan_report_low_rate_time_pattern_valley_not_rounded_to_zero`（test_reporter） | 回归：低速率时间模式下 `valley_window_rps=1/300`（约 0.0033）在 Time pattern 行用 `:.2f` 印成「valley=0.00 RPS」，与 `has_time_pattern=True` 并排出现会误导读者以为谷值窗口无流量。`format_rate` 扩展为 ≥0.0001 的值用 6 位有效数字展示（0.00333333），更小值保留原定点展开；报告 Time pattern 行统一替换，正常速率展示不变 |
+| `test_plan_worst_case_kv_ratio_just_above_one_keeps_precision`（test_cli） | 回归：显存余量告警的 KV 放大倍数用 `:.1f` 展示，`max_model_len` 仅比 KV 估算上下文大 4% 时（比值 1.04）印成「约为假设值的 1.0 倍」——告警在说余量不是最坏情况上界，数值却与假设相同。改用 `format_number(kv_ratio, reference=1.0)`，略大于 1 时如实显示 1.04 倍；大倍数场景（5465/32768 → 6 倍）展示同步收紧为整数 |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。

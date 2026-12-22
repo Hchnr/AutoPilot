@@ -298,7 +298,8 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
         click.echo(
             f"⚠️ 显存余量 {format_percent(rec.estimated_memory_headroom)} 不是最坏情况上界：它按 "
             f"{sizing_context} token/序列 估算，而模型可接收 {model_spec.max_model_len} "
-            f"token，接近窗口的请求单序列 KV 约为假设值的 {kv_ratio:.1f} 倍，几条并发的"
+            f"token，接近窗口的请求单序列 KV 约为假设值的 "
+            f"{format_number(kv_ratio, reference=1.0)} 倍，几条并发的"
             "长上下文请求就能吃光余量并 OOM；长上下文占比不低时请按它重定 KV 池，或"
             "限制可服务的上下文长度"
         )
