@@ -54,6 +54,32 @@ Outputs:
 >
 > If that file is corrupted externally (truncated, non-UTF-8, type-modified fields), it is NOT silently treated as a first run: the terminal prints `reconcile_state.json unusable (reason)`, `decision_log.md` records `Cooldown history unreadable`, and states that cooldown is not enforced this cycle and actions may repeat — a lost cooldown history must not be claimed as protection in place.
 
+### Apply — Execute Recommendations with Rollback
+
+```bash
+# Preview what would change (writes nothing)
+autopilot apply \
+  --plan outputs/scenario_1/plan/deployment_plan.yaml \
+  --actions outputs/scenario_1/reconcile/actions.json \
+  --output outputs/scenario_1/apply/ \
+  --dry-run
+
+# Apply: rewrite deployment_plan.yaml in place
+autopilot apply \
+  --plan outputs/scenario_1/plan/deployment_plan.yaml \
+  --actions outputs/scenario_1/reconcile/actions.json \
+  --output outputs/scenario_1/apply/
+
+# Undo: restore the plan from the byte-exact backup
+autopilot rollback --output outputs/scenario_1/apply/
+```
+
+Behavior:
+- The merged plan is fully validated **before** anything is written; on a validation failure the plan file and output directory are left untouched.
+- `apply` keeps a byte-exact backup (`plan_before_apply.yaml`) and an `apply_log.json` (timestamp, applied actions, plan path, rollback flag) in the output directory.
+- `rollback` restores the original plan and marks the log rolled back; a second rollback is rejected instead of restoring the same backup twice.
+- Only executable field mutations (`replicas`, `max_num_seqs`, `tensor_parallel`, `kv_cache_dtype`, `gpu_pool`) are accepted; unknown actions or field mismatches are rejected rather than applied on trust.
+
 ## Architecture
 
 ```
@@ -218,7 +244,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 985 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 992 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):
