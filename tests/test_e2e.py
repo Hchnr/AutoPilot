@@ -189,7 +189,7 @@ class TestEndToEndScenario1:
             output_dir=str(plan_output),
         )
 
-        # 有操作：冷却状态文件随之写入
+        # 有操作：冷却状态文件随之写入；metrics.txt 为 Prometheus 指标导出
         recon_output = output_dir / "scenario_1" / "reconcile_with_actions"
         result = reconcile_workflow(
             plan_path=str(plan_output / "deployment_plan.yaml"),
@@ -200,6 +200,7 @@ class TestEndToEndScenario1:
         assert {p.name for p in recon_output.iterdir()} == {
             "actions.json",
             "decision_log.md",
+            "metrics.txt",
             "reconcile_state.json",
         }
 
@@ -216,6 +217,7 @@ class TestEndToEndScenario1:
         assert {p.name for p in noop_output.iterdir()} == {
             "actions.json",
             "decision_log.md",
+            "metrics.txt",
         }
 
     def test_reconcile_cooldown_across_cycles(self, output_dir):

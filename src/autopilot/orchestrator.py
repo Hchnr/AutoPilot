@@ -42,6 +42,7 @@ from autopilot.reconciler.state import (
     save_last_action_window,
     window_index,
 )
+from autopilot.reporter.metrics_exporter import generate_metrics
 from autopilot.reporter.plan_reporter import generate_plan_report
 from autopilot.reporter.reconcile_reporter import generate_reconcile_report
 
@@ -451,6 +452,13 @@ def reconcile_workflow(
 
     report = generate_reconcile_report(result)
     _atomic_write_text(output / "decision_log.md", report)
+
+    # Prometheus 文本格式指标：把本轮分析摘要与动作转译给监控栈抓取
+    # （file_sd / textfile collector），避免每轮对账都要人工读 Markdown。
+    _atomic_write_text(
+        output / "metrics.txt",
+        generate_metrics(actions, analysis, current_plan.model_dump()),
+    )
 
     # 若有操作，记录窗口序号供下个周期 cooldown 使用
     if actions and telemetry:

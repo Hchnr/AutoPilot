@@ -48,6 +48,7 @@ autopilot reconcile \
 输出：
 - `actions.json` — 建议操作（含置信度和风险等级）
 - `decision_log.md` — Telemetry 分析与决策日志
+- `metrics.txt` — Prometheus 文本格式指标（信号激活、KV/利用率聚合、动作列表），可直接被 Prometheus `file_sd` 或 node_exporter textfile collector 抓取
 - `reconcile_state.json` — 跨周期冷却状态（记录上次建议操作所在窗口；仅在有操作时写入）
 
 > 冷却按 telemetry 窗口序号计算，而非墙钟。用**同一份** telemetry 快照重复运行 reconcile 会命中冷却期
@@ -222,7 +223,7 @@ backends:
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 980 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 985 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 ```
 
 静态检查（CI 门禁）：
