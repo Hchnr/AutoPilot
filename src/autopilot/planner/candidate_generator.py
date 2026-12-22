@@ -72,6 +72,19 @@ def quality_retention_meets(
     )
 
 
+def exceeds_prefix_cache_threshold(value: float, threshold: float) -> bool:
+    """Prefix Cache 指标是否严格超过阈值（恰等于阈值的浮点噪声视为未超过）.
+
+    复用率由 ``1 - unique/with`` 计算：数学上恰好 30% 的复用率（如 7/10）
+    得到 0.30000000000000004，严格 ``>`` 会误判达标；而覆盖率恰为 30%
+    （3/10）得到 0.29999999999999999 被正确判为未达标。同一阈值下两个口径
+    结论相反，且违背「需 >30%」的语义。
+    """
+    if value <= threshold:
+        return False
+    return not math.isclose(value, threshold, rel_tol=1e-12, abs_tol=1e-15)
+
+
 def _resolve_profile(
     profile_lookup: ProfileLookup | None,
     gpu_type: str,
@@ -210,9 +223,10 @@ def _decide_prefix_cache(workload: WorkloadSummary) -> bool:
     - prefix 本身有较好的复用率 (>0.3)
     """
     prefix_coverage = workload.requests_with_prefix / max(workload.total_requests, 1)
-    return (
-        prefix_coverage > PREFIX_CACHE_MIN_COVERAGE
-        and workload.prefix_reuse_rate > PREFIX_CACHE_MIN_REUSE
+    return exceeds_prefix_cache_threshold(
+        prefix_coverage, PREFIX_CACHE_MIN_COVERAGE
+    ) and exceeds_prefix_cache_threshold(
+        workload.prefix_reuse_rate, PREFIX_CACHE_MIN_REUSE
     )
 
 

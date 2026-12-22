@@ -802,6 +802,23 @@ class TestPrefixCacheRationale:
         assert "复用率仅 19.96%(需 >30%)" in reason
         assert "覆盖率仅 30%" not in reason
 
+    def test_reuse_float_noise_at_threshold_attributed_to_reuse(self):
+        """回归: 复用率 1 - 7/10 = 0.30000000000000004 曾被当作达标，关闭理由
+        转而归咎后端；应作为未超过 30% 边界展示为「复用率仅 30%(需 >30%)」。
+        """
+        from autopilot.planner.scorer import _disabled_prefix_cache_reason
+
+        reason = _disabled_prefix_cache_reason(
+            self._workload(
+                total_requests=20,
+                requests_with_prefix=10,
+                prefix_reuse_rate=1.0 - 7 / 10,
+            )
+        )
+        assert "复用率仅 30%(需 >30%)" in reason
+        assert "覆盖率" not in reason
+        assert "后端" not in reason
+
     def test_low_reuse_only_keeps_precision_below_threshold(self):
         """回归: 覆盖率达标但复用率 29.996% 曾被印成「复用率仅 30%(需 >30%)」。
 

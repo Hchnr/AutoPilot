@@ -19,6 +19,7 @@ from autopilot.models import (
 from autopilot.planner.candidate_generator import (
     _decide_max_num_seqs,
     _decide_prefill_chunk_size,
+    _decide_prefix_cache,
     _fit_max_num_seqs,
     generate_candidates,
 )
@@ -369,6 +370,49 @@ class TestCandidateGenerator:
         )
         all_no_cache = all(not c.enable_prefix_cache for c in candidates_low)
         assert all_no_cache, "低复用场景不应启用 prefix cache"
+
+    def test_prefix_cache_exactly_thirty_percent_reuse_stays_disabled(
+        self, workload
+    ):
+        """回归: 复用率数学上恰为 30%（1 - 7/10 = 0.30000000000000004）曾被
+        严格 ``>`` 判为达标而启用 Prefix Cache，违背「需 >30%」；同口径覆盖率
+        恰为 30% 却被正确关闭。两个指标对同一阈值的边界结论必须一致。
+        """
+        boundary_reuse = workload.model_copy(
+            update={
+                "total_requests": 20,
+                "requests_with_prefix": 10,
+                "prefix_reuse_rate": 1.0 - 7 / 10,
+            }
+        )
+        assert not _decide_prefix_cache(boundary_reuse)
+
+        above_reuse = workload.model_copy(
+            update={
+                "total_requests": 20,
+                "requests_with_prefix": 10,
+                "prefix_reuse_rate": 1.0 - 6 / 10,
+            }
+        )
+        assert _decide_prefix_cache(above_reuse)
+
+        boundary_coverage = workload.model_copy(
+            update={
+                "total_requests": 10,
+                "requests_with_prefix": 3,
+                "prefix_reuse_rate": 0.9,
+            }
+        )
+        assert not _decide_prefix_cache(boundary_coverage)
+
+        above_coverage = workload.model_copy(
+            update={
+                "total_requests": 100,
+                "requests_with_prefix": 31,
+                "prefix_reuse_rate": 0.9,
+            }
+        )
+        assert _decide_prefix_cache(above_coverage)
 
     def test_total_gpu_count(self, model, cluster, backends, workload, slo):
         """验证: TP × PP × Replicas = 方案使用的总 GPU 数."""

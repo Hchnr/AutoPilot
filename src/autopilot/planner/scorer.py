@@ -17,6 +17,7 @@ from autopilot.planner.candidate_generator import (
     PREFIX_CACHE_MIN_REUSE,
     _decide_max_num_seqs,
     _max_num_seqs_tier_cap,
+    exceeds_prefix_cache_threshold,
 )
 from autopilot.planner.diagnostics import CandidateDiagnostics
 
@@ -642,23 +643,34 @@ def _disabled_prefix_cache_reason(workload: WorkloadSummary) -> str:
     再输出「复用率仅 X%」这类与实际数值矛盾的说明。
     """
     coverage = _prefix_coverage(workload)
-    low_coverage = coverage <= PREFIX_CACHE_MIN_COVERAGE
-    low_reuse = workload.prefix_reuse_rate <= PREFIX_CACHE_MIN_REUSE
+    low_coverage = not exceeds_prefix_cache_threshold(
+        coverage, PREFIX_CACHE_MIN_COVERAGE
+    )
+    low_reuse = not exceeds_prefix_cache_threshold(
+        workload.prefix_reuse_rate, PREFIX_CACHE_MIN_REUSE
+    )
     if not low_coverage and not low_reuse:
         return "当前后端未声明支持 Prefix Cache"
     if low_coverage and low_reuse:
         return (
-            f"流量 prefix 覆盖率仅 {format_percent(coverage, reference=PREFIX_CACHE_MIN_COVERAGE)}"
+            f"流量 prefix 覆盖率仅 {_format_prefix_metric(coverage, PREFIX_CACHE_MIN_COVERAGE)}"
             f"(需 >{format_percent(PREFIX_CACHE_MIN_COVERAGE)})、"
-            f"复用率仅 {format_percent(workload.prefix_reuse_rate, reference=PREFIX_CACHE_MIN_REUSE)}"
+            f"复用率仅 {_format_prefix_metric(workload.prefix_reuse_rate, PREFIX_CACHE_MIN_REUSE)}"
             f"(需 >{format_percent(PREFIX_CACHE_MIN_REUSE)})"
         )
     if low_coverage:
         return (
-            f"流量 prefix 覆盖率仅 {format_percent(coverage, reference=PREFIX_CACHE_MIN_COVERAGE)}"
+            f"流量 prefix 覆盖率仅 {_format_prefix_metric(coverage, PREFIX_CACHE_MIN_COVERAGE)}"
             f"(需 >{format_percent(PREFIX_CACHE_MIN_COVERAGE)})"
         )
     return (
-        f"流量 prefix 复用率仅 {format_percent(workload.prefix_reuse_rate, reference=PREFIX_CACHE_MIN_REUSE)}"
+        f"流量 prefix 复用率仅 {_format_prefix_metric(workload.prefix_reuse_rate, PREFIX_CACHE_MIN_REUSE)}"
         f"(需 >{format_percent(PREFIX_CACHE_MIN_REUSE)})"
     )
+
+
+def _format_prefix_metric(value: float, threshold: float) -> str:
+    """取整到阈值附近时按阈值展示，避免「仅 30.000000000000004%(需 >30%)」."""
+    if math.isclose(value, threshold, rel_tol=1e-12, abs_tol=1e-15):
+        value = threshold
+    return format_percent(value, reference=threshold)
