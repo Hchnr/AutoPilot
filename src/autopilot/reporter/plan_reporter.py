@@ -6,7 +6,7 @@ from autopilot.analyzer.workload import (
     ASSUMED_DECODE_MS_PER_TOKEN,
     ASSUMED_PREFILL_MS_PER_TOKEN,
 )
-from autopilot.formatting import format_number, format_percent
+from autopilot.formatting import format_number, format_percent, format_rate
 from autopilot.models import (
     BackendsConfig,
     DeploymentPlan,
@@ -142,7 +142,8 @@ def generate_plan_report(
         f"P99={format_number(workload.output_tokens_p99)}"
     )
     lines.append(
-        f"- Average RPS: {workload.avg_rps:.2f}, Peak RPS: {workload.peak_rps:.2f}"
+        f"- Average RPS: {format_rate(workload.avg_rps)}, "
+        f"Peak RPS: {format_rate(workload.peak_rps)}"
     )
     if workload.rps_span_unknown:
         # 观测跨度不足 1 秒（含所有记录同时间戳/只有一条记录）时，RPS 是「记录数 /

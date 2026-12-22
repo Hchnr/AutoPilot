@@ -702,6 +702,33 @@ class TestPlanReporter:
         # 必须给出可执行的补救动作，而不只是承认不确定
         assert "re-export the trace with real per-request timestamps" in report
 
+    def test_plan_report_low_measured_rps_not_rounded_to_zero(self):
+        """回归: 低速率实测 trace 不得把均值/峰值印成 0.00 RPS."""
+        workload = _workload().model_copy(
+            update={"avg_rps": 0.003, "peak_rps": 0.004}
+        )
+        report = self._render(_plan(), workload=workload)
+        assert "- Average RPS: 0.003, Peak RPS: 0.004" in report
+        assert "0.00, Peak RPS: 0.00" not in report
+        # 对照: 正常速率仍保留两位小数格式
+        assert "Average RPS: 10.00, Peak RPS: 15.00" in self._render(
+            _plan(), workload=_workload()
+        )
+
+    def test_reconcile_report_low_request_rate_not_rounded_to_zero(self):
+        """回归: reconcile 观测请求率 0.003/0.004 不得印成 avg=0.00, max=0.00."""
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 4,
+                "request_rate": {"avg": 0.003, "max": 0.004},
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "- Request rate: avg=0.003, max=0.004" in report
+        assert "avg=0.00, max=0.00" not in report
+
     def test_rps_basis_note_absent_when_span_measured(self):
         """对照: 有正跨度的正常 trace 不得出现该声明（否则告警失去意义）."""
         report = self._render(_plan(), workload=_workload())

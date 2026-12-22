@@ -113,7 +113,8 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
         if "request_rate" in analysis:
             rr = analysis["request_rate"]
             lines.append(
-                f"- Request rate: avg={rr.get('avg', 0):.2f}, max={rr.get('max', 0):.2f}"
+                f"- Request rate: avg={format_rate(rr.get('avg', 0))}, "
+                f"max={format_rate(rr.get('max', 0))}"
             )
         if "errors" in analysis:
             err = analysis["errors"]
