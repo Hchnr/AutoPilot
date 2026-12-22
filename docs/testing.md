@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 972 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 973 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -528,6 +528,7 @@ python -m mypy  # 类型检查门禁
 | `test_load_at_exact_factor_with_float_noise_is_not_flagged`（test_reconciler）、`test_load_beyond_plan_ratio_keeps_decimal_precision`（test_reporter）、`test_reconcile_load_beyond_plan_ratio_keeps_decimal_precision`（test_cli） | 回归：观测峰值数学上恰为规划峰值 2 倍时，浮点噪声（如 0.6000000000000001）令旧严格 `>` 误报「负载远超规划假设」，且报告与终端用 `:.0f` 把 ratio 2.4 印成「2× / 2 倍」，与并排的 1.20 vs 0.50 req/s 不符。现判断复用 `_above_ratio_threshold` 容差，ratio 展示改用 `format_number` 保留两位小数；阈值上方 0.61 的正向对照仍告警 |
 | `test_pending_low_util_deferred_for_scaling_names_the_direction`（test_cli）、`test_pending_low_util_deferred_for_scaling_states_reason`（test_reporter）及 scale-up 抑制用例断言（test_reconciler） | 回归：同轮存在扩容方向信号（含延迟触发的换池/改 TP 回退）时 decision_engine 根本不生成缩容候选，冷却期后 pending 低负载却沿用旧文案「所有候选建议（含缩容）都被压制」，凭空声称缩容候选存在且被冷却拦下。现决策层写明 `low_util_deferred_for_scaling`，CLI 说明「本轮存在扩容方向信号，未同时提出缩容」，报告同步注明真实原因；无扩容信号的普通缩容对照不置位 |
 | `test_same_replicas_cost_ratio_above_one_keeps_precision` / `test_same_replicas_cost_float_noise_not_called_poor_value`（test_scorer） | 回归：同副本更大 TP 成本高 4% 时，`_explain_larger_tp` 用 `:.1f` 把 1.04 倍印成「其成本约为推荐的 1.0 倍」却同时断言「性价比不足」，展示倍数与结论自相矛盾；成本相同的浮点噪声（如 10.0 与 10.0+1e-13）也会触发该结论。现对倍数采用 `isclose` 容差，越线且舍入到 1.0 时改用 `format_number(ratio, reference=1.0)` 保留有效位（显示 1.04 倍）；恰好 1.0/2.0 倍的既有展示与「综合得分更低」对照保持不变 |
+| `test_time_pattern_exact_half_mean_boundary_stays_false`（test_workload_analyzer） | 回归：3 个完整 300s 窗口请求数为 (5, 5, 8) 时，峰谷差与 `mean_rps * 0.5` 数学上都等于 `3/900`，仅因浮点表示相差一个 ULP，`_compute_time_pattern` 严格 `>` 就会把「恰好等于 50%」误判成有峰谷时间模式（报告多报 `Time pattern: yes`）。现改用 `math.isclose` 容差排除阈值噪声；对照 (5, 5, 9) 真实越线仍判 True |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。

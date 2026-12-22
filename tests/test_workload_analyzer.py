@@ -516,6 +516,50 @@ class TestDegenerateInputs:
         ]
         assert analyze_workload(spread).rps_span_unknown is False
 
+    def test_time_pattern_exact_half_mean_boundary_stays_false(self):
+        """回归: 峰谷差恰好等于均值 50% 的边界不得因浮点噪声误报时间模式.
+
+        3 个完整 300s 桶内计数为 (5, 5, 8)：peak-valley=3/300，
+        mean*0.5=(18/300/3)*0.5=3/300，数学上只是「等于」而非「超过」50%；
+        但 8/300-5/300 与 (18/300)/6 的浮点表示相差一个 ULP，严格 `>` 会误判。
+        """
+        base = 1719100800000  # 恰好对齐 300s 窗口边界
+        records = []
+        for bucket, count in enumerate((5, 5, 8)):
+            for i in range(count):
+                records.append(
+                    TrafficRecord(
+                        timestamp_ms=base + bucket * 300_000 + i * 1000,
+                        input_tokens=100,
+                        output_tokens=50,
+                    )
+                )
+        # 下个窗口起点的一条记录用于把 max_ts 推到第三桶完整结束处（该桶本身不完整）
+        records.append(
+            TrafficRecord(timestamp_ms=base + 900_000, input_tokens=100, output_tokens=50)
+        )
+        result = _compute_time_pattern(records)
+        assert result["peak_window_rps"] == pytest.approx(8 / 300.0)
+        assert result["valley_window_rps"] == pytest.approx(5 / 300.0)
+        assert result["has_time_pattern"] is False
+
+        # 对照：把峰值提高到 (5, 5, 9)，峰谷差真实超过阈值 50%，必须判为有时间模式
+        above = [
+            record
+            for record in records
+            if record.timestamp_ms < base + 2 * 300_000
+            or record.timestamp_ms >= base + 900_000
+        ]
+        above.extend(
+            TrafficRecord(
+                timestamp_ms=base + 2 * 300_000 + i * 1000,
+                input_tokens=100,
+                output_tokens=50,
+            )
+            for i in range(9)
+        )
+        assert _compute_time_pattern(above)["has_time_pattern"] is True
+
     def test_time_pattern_below_min_records(self):
         """记录数不足 10 时不检测时间模式，峰谷值归零."""
         records = [
