@@ -1,6 +1,6 @@
 """Reconcile 报告生成器."""
 
-from autopilot.formatting import format_number, format_percent
+from autopilot.formatting import format_number, format_percent, format_rate
 from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 from autopilot.models.telemetry import ReconcileAction, ReconcileResult
 from autopilot.reconciler.analyzer import MIN_TREND_SAMPLES
@@ -202,13 +202,15 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
         if beyond:
             planned_avg = beyond.get("planned_avg_rps")
             avg_text = (
-                f", avg {planned_avg:.2f} req/s" if planned_avg is not None else ""
+                f", avg {format_rate(planned_avg)} req/s"
+                if planned_avg is not None
+                else ""
             )
             lines.append(
                 "- ⚠️ **Observed load is far above the planning assumption**: "
-                f"telemetry peaks at {beyond.get('observed_peak_rps', 0):.2f} req/s while "
+                f"telemetry peaks at {format_rate(beyond.get('observed_peak_rps', 0))} req/s while "
                 "this plan was sized for "
-                f"{beyond.get('planned_peak_rps', 0):.2f} req/s peak{avg_text} — "
+                f"{format_rate(beyond.get('planned_peak_rps', 0))} req/s peak{avg_text} — "
                 f"{format_number(float(beyond.get('ratio', 0)))}× more. Capacity, latency and replica "
                 "count in the plan all follow from that planning rate, so any "
                 "violation below means the plan's input is out of date rather than "
@@ -579,13 +581,13 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         # traceback。同一段话在报告开头已经按「均值可为 None」处理，这里必须一致。
         planned_avg = beyond.get("planned_avg_rps")
         planned_avg_text = (
-            f" (avg {planned_avg:.2f} req/s)" if planned_avg is not None else ""
+            f" (avg {format_rate(planned_avg)} req/s)" if planned_avg is not None else ""
         )
         notes.append(
             f"**Plan input is out of date ({format_number(float(beyond.get('ratio', 0)))}× the planned "
-            f"peak).** Telemetry peaks at {beyond.get('observed_peak_rps', 0):.2f} "
+            f"peak).** Telemetry peaks at {format_rate(beyond.get('observed_peak_rps', 0))} "
             f"req/s while this plan was sized for "
-            f"{beyond.get('planned_peak_rps', 0):.2f} req/s{planned_avg_text}, so the "
+            f"{format_rate(beyond.get('planned_peak_rps', 0))} req/s{planned_avg_text}, so the "
             "replica count, "
             "capacity headroom and latency estimates in this report describe a much "
             "smaller workload. " + conclusion + "This is not a statement that the "

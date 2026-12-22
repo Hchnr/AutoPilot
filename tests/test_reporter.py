@@ -983,6 +983,28 @@ class TestReconcileReporter:
         assert "2.4× more" in report
         assert "out of date (2.4× the planned peak)" in report
 
+    def test_load_beyond_plan_low_rates_do_not_round_to_zero(self):
+        """回归: 低速率下 0.004/0.002 用 ``:.2f`` 并排印成 0.00 vs 0.00 却称 2 倍."""
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 4,
+                "load_beyond_plan": {
+                    "observed_peak_rps": 0.004,
+                    "planned_peak_rps": 0.002,
+                    "planned_avg_rps": 0.001,
+                    "ratio": 2.0,
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "telemetry peaks at 0.004 req/s" in report
+        assert "sized for 0.002 req/s peak, avg 0.001 req/s" in report
+        assert "out of date (2× the planned peak)" in report
+        assert "Telemetry peaks at 0.004 req/s" in report
+        assert "0.00 req/s" not in report
+
     def test_historical_oom_not_reported_as_healthy(self):
         """回归: OOM 只发生在旧窗口时，报告须说明时间且不得称「在可接受范围内」."""
         result = ReconcileResult(

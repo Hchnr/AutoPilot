@@ -34,6 +34,20 @@ def format_number(value: float, *, reference: float | None = None) -> str:
     return _render_number(value, 2)
 
 
+def format_rate(value: float) -> str:
+    """速率展示保留两位小数，但极小非零值不得舍入成 0.00.
+
+    低速率场景下 ``observed_peak_rps=0.004``、``planned_peak_rps=0.001`` 用
+    ``:.2f`` 会并排写成「0.00 req/s ... 0.00 req/s — 4× more」，倍数结论失去
+    可核对的数值依据；仅在会舍入为 0.00 时改为保留有效小数。
+    """
+    text = f"{value:.2f}"
+    if value and float(text) == 0:
+        tiny = f"{value:.15f}".rstrip("0")
+        return tiny if tiny != "0." else f"{value:g}"
+    return text
+
+
 def format_percent(ratio: float, *, reference: float | None = None) -> str:
     """按需保留精度，避免结论里的数值被四舍五入成阈值本身.
 

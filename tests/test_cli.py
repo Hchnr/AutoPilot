@@ -968,6 +968,52 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert "相差 2.4 倍" in result.output
 
+    def test_reconcile_load_beyond_plan_low_rates_do_not_round_to_zero(self, tmp_path):
+        """回归: 低速率 0.004/0.002 req/s 未被 ``:.2f`` 抹成「0.00 vs 0.00」."""
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        plan_path = plan_out / "deployment_plan.yaml"
+        plan_data = yaml.safe_load(plan_path.read_text())
+        plan_data["planned_peak_rps"] = 0.001
+        plan_data["planned_avg_rps"] = 0.0005
+        plan_path.write_text(yaml.safe_dump(plan_data), encoding="utf-8")
+        telemetry = tmp_path / "telemetry.jsonl"
+        telemetry.write_text(
+            "\n".join(
+                "{"
+                f'"timestamp": "2026-06-20T10:{i * 5:02d}:00Z", '
+                '"request_rate": 0.004, "queue_depth": 1, '
+                '"p95_ttft_ms": 300, "p95_itl_ms": 15, '
+                '"gpu_utilization": 0.5, "kv_cache_utilization": 0.4, '
+                '"oom_count": 0, "error_rate": 0.001'
+                "}"
+                for i in range(4)
+            )
+            + "\n"
+        )
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_path),
+                "--telemetry",
+                str(telemetry),
+                "--output",
+                str(tmp_path / "recon"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "0.004 req/s" in result.output
+        assert "0.001 req/s" in result.output
+        assert "均值 0.0005 req/s" in result.output
+        assert "相差 4 倍" in result.output
+        assert "0.00 req/s" not in result.output
+        log = (tmp_path / "recon" / "decision_log.md").read_text()
+        assert "0.004 req/s" in log
+        assert "0.001 req/s" in log
+        assert "0.00 req/s" not in log
+
     def test_reconcile_plan_with_peak_but_no_avg_rps_does_not_crash(self, tmp_path):
         """回归: plan 只写了 planned_peak_rps 时，reconcile 不得崩成裸 traceback.
 
