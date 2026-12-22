@@ -53,7 +53,7 @@ autopilot_plan_gpu_pool_capacity 8
 autopilot_signal_active{signal="load_beyond_plan"} 1
 # HELP autopilot_load_beyond_plan_ratio 观测峰值速率相对规划峰值的倍数
 # TYPE autopilot_load_beyond_plan_ratio gauge
-autopilot_load_beyond_plan_ratio 30.000000000000004
+autopilot_load_beyond_plan_ratio 30.0
 # HELP autopilot_reconcile_action_info 本周期建议动作（1 条样本 = 1 个动作；value 恒为 1）
 # TYPE autopilot_reconcile_action_info gauge
 # EOF

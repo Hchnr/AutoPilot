@@ -3,27 +3,27 @@
 autopilot_telemetry_windows 6
 # HELP autopilot_ttft_p95_ms TTFT P95 毫秒（窗口聚合）
 # TYPE autopilot_ttft_p95_ms gauge
-autopilot_ttft_p95_ms{stat="avg"} 908.3333333333334
+autopilot_ttft_p95_ms{stat="avg"} 908.333333333
 autopilot_ttft_p95_ms{stat="max"} 1100.0
 autopilot_ttft_p95_ms{stat="min"} 650.0
 # HELP autopilot_itl_p95_ms ITL P95 毫秒（窗口聚合）
 # TYPE autopilot_itl_p95_ms gauge
-autopilot_itl_p95_ms{stat="avg"} 39.833333333333336
+autopilot_itl_p95_ms{stat="avg"} 39.8333333333
 autopilot_itl_p95_ms{stat="max"} 43.0
 autopilot_itl_p95_ms{stat="min"} 35.0
 # HELP autopilot_gpu_utilization GPU 利用率（窗口聚合）
 # TYPE autopilot_gpu_utilization gauge
-autopilot_gpu_utilization{stat="avg"} 0.8316666666666667
+autopilot_gpu_utilization{stat="avg"} 0.831666666667
 autopilot_gpu_utilization{stat="max"} 0.9
 autopilot_gpu_utilization{stat="min"} 0.72
 # HELP autopilot_kv_cache_utilization KV cache 利用率（窗口聚合）
 # TYPE autopilot_kv_cache_utilization gauge
-autopilot_kv_cache_utilization{stat="avg"} 0.8583333333333334
+autopilot_kv_cache_utilization{stat="avg"} 0.858333333333
 autopilot_kv_cache_utilization{stat="max"} 0.92
 autopilot_kv_cache_utilization{stat="min"} 0.75
 # HELP autopilot_request_rate 请求速率 req/s（窗口聚合）
 # TYPE autopilot_request_rate gauge
-autopilot_request_rate{stat="avg"} 17.666666666666668
+autopilot_request_rate{stat="avg"} 17.6666666667
 autopilot_request_rate{stat="max"} 21.0
 # HELP autopilot_queue_depth 队列深度（窗口聚合）
 # TYPE autopilot_queue_depth gauge

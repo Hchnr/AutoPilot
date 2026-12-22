@@ -44,11 +44,16 @@ def _escape_label(value: str) -> str:
 
 
 def _fmt_value(value: object) -> str:
-    """把数值渲染为 Prometheus 样本值（布尔/字符串拒绝，保持口径忠实）."""
+    """把数值渲染为 Prometheus 样本值（布尔/字符串拒绝，保持口径忠实）.
+
+    浮点统一量化到 12 位有效数字：Windows 窗口均值等聚合结果在
+    Python 3.11/3.12 下可能相差最后一位 ULP，全精度 repr 会让黄金样例
+    无意义漂移；12 位对监控精度远超需要。
+    """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"非数值样本: {value!r}")
     if isinstance(value, float):
-        return repr(value)
+        return repr(float(f"{value:.12g}"))
     return str(value)
 
 
