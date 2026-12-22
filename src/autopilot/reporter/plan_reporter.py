@@ -293,7 +293,7 @@ def generate_plan_report(
                 f"- ⚠️ **Memory headroom is not a worst-case bound**: it is sized for "
                 f"{plan.kv_sizing_context_tokens}-token sequences, while the model accepts "
                 f"up to {model.max_model_len} tokens. A request near max_model_len holds "
-                f"~{kv_ratio:.1f}× the KV of the assumed sequence, so a handful of "
+                f"~{format_number(kv_ratio, reference=1.0)}× the KV of the assumed sequence, so a handful of "
                 "concurrent long-context requests can exhaust the headroom above and OOM. "
                 "Sizing the KV pool for the long-context share (or capping the served "
                 "context) is a capacity decision this planner does not make"

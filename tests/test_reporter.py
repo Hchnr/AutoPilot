@@ -285,7 +285,17 @@ class TestPlanReporter:
         assert "KV cache sizing context: 5800 tokens per sequence" in report
         assert "max_model_len=32768" in report
         assert "Memory headroom is not a worst-case bound" in report
-        assert "~5.6× the KV of the assumed sequence" in report
+        assert "~5.65× the KV of the assumed sequence" in report
+
+    def test_kv_ratio_just_above_one_keeps_precision(self):
+        """回归: KV 放大倍数略大于 1 时不得印成「~1.0×」.
+
+        32768/31500 ≈ 1.04：``:.1f`` 会写成「~1.0× the KV of the assumed
+        sequence」——告警在说余量不是最坏情况上界，数值却与假设相同。
+        """
+        report = self._render(_plan(kv_sizing_context_tokens=31500))
+        assert "~1.04× the KV of the assumed sequence" in report
+        assert "~1.0× the KV of the assumed sequence" not in report
 
     def test_kv_sizing_context_at_window_has_no_risk_warning(self):
         """对照: 上下文已按 max_model_len 预留时不得再报长请求风险."""
