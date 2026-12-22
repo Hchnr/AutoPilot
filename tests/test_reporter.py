@@ -702,6 +702,21 @@ class TestPlanReporter:
         # 必须给出可执行的补救动作，而不只是承认不确定
         assert "re-export the trace with real per-request timestamps" in report
 
+    def test_plan_report_low_rate_time_pattern_valley_not_rounded_to_zero(self):
+        """回归: 低速率时间模式下非零谷值 1/300 RPS 不得印成 valley=0.00 RPS."""
+        workload = _workload().model_copy(
+            update={
+                "avg_rps": 0.005,
+                "peak_rps": 0.01,
+                "has_time_pattern": True,
+                "peak_window_rps": 3 / 300.0,
+                "valley_window_rps": 1 / 300.0,
+            }
+        )
+        report = self._render(_plan(), workload=workload)
+        assert "Time pattern: yes (peak=0.01 RPS, valley=0.00333333 RPS)" in report
+        assert "valley=0.00 RPS" not in report
+
     def test_plan_report_low_measured_rps_not_rounded_to_zero(self):
         """回归: 低速率实测 trace 不得把均值/峰值印成 0.00 RPS."""
         workload = _workload().model_copy(

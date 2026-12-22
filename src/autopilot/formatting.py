@@ -43,6 +43,8 @@ def format_rate(value: float) -> str:
     """
     text = f"{value:.2f}"
     if value and float(text) == 0:
+        if abs(value) >= 0.0001:
+            return f"{value:.6g}"
         tiny = f"{value:.15f}".rstrip("0")
         return tiny if tiny != "0." else f"{value:g}"
     return text

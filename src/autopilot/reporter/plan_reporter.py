@@ -201,8 +201,8 @@ def generate_plan_report(
     )
     if workload.has_time_pattern:
         lines.append(
-            f"- Time pattern: yes (peak={workload.peak_window_rps:.2f} RPS, "
-            f"valley={workload.valley_window_rps:.2f} RPS)"
+            f"- Time pattern: yes (peak={format_rate(workload.peak_window_rps)} RPS, "
+            f"valley={format_rate(workload.valley_window_rps)} RPS)"
         )
     else:
         lines.append("- Time pattern: no significant pattern")
