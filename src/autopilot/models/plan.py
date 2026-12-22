@@ -84,6 +84,9 @@ class DeploymentPlan(StrictInputModel):
     # 建议不改推荐方案本身；旧 plan 文件没有该字段，反序列化为 None。
     disaggregation_advisory: dict | None = Field(default=None)
 
+    # 多池放置建议（advisory）：池打满且有同类型其他池时给出溢出放置。
+    multi_pool_placement: dict | None = Field(default=None)
+
     @field_validator("precision")
     @classmethod
     def validate_precision(cls, v: str) -> str:
@@ -136,3 +139,5 @@ class PlanResult(BaseModel):
     memory_details: dict = {}
     # P/D 分离建议：仅写 decision_report 与 deployment_plan.yaml（advisory）。
     disaggregation_advisory: dict | None = None
+    # 多池放置建议：同上，仅 advisory。
+    multi_pool_placement: dict | None = None

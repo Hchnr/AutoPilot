@@ -30,6 +30,7 @@ from autopilot.models.slo import (
 from autopilot.planner.candidate_generator import generate_candidates
 from autopilot.planner.diagnostics import CandidateDiagnostics
 from autopilot.planner.disaggregation import assess_disaggregation
+from autopilot.planner.placement import assess_multi_pool_placement
 from autopilot.planner.scorer import score_and_rank
 from autopilot.reconciler.analyzer import analyze_telemetry
 from autopilot.reconciler.decision_engine import (
@@ -204,6 +205,12 @@ def plan_workflow(
     # 不能作为可执行方案——见 disaggregation.caveat）。
     advisory = assess_disaggregation(workload, cluster)
 
+    # 多池放置建议：推荐池打满且同 GPU 类型还有别的池时，给出溢出副本放置。
+    # 同样是 advisory：不改变推荐方案，只进报告与 plan 产物。
+    placement = assess_multi_pool_placement(
+        workload, cluster, recommended, slo.constraints.minimum_capacity_headroom
+    )
+
     result = PlanResult(
         recommended=recommended,
         alternatives=alternatives,
@@ -211,6 +218,7 @@ def plan_workflow(
         disaggregation_advisory=(
             advisory.model_dump() if advisory is not None else None
         ),
+        multi_pool_placement=placement,
         memory_details={
             "model_weight_per_gpu_gb": memory_estimator.model_weight_memory(
                 precision=recommended.precision,
@@ -248,6 +256,7 @@ def plan_workflow(
     plan_data = recommended.model_dump()
     # advisory 缺席时不得把 None 落盘成 null 字段（产物噪声）。
     plan_data.pop("disaggregation_advisory", None)
+    plan_data.pop("multi_pool_placement", None)
     plan_data["slo_snapshot"] = slo.model_dump()
     # 快照里必须带上「哪些约束其实是内置默认」：SloConstraints 的默认值让没写的
     # 阈值与写成默认值的阈值在快照里完全一样，下游 reconcile 只能把 45ms 说成
@@ -259,13 +268,21 @@ def plan_workflow(
         plan_data["slo_assumed_constraints"] = assumed
     if result.disaggregation_advisory is not None:
         plan_data["disaggregation_advisory"] = result.disaggregation_advisory
+    if result.multi_pool_placement is not None:
+        plan_data["multi_pool_placement"] = result.multi_pool_placement
     _atomic_write_text(
         output / "deployment_plan.yaml",
         yaml.dump(plan_data, default_flow_style=False, allow_unicode=True),
     )
 
     # alternatives.json
-    alt_data = [a.model_dump() for a in alternatives]
+    # advisory 字段缺席时不得把 null 落盘（产物噪声）。
+    alt_data = []
+    for a in alternatives:
+        d = a.model_dump()
+        d.pop("disaggregation_advisory", None)
+        d.pop("multi_pool_placement", None)
+        alt_data.append(d)
     _atomic_write_text(
         output / "alternatives.json",
         json.dumps(alt_data, indent=2, ensure_ascii=False),
