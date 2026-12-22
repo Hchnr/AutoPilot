@@ -6,7 +6,7 @@
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 992 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
+# 999 个测试，主链路有 E2E 覆盖，覆盖率 99%（仅 CLI `__main__` 入口守卫未覆盖）
 
 ruff check .    # lint 门禁
 python -m mypy  # 类型检查门禁
@@ -536,6 +536,7 @@ python -m mypy  # 类型检查门禁
 | `test_kv_ratio_just_above_one_keeps_precision`（test_reporter） | 回归：计划报告英文版长上下文风险告警的 KV 放大倍数仍用 `:.1f`（1090 轮只修了 CLI 同源文案），32768/31500≈1.04 时印成「~1.0× the KV of the assumed sequence」——告警在说余量不是最坏情况上界，数值却与假设相同。改用 `format_number(kv_ratio, reference=1.0)`；三场景 decision_report.md 的倍数展示同步更新（6.0×→6×、6.9×→6.92×、3.8×→3.76×） |
 | Prometheus 指标导出 | metrics.txt 含 HELP/TYPE、窗口聚合样本、激活信号 label、动作 label 与 # EOF | test_metrics_exporter.py |
 | Apply/回滚执行器 | apply 原子改写 plan（先校验后写入、含备份与日志）、dry-run 零写入、非法动作/越界值拒绝、回滚恢复原文并拒绝二次回滚 | test_executor.py |
+| P/D 分离建议 | 单相主导负载 + 双池集群产出 advisory（含 unmodeled-overhead caveat）、单池/均衡负载/同规格池不产出 | test_disaggregation.py |
 | 输出产物 schema | deployment_plan 必备字段、alternatives 权衡/评分、actions 必要字段 |
 
 端到端测试确保各模块串联后整体行为符合预期，不会因模块接口不匹配导致错误。

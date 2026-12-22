@@ -31,7 +31,8 @@
       "pp": "PP=1，模型规模在 TP 切分后单卡可容纳，无需流水线",
       "precision": "使用 BF16 全精度，保证最高推理质量",
       "prefix_cache": "关闭 Prefix Cache，流量 prefix 覆盖率仅 9.33%(需 >30%)，收益有限且增加显存开销"
-    }
+    },
+    "disaggregation_advisory": null
   },
   {
     "gpu_pool": "h800-sxm",
@@ -65,7 +66,8 @@
       "pp": "PP=1，模型规模在 TP 切分后单卡可容纳，无需流水线",
       "precision": "使用 BF16 全精度，保证最高推理质量",
       "prefix_cache": "关闭 Prefix Cache，流量 prefix 覆盖率仅 9.33%(需 >30%)，收益有限且增加显存开销"
-    }
+    },
+    "disaggregation_advisory": null
   },
   {
     "gpu_pool": "h800-sxm",
@@ -99,6 +101,7 @@
       "pp": "PP=1，模型规模在 TP 切分后单卡可容纳，无需流水线",
       "precision": "使用 BF16 全精度，保证最高推理质量",
       "prefix_cache": "关闭 Prefix Cache，流量 prefix 覆盖率仅 9.33%(需 >30%)，收益有限且增加显存开销"
-    }
+    },
+    "disaggregation_advisory": null
   }
 ]

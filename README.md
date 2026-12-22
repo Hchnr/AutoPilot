@@ -244,7 +244,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 992 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 999 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):

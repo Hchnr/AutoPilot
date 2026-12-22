@@ -80,6 +80,10 @@ class DeploymentPlan(StrictInputModel):
     # 决策理由
     rationale: dict[str, str] = {}
 
+    # P/D 分离建议（advisory）：仅当负载单相主导且集群 >= 2 池时产出。
+    # 建议不改推荐方案本身；旧 plan 文件没有该字段，反序列化为 None。
+    disaggregation_advisory: dict | None = Field(default=None)
+
     @field_validator("precision")
     @classmethod
     def validate_precision(cls, v: str) -> str:
@@ -130,3 +134,5 @@ class PlanResult(BaseModel):
     alternatives: list[DeploymentPlan]
     workload_summary: dict = {}
     memory_details: dict = {}
+    # P/D 分离建议：仅写 decision_report 与 deployment_plan.yaml（advisory）。
+    disaggregation_advisory: dict | None = None

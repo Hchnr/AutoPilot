@@ -1,5 +1,14 @@
 backend: vllm
 confidence: 1.0
+disaggregation_advisory:
+  caveat: KV cache transfer and cross-pool communication overhead are not modeled;
+    treat this as a topology-level hint, not an executable deployment plan.
+  decode_pool_id: l40s-pcie
+  prefill_pool_id: h800-sxm
+  rationale: 'Input/output token ratio is 11.8 (> 3, prefill-heavy): prefill is compute-bound
+    and competes with decode for the same batch budget. Running prefill on the higher-memory
+    pool and decode on a separate cheaper pool decouples TTFT from ITL.'
+  trigger: prefill_dominated
 enable_chunked_prefill: true
 enable_prefix_cache: true
 estimated_capacity_headroom: 0.92244

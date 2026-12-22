@@ -1,0 +1,124 @@
+"""disaggregation: P/D disaggregation advisory tests."""
+
+from autopilot.models.cluster import ClusterSpec, GpuPool
+from autopilot.models.plan import DeploymentPlan
+from autopilot.models.traffic import WorkloadSummary
+from autopilot.planner.disaggregation import assess_disaggregation
+
+
+def _workload(io_ratio=2.0):
+    input_p50 = 200.0
+    output_p50 = input_p50 / io_ratio
+    return WorkloadSummary(
+        input_tokens_p50=input_p50,
+        input_tokens_p90=input_p50 * 1.5,
+        input_tokens_p99=input_p50 * 2,
+        output_tokens_p50=output_p50,
+        output_tokens_p90=output_p50 * 1.5,
+        output_tokens_p99=output_p50 * 2,
+        avg_rps=10.0,
+        peak_rps=15.0,
+        burst_ratio=1.5,
+        prefix_reuse_rate=0.0,
+        total_requests=1000,
+        requests_with_prefix=500,
+        estimated_concurrency=5.0,
+        peak_concurrency=7.5,
+        is_prefill_heavy=io_ratio > 3.0,
+        is_latency_sensitive=True,
+        has_time_pattern=False,
+    )
+
+
+def _cluster(pools):
+    return ClusterSpec(gpu_pools=pools)
+
+
+def _pool(id, memory_gb=80, cost=2.0):
+    return GpuPool(
+        id=id,
+        gpu_type="H800-80GB",
+        count=8,
+        memory_gb=memory_gb,
+        topology="nvlink",
+        hourly_cost_per_gpu=cost,
+    )
+
+
+def _plan():
+    return DeploymentPlan(
+        gpu_pool="pool-a",
+        gpu_type="H800-80GB",
+        backend="vllm",
+        replicas=1,
+        tensor_parallel=2,
+        pipeline_parallel=1,
+        precision="bf16",
+        kv_cache_dtype="auto",
+        max_num_seqs=64,
+        max_num_batched_tokens=8192,
+        enable_prefix_cache=True,
+        enable_chunked_prefill=True,
+    )
+
+
+class TestAssessDisaggregation:
+    def test_prefill_dominated_two_pools_advises_split(self):
+        workload = _workload(io_ratio=4.0)
+        cluster = _cluster(
+            [_pool("pool-a", memory_gb=80, cost=3.0), _pool("pool-b", memory_gb=48, cost=1.5)]
+        )
+        advisory = assess_disaggregation(workload, cluster)
+        assert advisory is not None
+        assert advisory.trigger == "prefill_dominated"
+        assert advisory.prefill_pool_id == "pool-a"  # 最高显存池承接 prefill
+        assert advisory.decode_pool_id == "pool-b"  # 最便宜池承接 decode
+        assert "not modeled" in advisory.caveat
+
+    def test_decode_dominated_two_pools_advises_split(self):
+        workload = _workload(io_ratio=0.2)  # output/input = 5 >= 4
+        cluster = _cluster(
+            [_pool("pool-a", memory_gb=80, cost=3.0), _pool("pool-b", memory_gb=48, cost=1.5)]
+        )
+        advisory = assess_disaggregation(workload, cluster)
+        assert advisory is not None
+        assert advisory.trigger == "decode_dominated"
+        assert advisory.prefill_pool_id == "pool-b"  # 最便宜池承接 prefill
+        assert advisory.decode_pool_id == "pool-a"  # 最大显存池承接 decode
+
+    def test_single_pool_no_advisory(self):
+        workload = _workload(io_ratio=4.0)
+        cluster = _cluster([_pool("pool-a")])
+        assert assess_disaggregation(workload, cluster) is None
+
+    def test_balanced_workload_no_advisory(self):
+        workload = _workload(io_ratio=2.0)
+        cluster = _cluster(
+            [_pool("pool-a"), _pool("pool-b", memory_gb=48, cost=1.5)]
+        )
+        assert assess_disaggregation(workload, cluster) is None
+
+    def test_identical_pools_collapse_to_one_pool_no_advisory(self):
+        workload = _workload(io_ratio=4.0)
+        cluster = _cluster([_pool("pool-a"), _pool("pool-b")])
+        # 规格完全一致时 max/min 判据收敛到同一个池：单池上的"分离"不是分离。
+        assert assess_disaggregation(workload, cluster) is None
+
+    def test_boundary_ratio_exact_three_is_not_prefill_dominated(self):
+        # is_prefill_heavy 的判据是 input/output > 3，恰好 3 不触发；对照组
+        # 3.5 触发（见 test_prefill_dominated_two_pools_advises_split 的 4.0）。
+        workload = _workload(io_ratio=3.0)
+        cluster = _cluster(
+            [_pool("pool-a"), _pool("pool-b", memory_gb=48, cost=1.5)]
+        )
+        assert assess_disaggregation(workload, cluster) is None
+
+    def test_boundary_decode_ratio_exactly_four_triggers(self):
+        # output/input >= 4 触发 decode_dominated；对照 0.2（=5）已验证为 True。
+        workload = _workload(io_ratio=0.25)
+        cluster = _cluster(
+            [_pool("pool-a"), _pool("pool-b", memory_gb=48, cost=1.5)]
+        )
+        advisory = assess_disaggregation(workload, cluster)
+        assert advisory is not None
+        assert advisory.trigger == "decode_dominated"

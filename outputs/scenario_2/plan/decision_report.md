@@ -109,3 +109,12 @@
 2. Monitor GPU memory usage during peak load to confirm headroom
 3. Validate KV cache utilization stays below 90% under peak concurrency
 4. Run quality evaluation to confirm fp8 quality meets retention threshold
+
+## P/D Disaggregation Advisory
+
+- Trigger: decode_dominated workload
+- Suggested prefill pool: `l40s-pcie`
+- Suggested decode pool: `h800-sxm`
+- Rationale: Input/output token ratio is 0.18 (<= 0.25, decode-dominated): long decodes grow the KV footprint and interleave poorly with new prefills. A dedicated decode pool with more memory per GPU keeps ITL stable while prefill churns on the cheaper pool.
+- ⚠️ KV cache transfer and cross-pool communication overhead are not modeled; treat this as a topology-level hint, not an executable deployment plan.
+
