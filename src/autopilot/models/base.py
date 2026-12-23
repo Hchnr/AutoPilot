@@ -1,4 +1,4 @@
-"""数据模型公共基类."""
+"""Common base classes for the data models."""
 
 from types import UnionType
 from typing import Any, Union, get_args, get_origin
@@ -7,7 +7,7 @@ from pydantic import BaseModel, ValidationInfo, field_validator
 
 
 def _allows_bool(annotation: object) -> bool:
-    """字段类型本身是否允许布尔值（含 ``T | None`` 等联合类型）."""
+    """Whether the field's own type allows booleans (including unions like ``T | None``)."""
     if annotation is bool or annotation is Any:
         return True
     if get_origin(annotation) in (Union, UnionType):
@@ -16,16 +16,18 @@ def _allows_bool(annotation: object) -> bool:
 
 
 def _reject_bool_nested(value: Any, annotation: object) -> None:
-    """按字段注解递归检查容器内的布尔值.
+    """Recursively check containers for booleans according to the field annotations.
 
-    顶层字段校验只能拦住 ``tp_values: true`` 这类整体传布尔的输入；列表/字典
-    里的元素仍会被 Pydantic 宽松转换，例如 ``tp_values: [true]`` 变成 ``[1]``、
-    ``communication_penalty: {nvlink: true}`` 变成 ``1.0``，同样是把布尔当数值，
-    必须一并拒绝。注解本身允许 bool 的容器（如 ``dict[str, bool]``）不受影响。
+    Top-level field validation can only catch inputs like ``tp_values: true``
+    that pass a boolean for the whole field; elements inside lists/dicts are
+    still coerced leniently by Pydantic, e.g. ``tp_values: [true]`` becomes
+    ``[1]`` and ``communication_penalty: {nvlink: true}`` becomes ``1.0``.
+    Treating a boolean as a number must also be rejected. Containers whose
+    annotation explicitly allows bool (e.g. ``dict[str, bool]``) are unaffected.
     """
     if isinstance(value, bool):
         if not _allows_bool(annotation):
-            raise ValueError(f"不接受布尔值（期望类型 {annotation}）")
+            raise ValueError(f"boolean values are not accepted (expected type {annotation})")
         return
 
     origin = get_origin(annotation)
@@ -71,19 +73,21 @@ def _reject_bool_nested(value: Any, annotation: object) -> None:
 
 
 class StrictInputModel(BaseModel):
-    """输入模型基类：拒绝把 YAML/JSON 的布尔值当作数字或字符串.
+    """Base class for input models: rejects booleans masquerading as numbers or strings.
 
-    Pydantic 宽松模式会把 ``true``/``false`` 静默转成 ``1``/``0``（或
-    ``1.0``/``0.0``）：telemetry 里 ``error_rate: true`` 会被读成 100% 错误率、
-    ``oom_count: true`` 读成 1 次 OOM、``queue_depth: false`` 读成 0；plan 里
-    ``replicas: true`` 读成单副本、``max_num_seqs: true`` 读成 1。列表/字典
-    元素同样会被转换（``tp_values: [true]`` → ``[1]``、
-    ``communication_penalty: {nvlink: true}`` → ``1.0``）。这些输入在 schema
-    上都是非法的，却会悄悄触发或抑制 reconcile 动作，因此在加载边界直接拒绝，
-    而不是接受 Python 中 ``bool`` 是 ``int`` 子类带来的隐式转换。
+    Pydantic's lax mode silently coerces ``true``/``false`` into ``1``/``0``
+    (or ``1.0``/``0.0``): in telemetry, ``error_rate: true`` would be read as
+    a 100% error rate, ``oom_count: true`` as 1 OOM event, and
+    ``queue_depth: false`` as 0; in plan, ``replicas: true`` becomes a single
+    replica and ``max_num_seqs: true`` becomes 1. List/dict elements are
+    coerced the same way (``tp_values: [true]`` → ``[1]``,
+    ``communication_penalty: {nvlink: true}`` → ``1.0``). All of these inputs
+    are invalid per the schema, yet they would silently trigger or suppress
+    reconcile actions, so they are rejected at the load boundary instead of
+    relying on Python's implicit conversion where ``bool`` subclasses ``int``.
 
-    真正的布尔字段（如 ``enable_prefix_cache``）及联合类型/容器中显式包含
-    ``bool`` 的字段不受影响。
+    Genuine boolean fields (e.g. ``enable_prefix_cache``) and fields whose
+    union/container types explicitly include ``bool`` are unaffected.
     """
 
     @field_validator("*", mode="before")

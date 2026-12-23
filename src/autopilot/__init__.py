@@ -1,3 +1,3 @@
-"""AutoPilot - 大模型 GPU 推理部署自动优化系统."""
+"""AutoPilot - automated optimization system for LLM GPU inference deployments."""
 
 __version__ = "0.1.0"

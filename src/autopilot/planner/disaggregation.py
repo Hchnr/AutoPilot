@@ -27,19 +27,20 @@ from pydantic import BaseModel, Field
 from autopilot.models.cluster import ClusterSpec
 from autopilot.models.traffic import WorkloadSummary
 
-# 与 analyzer 的 prefill-heavy 判据同源：input/output > 3 视为 prefill 主导。
+# Same basis as the analyzer's prefill-heavy rule: input/output > 3 means prefill-dominated.
 DECODE_DOMINATED_IO_RATIO = 4.0
 
 
 class DisaggregationAdvisory(BaseModel):
-    """Two-pool P/D 分离建议（advisory，不改变推荐方案本身）."""
+    """Two-pool P/D disaggregation advisory (advisory only; does not change the recommended plan itself)."""
 
-    trigger: str = Field(description="prefill_dominated 或 decode_dominated")
+    trigger: str = Field(description="prefill_dominated or decode_dominated")
     prefill_pool_id: str
     decode_pool_id: str
     rationale: str
-    # KV transfer / 跨池通信开销未被建模：这条建议是拓扑层面的判断，
-    # 不是可执行的部署方案，必须把这一点写在报告里。
+    # KV transfer / cross-pool communication overhead is not modeled: this
+    # advisory is a topology-level judgment, not an executable deployment
+    # plan, and that must be stated in the report.
     caveat: str = (
         "KV cache transfer and cross-pool communication overhead are not "
         "modeled; treat this as a topology-level hint, not an executable "
@@ -51,7 +52,7 @@ def assess_disaggregation(
     workload: WorkloadSummary,
     cluster: ClusterSpec,
 ) -> DisaggregationAdvisory | None:
-    """判断该负载/集群是否值得 P/D 分离，值得则给出两池分配建议."""
+    """Judge whether the workload/cluster is worth P/D disaggregation and, if so, suggest a two-pool assignment."""
     pools = cluster.gpu_pools
     if len(pools) < 2:
         return None
@@ -59,8 +60,9 @@ def assess_disaggregation(
     io_ratio = workload.input_tokens_p50 / workload.output_tokens_p50
     if workload.is_prefill_heavy:
         trigger = "prefill_dominated"
-        # 不按 id 平局：两个池规格完全一致时，max/min 会选中同一个池，
-        # 恰好触发下方的「单池不是分离」守卫，而不是靠 id 假装能拆分。
+        # Do not tie-break by id: when two pools are identical, max/min would
+        # pick the same pool, which exactly triggers the "single pool is not
+        # disaggregation" guard below, rather than pretending an id-based split.
         prefill_pool = max(pools, key=lambda p: p.memory_gb)
         decode_pool = min(pools, key=lambda p: p.hourly_cost_per_gpu)
         rationale = (
@@ -84,8 +86,8 @@ def assess_disaggregation(
         return None
 
     if prefill_pool.id == decode_pool.id:
-        # 两池判据收敛到同一个池（所有池规格一致）时不产出建议：
-        # 单池上的「分离」不是分离。
+        # When both pools collapse to one (all pools identical), no advisory:
+        # "disaggregation" on a single pool is not disaggregation.
         return None
 
     return DisaggregationAdvisory(

@@ -59,8 +59,9 @@ def _plan(pool_id="pool-a", tp=2, replicas=3):
 
 class TestAssessMultiPoolPlacement:
     def test_overflow_splits_across_same_type_pools_cheapest_first(self):
-        # pool-a: 8 卡 / tp2 = 4 副本容量；concurrency 400×1.1/64 ≈ 6.9 → needs 7，
-        # 溢出 3。pool-b（$1.5/GPU·h）比 pool-c（$3.0）便宜，优先承接。
+        # pool-a: 8 GPUs / tp2 = 4-replica capacity; concurrency 400×1.1/64 ≈ 6.9
+        # → needs 7, overflow of 3. pool-b ($1.5/GPU·h) is cheaper than pool-c
+        # ($3.0), so it takes the overflow first.
         cluster = ClusterSpec(
             gpu_pools=[
                 _pool("pool-a", 8, cost=2.0),
@@ -73,13 +74,14 @@ class TestAssessMultiPoolPlacement:
         placement = assess_multi_pool_placement(workload, cluster, recommended, 0.1)
         assert placement is not None
         ids = [p["pool_id"] for p in placement["placements"]]
-        assert ids[0] == "pool-a"  # 主池在首位
-        assert "pool-b" in ids  # 溢出进入最便宜的同类池
+        assert ids[0] == "pool-a"  # primary pool comes first
+        assert "pool-b" in ids  # overflow goes into the cheapest same-type pool
         assert "shortfall" not in placement
         assert "not modeled" in placement["caveat"]
 
     def test_pool_with_slack_no_advisory(self):
-        # 8 卡 / tp2 = 4 副本容量，needs 3 → 池没打满，无需拆分。
+        # 8 GPUs / tp2 = 4-replica capacity, needs 3 → the pool has slack, no
+        # split needed.
         cluster = ClusterSpec(
             gpu_pools=[_pool("pool-a", 8), _pool("pool-b", 8, cost=1.5)]
         )
@@ -91,7 +93,8 @@ class TestAssessMultiPoolPlacement:
         )
 
     def test_no_same_type_pool_no_advisory(self):
-        # 唯一的其他池是不同 GPU 类型：不能放进同一个 serving tier。
+        # The only other pool is a different GPU type: it cannot be placed in
+        # the same serving tier.
         cluster = ClusterSpec(
             gpu_pools=[
                 _pool("pool-a", 8),
@@ -115,8 +118,9 @@ class TestAssessMultiPoolPlacement:
         )
 
     def test_partial_absorbable_overflow_discloses_shortfall(self):
-        # pool-a: 8 卡 / tp2 = 4 容量；needs 7 → 溢出 3；pool-b 只有 1 副本容量
-        # （3 卡 // tp2 = 1）→ 剩余 2 副本无处可放，必须披露 shortfall 而非静默。
+        # pool-a: 8 GPUs / tp2 = 4 capacity; needs 7 → overflow of 3; pool-b has
+        # only 1 replica capacity (3 GPUs // tp2 = 1) → 2 remaining replicas
+        # have nowhere to go, so the shortfall must be disclosed, not hidden.
         cluster = ClusterSpec(
             gpu_pools=[_pool("pool-a", 8), _pool("pool-b", 3, cost=1.5)]
         )
@@ -127,7 +131,7 @@ class TestAssessMultiPoolPlacement:
         assert placement["shortfall"] == 2
 
     def test_needed_exactly_at_capacity_no_advisory(self):
-        # needs 4 = 容量 4：打满但无溢出，不产出建议。
+        # needs 4 = capacity 4: fully utilized but no overflow, no advisory.
         cluster = ClusterSpec(
             gpu_pools=[_pool("pool-a", 8), _pool("pool-b", 8, cost=1.5)]
         )

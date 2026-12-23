@@ -1,16 +1,25 @@
-"""随机（固定种子）属性测试：输出方案与闭环动作必须满足自身声明的硬约束.
+"""Randomized (fixed-seed) property tests: generated plans and closed-loop actions must satisfy their own declared hard constraints.
 
-逐条断言只能覆盖到写测试时想到的场景。这里用固定种子生成一组变异配置/遥测，
-统一检查几条对任何输入都必须成立的性质：
+Per-case assertions only cover scenarios the test author thought of. Here a
+fixed seed generates a set of mutated configs/telemetry, and several
+properties that must hold for any input are checked uniformly:
 
-- Plan：推荐与备选方案的 TTFT/ITL、单卡显存、容量余量、卡数（池容量与 GPU 预算）
-  都要真的在约束内——否则「可行方案」等于让人按错误容量下单。
-- Plan：方案启用的后端能力（KV dtype / TP / PP / 精度 / prefix cache / chunked
-  prefill）必须都在该后端自己的声明范围内，否则产物拿去启动会直接失败。
-- Reconcile：动作不得是空操作（改前改后相同）、扩容不得越过池容量与 GPU 预算、
-  副本/并发/TP 不得降到非法值、冷却期内不得重复产出动作。
-- Reconcile：「当前部署在可接受范围内」不得与遥测中的风险信号同时出现，也不得在
-  观测负载远超 plan 规划假设时出现——那份「可接受」只对被规划的那个负载成立。
+- Plan: the TTFT/ITL, per-GPU memory, capacity headroom, and GPU count
+  (pool capacity and GPU budget) of recommended and alternative plans must
+  genuinely be within constraints — otherwise "feasible plans" amount to
+  ordering hardware against wrong capacity.
+- Plan: the backend capabilities a plan enables (KV dtype / TP / PP /
+  precision / prefix cache / chunked prefill) must all be within the
+  selected backend's own declared ranges, otherwise deploying the artifact
+  will fail at startup.
+- Reconcile: actions must not be no-ops (same before/after values), scale-up
+  must not exceed pool capacity or the GPU budget, replicas/concurrency/TP
+  must not drop to illegal values, and no duplicate actions may be produced
+  during cooldown.
+- Reconcile: "current deployment is within acceptable parameters" must not
+  coexist with risk signals in the telemetry, nor appear when the observed
+  load far exceeds the plan's planning assumptions — that "acceptable"
+  verdict only holds for the planned load.
 """
 
 import json
@@ -32,7 +41,7 @@ EXAMPLE = (
     / "examples"
     / "scenario_1_customer_service"
 )
-# 固定种子：失败时可复现到具体那一组配置
+# Fixed seed: failures can be reproduced down to the exact config
 SEED = 20260620
 
 
@@ -94,7 +103,7 @@ def _mutated_configs(rng: random.Random, count: int):
 
 
 def test_generated_plans_respect_declared_constraints(tmp_path):
-    """回归: 推荐/备选方案必须真的满足报告里声明的 SLO、显存与卡数上限."""
+    """Regression: recommended/alternative plans must genuinely satisfy the SLO, memory, and GPU count limits stated in the report."""
     rng = random.Random(SEED)
     traffic = (EXAMPLE / "traffic.jsonl").read_text()
     profiles = str(EXAMPLE / "runtime_profiles.yaml")
@@ -119,11 +128,12 @@ def test_generated_plans_respect_declared_constraints(tmp_path):
                 write_output=False,
             )
         except InputLoadError:
-            # 变异后组合本身非法（整除/字段约束），与被测性质无关
+            # The mutated combination is itself invalid (divisibility/field
+            # constraints), unrelated to the properties under test
             continue
         except RuntimeError as error:
-            # 无解是合法结论，但必须是可解释的无解
-            assert str(error).startswith("无法生成任何可行部署方案")
+            # No solution is a legitimate conclusion, but it must be explainable
+            assert str(error).startswith("Cannot generate any feasible deployment plan")
             continue
 
         pools = {pool["id"]: pool for pool in cluster["gpu_pools"]}
@@ -151,17 +161,20 @@ def test_generated_plans_respect_declared_constraints(tmp_path):
             assert 0 < plan.confidence <= 1.0
             assert math.isfinite(plan.score)
 
-    # 变异配置里应有相当一部分能给出方案，否则断言等于没跑
+    # A decent share of the mutated configs should yield plans, otherwise the
+    # assertions are effectively not running
     assert checked >= 10
 
 
 def test_candidates_respect_backend_declared_capabilities(tmp_path):
-    """回归: 推荐/备选方案不得启用后端未声明的能力.
+    """Regression: recommended/alternative plans must not enable capabilities the backend does not declare.
 
-    KV dtype / TP / PP / 精度 / prefix cache / chunked prefill 都必须在**该方案自己
-    选中的后端**的声明范围内。这类越界不会在生成阶段抛异常，只会让运维把
-    deployment_plan.yaml 直接喂给 vLLM/SGLang 时启动失败（例如后端不支持 fp8 KV、
-    tp 不在 tp_values、pp 未实现）。
+    KV dtype / TP / PP / precision / prefix cache / chunked prefill must all be
+    within the declared ranges of **the backend the plan itself selects**. Such
+    out-of-range usage does not raise an exception during generation; it only
+    makes the operator's vLLM/SGLang fail to start when fed
+    deployment_plan.yaml (e.g. the backend does not support fp8 KV, tp is not
+    in tp_values, pp is unimplemented).
     """
     rng = random.Random(SEED + 1)
     traffic = (EXAMPLE / "traffic.jsonl").read_text()
@@ -171,7 +184,8 @@ def test_candidates_respect_backend_declared_capabilities(tmp_path):
     for index, (model, cluster, backends, slo) in enumerate(
         _mutated_configs(rng, 30)
     ):
-        # 在通用变异之上再收紧能力声明，专门制造「能力边界」场景
+        # On top of the generic mutations, tighten capability declarations to
+        # specifically create "capability boundary" scenarios
         for spec in backends["backends"].values():
             spec["supported_kv_cache_dtypes"] = rng.choice(
                 [["auto"], ["auto", "fp8"], ["fp8"]]
@@ -199,7 +213,7 @@ def test_candidates_respect_backend_declared_capabilities(tmp_path):
         except InputLoadError:
             continue
         except RuntimeError as error:
-            assert str(error).startswith("无法生成任何可行部署方案")
+            assert str(error).startswith("Cannot generate any feasible deployment plan")
             continue
 
         for plan in [result.recommended, *result.alternatives]:
@@ -211,11 +225,11 @@ def test_candidates_respect_backend_declared_capabilities(tmp_path):
             assert plan.kv_cache_dtype in spec["supported_kv_cache_dtypes"]
             if plan.enable_prefix_cache:
                 assert spec["features"]["prefix_cache"], (
-                    f"{plan.backend} 未声明 prefix_cache 却启用了"
+                    f"{plan.backend} enabled prefix_cache without declaring it"
                 )
             if plan.enable_chunked_prefill:
                 assert spec["features"]["chunked_prefill"], (
-                    f"{plan.backend} 未声明 chunked_prefill 却启用了"
+                    f"{plan.backend} enabled chunked_prefill without declaring it"
                 )
             checked += 1
 
@@ -256,7 +270,7 @@ def _telemetry_rows(
 
 
 def test_reconcile_actions_respect_limits_and_cooldown(tmp_path):
-    """回归: 动作不得空转/越界，冷却期内不得重复动作，健康声明不得与风险同屏."""
+    """Regression: actions must not be no-ops/out-of-range, no duplicate actions during cooldown, and healthy verdicts must not coexist with risks."""
     plan_dir = tmp_path / "plan"
     plan_workflow(
         model_path=str(EXAMPLE / "model.yaml"),
@@ -305,7 +319,7 @@ def test_reconcile_actions_respect_limits_and_cooldown(tmp_path):
         )
 
         for action in result.actions:
-            assert action.from_value != action.to_value, f"空操作动作: {action}"
+            assert action.from_value != action.to_value, f"no-op action: {action}"
             if action.action == "scale_replicas":
                 target = int(action.to_value)
                 assert target >= 1
@@ -318,21 +332,23 @@ def test_reconcile_actions_respect_limits_and_cooldown(tmp_path):
                     )
                     assert needed <= slo["maximum_gpu_count"]
             if action.action == "adjust_max_num_seqs":
-                # 降批量不得低于规划器下限：规划器不会产出更小的配置，否则下一轮
-                # plan 会把它抬回去，形成震荡
+                # Batch reduction must not go below the planner's floor: the
+                # planner never emits smaller configs, otherwise the next plan
+                # round would bump it back up, creating oscillation
                 assert int(action.to_value) >= MIN_MAX_NUM_SEQS
             if action.action == "change_tp":
                 assert int(action.to_value) >= 1
                 assert int(action.from_value) % int(action.to_value) == 0
 
         report = (out / "decision_log.md").read_text()
-        # plan 输入的时效性：本轮 telemetry 固定 12.5 req/s，而 plan 是按 EXAMPLE
-        # traffic 的峰值（0.5 req/s）选型的——25 倍差距下，「No action needed /
-        # within acceptable parameters」描述的是另一个（小得多的）负载，不成立。
+        # Freshness of the plan input: this round's telemetry is fixed at
+        # 12.5 req/s while the plan was sized for EXAMPLE traffic's peak
+        # (0.5 req/s) — at a 25x gap, "No action needed / within acceptable
+        # parameters" describes a much smaller load and cannot hold.
         beyond_plan = _TELEMETRY_RPS > LOAD_BEYOND_PLAN_FACTOR * plan[
             "planned_peak_rps"
         ]
-        assert beyond_plan, "前提变了：telemetry 速率须明显超出 plan 的规划峰值"
+        assert beyond_plan, "premise changed: telemetry rate must clearly exceed the plan's planned peak"
         benign = (
             oom == 0
             and kv <= 0.90
@@ -344,12 +360,13 @@ def test_reconcile_actions_respect_limits_and_cooldown(tmp_path):
         )
         if "within acceptable parameters" in report:
             assert benign, (
-                "把风险信号报成健康: "
+                "risk signals reported as healthy: "
                 f"windows={windows} ttft={ttft} itl={itl} err={error_rate} "
                 f"kv={kv} util={utilization} oom={oom} beyond_plan={beyond_plan}"
             )
 
-        # 冷却期：同一遥测立刻重跑一次，不得再次产出动作
+        # Cooldown: re-running the same telemetry immediately must not produce
+        # actions again
         replay = tmp_path / f"reconcile{trial}_replay"
         replay.mkdir()
         state = out / "reconcile_state.json"
@@ -362,7 +379,7 @@ def test_reconcile_actions_respect_limits_and_cooldown(tmp_path):
             slo_path=str(EXAMPLE / "slo.yaml"),
         )
         if result.actions:
-            assert not again.actions, "冷却期内重复产出动作"
+            assert not again.actions, "duplicate actions produced during cooldown"
 
 
 if __name__ == "__main__":  # pragma: no cover

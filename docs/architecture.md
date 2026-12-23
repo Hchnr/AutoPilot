@@ -1,47 +1,47 @@
-# 系统架构
+# System Architecture
 
-## 概览
+## Overview
 
-AutoPilot 由一系列可组合的模块组成，每个模块职责单一：
+AutoPilot is composed of a set of composable modules, each with a single responsibility:
 
 ```
 src/autopilot/
-├── cli.py                     # Click CLI — 解析参数，调用 orchestrator
-├── orchestrator.py            # 串联各模块完成 plan/reconcile 流程
-├── loader.py                  # 将 YAML/JSONL 反序列化为 Pydantic 模型
-├── models/                    # Pydantic v2 数据契约
-│   ├── model_spec.py          # 大模型架构定义
-│   ├── cluster.py             # GPU 资源池规格
-│   ├── backend.py             # 推理后端能力定义
-│   ├── traffic.py             # 请求级流量记录 + WorkloadSummary
-│   ├── profile.py             # 运行画像
-│   ├── slo.py                 # SLO 目标与约束
-│   ├── plan.py                # 部署方案 + PlanResult
-│   └── telemetry.py           # 运行时指标 + ReconcileAction/Result
+├── cli.py                     # Click CLI — parses arguments, invokes the orchestrator
+├── orchestrator.py            # Chains modules to complete the plan/reconcile workflows
+├── loader.py                  # Deserializes YAML/JSONL into Pydantic models
+├── models/                    # Pydantic v2 data contracts
+│   ├── model_spec.py          # Large model architecture definitions
+│   ├── cluster.py             # GPU resource pool specs
+│   ├── backend.py             # Inference backend capability definitions
+│   ├── traffic.py             # Per-request traffic records + WorkloadSummary
+│   ├── profile.py             # Runtime profiles
+│   ├── slo.py                 # SLO objectives and constraints
+│   ├── plan.py                # Deployment plan + PlanResult
+│   └── telemetry.py           # Runtime metrics + ReconcileAction/Result
 ├── analyzer/
-│   └── workload.py            # 流量 → WorkloadSummary
+│   └── workload.py            # Traffic → WorkloadSummary
 ├── estimator/
-│   ├── memory.py              # 架构 → GPU 显存需求
-│   └── profile_lookup.py      # 配置 → 延迟估算（含多级降级）
+│   ├── memory.py              # Architecture → GPU memory requirements
+│   └── profile_lookup.py      # Configuration → latency estimates (with multi-level fallback)
 ├── planner/
-│   ├── candidate_generator.py # 搜索空间穷举 + 剪枝
-│   └── scorer.py              # 多目标评分排序
+│   ├── candidate_generator.py # Exhaustive search of the space + pruning
+│   └── scorer.py              # Multi-objective scoring and ranking
 ├── reconciler/
-│   ├── analyzer.py            # Telemetry → 趋势摘要
-│   ├── decision_engine.py     # 趋势 → 调整操作
-│   ├── safeguards.py          # 防震荡控制
-│   └── state.py               # 跨周期状态持久化（cooldown 窗口）
+│   ├── analyzer.py            # Telemetry → trend summary
+│   ├── decision_engine.py     # Trends → adjustment actions
+│   ├── safeguards.py          # Oscillation prevention controls
+│   └── state.py               # Cross-cycle state persistence (cooldown windows)
 └── reporter/
     ├── plan_reporter.py       # PlanResult → decision_report.md
     └── reconcile_reporter.py  # ReconcileResult → decision_log.md
 ```
 
-## 数据流 — Plan
+## Data Flow — Plan
 
 ```
 model.yaml ─────────┐
 cluster.yaml ───────┤
-backends.yaml ──────┤──→ loader.py ──→ 类型化模型
+backends.yaml ──────┤──→ loader.py ──→ typed models
 traffic.jsonl ──────┤                      │
 profiles.yaml ──────┤                      ▼
 slo.yaml ───────────┘              orchestrator.plan_workflow()
@@ -58,7 +58,7 @@ slo.yaml ───────────┘              orchestrator.plan_wor
                               scorer.score_and_rank()
                                            │
                                            ▼
-                              PlanResult（推荐方案 + 备选方案）
+                              PlanResult (recommended plan + alternatives)
                                            │
                                            ▼
                               reporter → deployment_plan.yaml
@@ -66,11 +66,11 @@ slo.yaml ───────────┘              orchestrator.plan_wor
                                         → decision_report.md
 ```
 
-## 数据流 — Reconcile
+## Data Flow — Reconcile
 
 ```
 deployment_plan.yaml ──┐
-telemetry.jsonl ───────┘──→ loader.py ──→ 类型化模型
+telemetry.jsonl ───────┘──→ loader.py ──→ typed models
                                               │
                                               ▼
                                    orchestrator.reconcile_workflow()
@@ -84,17 +84,17 @@ telemetry.jsonl ───────┘──→ loader.py ──→ 类型化�
                                     safeguards.is_allowed()
                                                │
                                                ▼
-                                    ReconcileResult（操作列表）
+                                    ReconcileResult (action list)
                                                │
                                                ▼
                                     reporter → actions.json
                                              → decision_log.md
 ```
 
-## 设计原则
+## Design Principles
 
-1. **类型化契约** — 模块间所有数据通过 Pydantic 模型传递，带验证规则
-2. **确定性** — 相同输入始终产生相同输出（评分无随机性）
-3. **显式置信度** — 每个估算值携带置信度分数（0-1），标明数据质量
-4. **安全降级** — Profile 数据缺失时使用保守估算并标注低置信度
-5. **关注点分离** — Plan 阶段纯离线；Reconcile 阶段纯反应式；共享模型但不共享状态
+1. **Typed contracts** — all data passed between modules goes through Pydantic models with validation rules
+2. **Determinism** — identical inputs always produce identical outputs (no randomness in scoring)
+3. **Explicit confidence** — every estimate carries a confidence score (0-1) that states data quality
+4. **Safe degradation** — when profile data is missing, conservative estimates are used and flagged with low confidence
+5. **Separation of concerns** — the Plan phase is purely offline; the Reconcile phase is purely reactive; models are shared but state is not

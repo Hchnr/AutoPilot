@@ -1,4 +1,4 @@
-"""流量数据结构."""
+"""Traffic data structures."""
 
 from typing import Literal
 
@@ -6,24 +6,30 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from autopilot.models.base import StrictInputModel
 
-# 请求优先级：仅这三类参与 workload 分析（interactive 计入延迟敏感）
+# Request priorities: only these three take part in workload analysis
+# (interactive counts as latency-sensitive)
 Priority = Literal["interactive", "batch", "background"]
 
 
 class TrafficRecord(StrictInputModel):
-    """单条流量记录.
+    """A single traffic record.
 
-    token 数为非负整数：负数会污染百分位/均值与并发估算，故在加载边界拒绝。
-    priority 限定为已知枚举：拼写错误（如 "interactiv"）会静默丢失延迟敏感
-    计数，导致 workload 分类与 SLO 权重偏差，故在加载边界拒绝。
+    Token counts are non-negative integers: negative values pollute
+    percentiles/means and concurrency estimation, so they are rejected at
+    the load boundary. `priority` is restricted to the known enum: a typo
+    (e.g. "interactiv") would silently drop latency-sensitive counts and
+    skew workload classification and SLO weights, hence rejection at the
+    load boundary.
 
-    禁止未知字段：字段名拼写偏差（如 ``prority``）会被静默忽略并回退到默认
-    的 ``interactive``，悄悄把 batch 请求当作延迟敏感，抬高延迟权重。
+    Unknown fields are forbidden: a field-name typo (e.g. ``prority``)
+    would be silently ignored and fall back to the default ``interactive``,
+    quietly treating batch requests as latency-sensitive and inflating the
+    latency weight.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    timestamp_ms: int  # 绝对时间 Unix 毫秒
+    timestamp_ms: int  # Absolute Unix time in milliseconds
     input_tokens: int = Field(ge=0)
     output_tokens: int = Field(ge=0)
     prefix_id: str | None = None
@@ -31,9 +37,9 @@ class TrafficRecord(StrictInputModel):
 
 
 class WorkloadSummary(BaseModel):
-    """Workload 分析结果."""
+    """Workload analysis results."""
 
-    # Token 长度分布
+    # Token length distribution
     input_tokens_p50: float
     input_tokens_p90: float
     input_tokens_p99: float
@@ -41,35 +47,42 @@ class WorkloadSummary(BaseModel):
     output_tokens_p90: float
     output_tokens_p99: float
 
-    # 请求速率
+    # Request rates
     avg_rps: float
     peak_rps: float
     burst_ratio: float  # peak / avg
-    # 观测跨度不足 1 秒（含跨度为 0，即所有记录同时间戳）时 RPS 无法测量，此时
-    # avg/peak 退化为「记录数 / 1 秒」的假设口径。报告必须据此声明假设，否则
-    # N 条同刻请求会被读成 N rps，而毫秒级跨度会把 2 条请求读成 2000 rps，
-    # 容量需求被严重高估（甚至直接判无解）。
+    # When the observed span is under 1 second (including a span of 0, i.e.
+    # all records share one timestamp), RPS cannot be measured, and avg/peak
+    # degrade to the "record count / 1 second" assumption. The report must
+    # declare this assumption accordingly, otherwise N same-instant requests
+    # would be read as N rps, and a millisecond-span with 2 requests would be
+    # read as 2000 rps, badly overestimating capacity needs (possibly even
+    # declaring unsolvable).
     rps_span_unknown: bool = False
 
-    # Prefix 复用
-    prefix_reuse_rate: float  # 1 - unique_prefixes / requests_with_prefix（越高复用越多）
+    # Prefix reuse
+    prefix_reuse_rate: float  # 1 - unique_prefixes / requests_with_prefix (higher = more reuse)
     total_requests: int
     requests_with_prefix: int
 
-    # 并发估算
+    # Concurrency estimation
     estimated_concurrency: float
-    # 峰值负载下的并发（同一 Little's law 系数，把 avg_rps 换成 peak_rps）。
-    # SLO 是对「每一个请求」的承诺，峰值时刻的请求同样要满足；而 estimated_concurrency
-    # 是平均速率下的并发，突发流量下两者相差 burst_ratio 倍。延迟/SLO 估算按这个值算
-    # （容量余量本来就用 peak_rps），否则同一份产物里两个指标用了不同负载口径。
-    # 默认 0 表示未知（旧产物/手工构造），消费方回退到 estimated_concurrency。
+    # Concurrency at peak load (same Little's law coefficient, replacing
+    # avg_rps with peak_rps). The SLO is a promise for "every request", and
+    # requests at peak times must be satisfied too; but estimated_concurrency
+    # is concurrency at the average rate, and under bursty traffic the two
+    # differ by burst_ratio. Latency/SLO estimation uses this value (capacity
+    # headroom already uses peak_rps), otherwise the same artifacts would use
+    # two different load conventions for two metrics. The default 0 means
+    # unknown (old artifacts/manually constructed); consumers fall back to
+    # estimated_concurrency.
     peak_concurrency: float = 0.0
 
-    # 分类
-    is_prefill_heavy: bool  # input_tokens 占比高
-    is_latency_sensitive: bool  # interactive 请求占比高
+    # Classification
+    is_prefill_heavy: bool  # input_tokens dominates
+    is_latency_sensitive: bool  # interactive requests dominate
 
-    # 时间模式
-    has_time_pattern: bool  # 是否有明显峰谷
+    # Temporal patterns
+    has_time_pattern: bool  # Whether there are clear peaks and valleys
     peak_window_rps: float = 0.0
     valley_window_rps: float = 0.0

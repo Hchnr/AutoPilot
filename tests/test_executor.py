@@ -122,7 +122,7 @@ def test_apply_rejects_invalid_action(tmp_path):
     out = tmp_path / "apply_out"
     with pytest.raises(ApplyError, match="not executable by apply"):
         apply_actions(plan, actions, out)
-    # 原子性：失败后 plan 与输出目录都不得被改动
+    # Atomicity: on failure, neither the plan nor the output directory may be modified
     assert yaml.safe_load(plan.read_text(encoding="utf-8"))["replicas"] == 1
     assert not out.exists()
 

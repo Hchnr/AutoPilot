@@ -1,4 +1,4 @@
-"""决策引擎 - 基于 Telemetry 分析生成调整操作."""
+"""Decision engine - generates adjustment actions from telemetry analysis."""
 
 import logging
 import math
@@ -23,50 +23,67 @@ from autopilot.reconciler.state import window_index
 
 logger = logging.getLogger(__name__)
 
-# fp8 KV 的每元素字节数；仅当现有 KV dtype 占用更多字节时切换才省显存
+# Per-element byte size of fp8 KV; switching only saves memory when the
+# existing KV dtype uses more bytes
 _FP8_KV_BYTES = KV_DTYPE_BYTES["fp8"]
 
 
-# 连续窗口确认数
+# Number of consecutive confirmation windows
 CONSECUTIVE_WINDOWS_SCALE_UP = 3
 CONSECUTIVE_WINDOWS_SCALE_DOWN = 5
 
-# OOM 的「仍然有效」窗口数：OOM 是瞬时事件，只按全程累计取和会让十几窗之前、
-# 早已恢复的一次 OOM 永久触发高风险的换池（需重启）建议，且报告不会说明它发生在
-# 什么时候。超过这个窗口数就不再据此改配置，但必须显式披露（见 oom_historical）。
+# "Still relevant" window count for OOM: OOM is a transient event; summing over
+# the whole run would let a single OOM from over a dozen windows ago -- long
+# since recovered -- permanently trigger a high-risk pool change (requires
+# restart), and the report would not say when it happened. Beyond this many
+# windows, no longer act on it, but it must be explicitly disclosed (see
+# oom_historical).
 RECENT_OOM_WINDOWS = 5
 
-# 阈值
+# Thresholds
 KV_CACHE_HIGH_THRESHOLD = 0.90
 KV_CACHE_CRITICAL_THRESHOLD = 0.95
 GPU_UTIL_LOW_THRESHOLD = 0.25
 GPU_UTIL_HIGH_THRESHOLD = 0.90
 
-# 错误率健康阈值：平均错误率超过此值即视为异常，即使延迟/SLO 指标正常。
-# 仅用于「不把异常误报为健康」，不自动产生配置操作——高错误率多源于应用层/
-# 上游故障，盲目改部署配置（扩容/降并发）可能加重故障，故交由人工排查。
+# Error-rate health threshold: an average error rate above this is considered
+# abnormal even when latency/SLO metrics look fine.
+# Only used for "not misreporting abnormal as healthy"; it does not produce
+# config actions on its own -- high error rates usually stem from
+# application-layer/upstream failures, and blindly changing the deployment
+# config (scale up / lower concurrency) may worsen the incident, so manual
+# investigation is left to the operator.
 ERROR_RATE_HEALTH_THRESHOLD = 0.05
 
-# 观测速率超过规划峰值多少倍时判定「负载已超出本方案的适用范围」。方案里的容量、
-# 延迟、副本数都是按规划 trace 的速率算的，2 倍以内仍属同一量级（可继续按延迟
-# 信号做扩缩容），超过即说明 plan 的输入已经过期。
+# How many times above the planned peak the observed rate must be to declare
+# "load is beyond this plan's applicable range". The plan's capacity, latency
+# and replica counts were all computed from the planned trace's rate; within
+# 2x it is still the same order of magnitude (latency signals can keep driving
+# scaling), beyond that the plan's inputs are stale.
 LOAD_BEYOND_PLAN_FACTOR = 2.0
 
-# 预测式扩容触发线：TTFT 进入 SLO 预算 80%-100% 区间且队列持续增长时提前建议
-# 扩容（置信度 0.65，低于任何反应式分支），把动作提前到违反之前。
+# Predictive scale-up trigger: when TTFT enters the 80%-100% SLO budget band
+# and the queue keeps growing, recommend scaling up early (confidence 0.65,
+# lower than any reactive branch), moving the action ahead of the violation.
 PREDICTIVE_SCALE_UP_TRIGGER_RATIO = 0.8
 
 
 def _above_ratio_threshold(value: float, threshold: float) -> bool:
-    """比值是否**明确**高于阈值（阈值上的浮点误差视为等值）.
+    """Whether the ratio is **clearly** above the threshold (floating-point
+    error at the threshold counts as equal).
 
-    多窗口均值经 ``sum(vals) / len(vals)`` 后可能比阈值高出一个浮点误差（例如
-    各窗同为 90.00000000000001% 时均值落在阈值浮点容差带内），而报告只印整数
-    百分比。若阈值比较用严格 ``>``，这类「看起来正好等于阈值」的输入会被判成
-    越线：KV 在 90% 上误触发切 fp8、50% 上被误判减半 TP 会溢出。更麻烦的是
-    求和精度随 Python 版本变化（3.12 起 ``sum`` 对浮点做补偿求和，3.11 为朴素
-    累加），同一份 telemetry 在 CI 两个版本上可能给出不同操作。因此所有比值
-    阈值比较都走这里，容差内视为等于阈值。
+    A multi-window mean computed via ``sum(vals) / len(vals)`` can exceed the
+    threshold by one float error (e.g. all windows at 90.00000000000001% put
+    the mean inside the threshold's floating-point tolerance band), while the
+    report only prints integer percentages. If the threshold comparison used a
+    strict ``>``, such "looks exactly equal to the threshold" inputs would be
+    judged over the line: KV at 90% would falsely trigger an fp8 switch, and at
+    50% would be misjudged that halving TP would overflow. Worse, summation
+    precision varies with the Python version (since 3.12 ``sum`` uses
+    compensated summation for floats, 3.11 uses naive accumulation), so the
+    same telemetry could yield different actions on the two CI versions.
+    Therefore all ratio threshold comparisons go through here; within
+    tolerance counts as equal to the threshold.
     """
     if math.isclose(value, threshold, rel_tol=1e-12, abs_tol=1e-15):
         return False
@@ -74,11 +91,14 @@ def _above_ratio_threshold(value: float, threshold: float) -> bool:
 
 
 def _below_ratio_threshold(value: float, threshold: float) -> bool:
-    """比值是否**明确**低于阈值（阈值上的浮点误差视为等值）.
+    """Whether the ratio is **clearly** below the threshold (floating-point
+    error at the threshold counts as equal).
 
-    与 ``_above_ratio_threshold`` 对称：低 GPU 利用率判据若用严格 ``<``，
-    0.24999999999999997（报告打印 25%）这类落在阈值浮点误差带内的样本会被
-    算成「低于 25%」，与报告显示的百分比自相矛盾，并可能误触发缩容。
+    Symmetric with ``_above_ratio_threshold``: with a strict ``<``, the low GPU
+    utilization criterion would classify a sample like 0.24999999999999997
+    (report prints 25%) that falls inside the threshold's floating-point error
+    band as "below 25%", contradicting the reported percentage and possibly
+    falsely triggering a scale-down.
     """
     if math.isclose(value, threshold, rel_tol=1e-12, abs_tol=1e-15):
         return False
@@ -86,12 +106,16 @@ def _below_ratio_threshold(value: float, threshold: float) -> bool:
 
 
 def _exceeds_latency_slo(value: float, limit: float) -> bool:
-    """观测延迟是否明确超过 SLO 上限（阈值上的浮点误差视为达标）.
+    """Whether the observed latency clearly exceeds the SLO limit (floating-point
+    error at the limit counts as compliant).
 
-    与规划器 ``scorer._within_limit`` 同一容差口径：上游 percentile/聚合导出的
-    P95 可能带着浮点噪声（如 800.0000000000001），报告按两位小数打印仍是
-    「800ms vs 800ms 上限」；严格 ``>`` 会把数学上恰等于预算的窗判成违反，
-    连续 3 窗后触发扩容/降批。两条延迟信号必须共用同一判据。
+    Uses the same tolerance convention as the planner's ``scorer._within_limit``:
+    P95 values derived from upstream percentiles/aggregation can carry
+    floating-point noise (e.g. 800.0000000000001); printed at two decimals the
+    report still says "800ms vs the 800ms limit"; a strict ``>`` would judge a
+    window mathematically exactly at budget as violating, and after 3
+    consecutive windows trigger scale-up/lower batch. Both latency signals must
+    share the same criterion.
     """
     if value <= limit:
         return False
@@ -99,13 +123,18 @@ def _exceeds_latency_slo(value: float, limit: float) -> bool:
 
 
 def _above_error_threshold(rate: float) -> bool:
-    """错误率是否**明确**超过健康阈值（浮点误差内等值视为未超过）.
+    """Whether the error rate is **clearly** above the health threshold (equality
+    within floating-point error counts as not exceeded).
 
-    ``error_rate_elevated``（均值口径）与 ``error_rate_rising``（最新窗口口径）
-    必须共用同一判据：一处用 ``isclose`` 容忍均值求和误差、另一处用严格 ``<=``
-    时，均值恰好落在阈值浮点误差带内的轮次（实测错误率 0.08/0.0/0.07，均值
-    0.05000000000000001、最新窗口 7%）会被两边同时判为不成立——均值不算偏高、
-    又不满足「均值未越线」，最新窗口的故障被静默成「在可接受范围内」。
+    ``error_rate_elevated`` (mean-based) and ``error_rate_rising`` (latest
+    window-based) must share the same criterion: if one uses ``isclose``
+    tolerance for the mean's summation error while the other uses strict
+    ``<=``, a cycle whose mean falls exactly inside the threshold's
+    floating-point error band (observed error rates 0.08/0.0/0.07, mean
+    0.05000000000000001, latest window 7%) would be judged failing on both
+    sides -- the mean doesn't count as elevated, yet it also doesn't satisfy
+    "mean not over the line", silently dismissing the latest window's failure
+    as "within acceptable range".
     """
     return _above_ratio_threshold(rate, ERROR_RATE_HEALTH_THRESHOLD)
 
@@ -113,11 +142,13 @@ def _above_error_threshold(rate: float) -> bool:
 def _predictive_scale_up_allowed(
     plan: DeploymentPlan, constraints: SloConstraints | None
 ) -> bool:
-    """预测式扩容的余卡检查：加 1 副本后总 GPU 是否仍在池容量/预算内.
+    """Spare-GPU check for predictive scale-up: whether total GPUs after adding
+    1 replica still fit within the pool capacity/budget.
 
-    与反应式 ``_append_scale_up`` 不同，预测分支**不允许**退化到
-    change_tp / change_gpu_pool（高风险重配置不应由低置信度的预测信号
-    触发）；池里没有余卡时只做披露，不产出动作。
+    Unlike the reactive ``_append_scale_up``, the predictive branch does
+    **not** fall back to change_tp / change_gpu_pool (high-risk reconfiguration
+    should not be triggered by a low-confidence predictive signal); when the
+    pool has no spare GPUs, only disclose -- no action.
     """
     gpus_per_replica = max(plan.tensor_parallel * plan.pipeline_parallel, 1)
     next_total = (plan.replicas + 1) * gpus_per_replica
@@ -131,12 +162,15 @@ def _predictive_scale_up_allowed(
 
 
 def is_error_rate_elevated(analysis: dict) -> bool:
-    """分析摘要中的平均错误率是否已高到不应声称「部署健康」.
+    """Whether the average error rate in the analysis summary is high enough that
+    the deployment should not be claimed "healthy".
 
-    均值经浮点求和/除法后可能与阈值相差 ~1e-17（例如 3 个精确 0.05 的窗口
-    平均出 0.05000000000000001），若直接用严格 > 比较，恰在阈值的错误率会被
-    伪触发为「Elevated error rate (5.0%)」——报告里的百分比与阈值相同，自相
-    矛盾。因此等值（在浮点误差内）视为未超过。
+    After floating-point summation/division the mean can differ from the
+    threshold by ~1e-17 (e.g. 3 windows of exactly 0.05 averaging to
+    0.05000000000000001); with a strict > comparison, an error rate exactly at
+    the threshold would falsely trigger "Elevated error rate (5.0%)" -- the
+    report's percentage equals the threshold, self-contradictory. Hence
+    equality (within floating-point error) counts as not exceeded.
     """
     return _above_error_threshold(
         float(analysis.get("errors", {}).get("avg_error_rate", 0.0))
@@ -144,17 +178,23 @@ def is_error_rate_elevated(analysis: dict) -> bool:
 
 
 def has_active_memory_pressure(analysis: dict) -> bool:
-    """本周期是否仍有显存压力（近期 OOM、KV 高位受限或最近窗口越线）.
+    """Whether there is still memory pressure this cycle (recent OOM, high
+    constrained KV, or the latest window over the line).
 
-    只看近期 OOM：累计 ``total_oom`` 包含早已恢复的历史 OOM（决策侧已标记
-    ``oom_historical`` 并明确「最近 5 个窗口无 OOM、本次不据此改配置」）。若这里
-    仍用 ``total_oom > 0``，同一份报告会一边说近期无 OOM，一边在低利用率提示里
-    写「本周期存在显存压力（OOM 或 KV 接近上限）」。报告与 CLI 必须共用这一判据，
-    避免两处分叉。
+    Only look at recent OOMs: the cumulative ``total_oom`` includes historical
+    OOMs long since recovered (the decision side already flags
+    ``oom_historical`` and explicitly says "no OOM in the last 5 windows, not
+    acting on it this time"). If this still used ``total_oom > 0``, the same
+    report would say "no recent OOM" on one hand and, in the low-utilization
+    note, "this cycle has memory pressure (OOM or KV near limit)" on the other.
+    The report and CLI must share this criterion to avoid diverging in two
+    places.
 
-    最近窗口刚越过 KV 高水位（``kv_high_rising``）同样属于显存压力：此时报告
-    会提示「盯住后续窗口，必要时降低 max_num_seqs 或换更大显存的池」，若低利用
-    提示仍建议「换更小更便宜的池」，同一屏又出现方向相反的换池建议。
+    The latest window just crossing the KV high watermark (``kv_high_rising``)
+    also counts as memory pressure: the report will then advise "watch
+    subsequent windows, lower max_num_seqs or move to a larger-memory pool if
+    needed"; if the low-utilization note still suggests "move to a smaller,
+    cheaper pool", the same screen shows opposite pool-change advice.
     """
     recent_oom = bool(analysis.get("errors", {}).get("total_oom", 0)) and not (
         analysis.get("oom_historical")
@@ -183,27 +223,32 @@ def decide_actions(
     constraints: SloConstraints | None = None,
     safeguard: SafeguardEngine | None = None,
 ) -> list[ReconcileAction]:
-    """根据 Telemetry 分析结果决策操作.
+    """Decide actions from the telemetry analysis results.
 
-    决策逻辑:
-    1. 收集全部触发信号
-    2. 按显式优先级排序（OOM > KV 临界 > SLO 违反 > KV 偏高 > GPU 低利用）
-    3. 取优先级最高且通过守卫的操作
+    Decision logic:
+    1. Collect all trigger signals
+    2. Sort by explicit priority (OOM > KV critical > SLO violation > KV high > GPU low utilization)
+    3. Take the highest-priority action that passes the guards
 
-    每次周期只输出一个操作。
+    Only one action is emitted per cycle.
 
     Args:
-        constraints: SLO 约束，用于推导 TTFT/ITL 阈值；缺省时使用内置保守默认值。
-        safeguard: 防震荡守卫；缺省时新建（无跨周期状态）。
+        constraints: SLO constraints used to derive TTFT/ITL thresholds; built-in
+            conservative defaults are used when absent.
+        safeguard: Anti-flapping guard; a new one is created when absent (no
+            cross-cycle state).
 
-    存在风险信号但无自动可执行手段时（KV dtype 已是最低占用、副本数已为 1），
-    会在 ``analysis`` 中写入 ``kv_high_unactionable`` / ``low_util_unactionable``
-    标记，供输出层如实提示而非误报部署健康。
+    When risk signals exist but no automatable means is available (KV dtype
+    already at lowest footprint, replica count already 1), the
+    ``kv_high_unactionable`` / ``low_util_unactionable`` flags are written into
+    ``analysis`` so the output layer can report honestly instead of falsely
+    claiming deployment health.
     """
     if not telemetry or analysis.get("status") == "no_data":
         return []
 
-    # 同一窗口的重复行先去重：连续窗口确认按窗口计数，重复行不能凑数。
+    # Dedupe repeated rows within the same window first: consecutive-window
+    # confirmation counts by window, repeated rows must not pad the count.
     telemetry, _ = dedupe_same_window(telemetry)
 
     if safeguard is None:
@@ -212,10 +257,12 @@ def decide_actions(
     ttft_slo = constraints.p95_ttft_ms if constraints else DEFAULT_P95_TTFT_MS
     itl_slo = constraints.p95_itl_ms if constraints else DEFAULT_P95_ITL_MS
 
-    # --- 计算各信号 ---
-    # 「连续窗口」必须是时间上相邻的窗口：telemetry 中间若缺了若干窗口（采集
-    # 中断/导出漏行），把首尾相邻的记录当成连续窗口会高估证据时长（例如隔了
-    # 3 小时的 2 条记录 + 1 条记录被算成「持续违反 15 分钟」）。
+    # --- Compute each signal ---
+    # "Consecutive windows" must be temporally adjacent windows: if telemetry is
+    # missing windows in the middle (collection outage / dropped export lines),
+    # treating list-adjacent records as consecutive windows overestimates the
+    # evidence duration (e.g. 2 records 3 hours apart plus 1 record counted as
+    # "15 minutes of sustained violation").
     windows = [window_index(r.timestamp) for r in telemetry]
     ttft_violations = _trailing_streak(
         windows,
@@ -229,22 +276,30 @@ def decide_actions(
     )
     kv_utils = [r.kv_cache_utilization for r in telemetry]
     avg_kv = sum(kv_utils) / len(kv_utils)
-    # 临界判据看「最近一个窗口」而不是全程均值：KV 从 55% 一路爬到 98% 时均值只有
-    # 62%，均值口径恰好把最该处置的当下状态平均掉——不产生任何动作，而报告的
-    # max 同屏印着 98%，读者只会认为系统漏判了一个即将 OOM 的窗口。预防性的
-    # 「持续偏高 → 换 fp8」仍用均值，因为那条要看的是长期占用而非此刻。
+    # The critical criterion looks at "the latest window" rather than the
+    # all-time mean: when KV climbs from 55% to 98%, the mean is only 62% -- the
+    # mean-based view averages away exactly the present state that most needs
+    # action, producing no action, while the report's max prints 98% on the same
+    # screen; readers would only conclude the system missed an impending OOM
+    # window. The preventive "sustained high -> switch to fp8" still uses the
+    # mean, because that one cares about long-term occupancy, not this instant.
     gpu_utils = [r.gpu_utilization for r in telemetry]
     consecutive_low = _trailing_streak(
         windows, gpu_utils, lambda v: _below_ratio_threshold(v, GPU_UTIL_LOW_THRESHOLD)
     )
     total_oom = sum(r.oom_count for r in telemetry)
-    # OOM 是瞬时事件：只有最近窗口内的 OOM 才值得现在改配置。全程累计会让十几窗
-    # 之前、之后一直平稳的一次 OOM 永久触发换池建议（risk=high，需重启），而报告
-    # 只写「OOM events: 2」不写发生在第几窗，读者无法判断该不该执行。
-    # 「最近 N 个窗口」按窗口序号算，不能按「最后 N 行记录」算：telemetry 允许缺窗
-    # （采集中断 / 导出漏行），按行数会把缺窗的间隔抹掉——实测一次 OOM 之后缺了
-    # 46 个窗口、紧跟 2 个干净窗口，仍被判成「2 events in the last 5 windows」，
-    # 触发一次要重启的换池；反向（OOM 之前缺窗）又会把间隔算进「最近窗口」。
+    # OOM is a transient event: only OOMs within the recent windows justify
+    # changing config now. Cumulative totals would let a single OOM from over a
+    # dozen windows ago -- steady ever after -- permanently trigger a pool-change
+    # suggestion (risk=high, requires restart), while the report only writes
+    # "OOM events: 2" without saying which window, leaving readers unable to
+    # judge whether to execute it. "The last N windows" must be counted by
+    # window index, not by "the last N rows": telemetry allows missing windows
+    # (collection outage / dropped export lines); counting rows erases the gaps
+    # -- observed: after one OOM, 46 windows missing followed by 2 clean windows
+    # was still judged "2 events in the last 5 windows", triggering a restart-
+    # requiring pool change; the reverse (gaps before the OOM) would also count
+    # the gap into "recent windows".
     current_window = windows[-1]
     recent_oom = [
         (record.oom_count, window)
@@ -252,14 +307,17 @@ def decide_actions(
         if record.oom_count > 0 and current_window - window < RECENT_OOM_WINDOWS
     ]
     oom_recent = sum(count for count, _ in recent_oom)
-    # 数据实际覆盖的窗口数可能小于 RECENT_OOM_WINDOWS（采集刚上线 / 中间缺窗），
-    # 此时不能说「最近 5 个窗口」，只能声明真正连续观测到的那几个：缺口之前的记录
-    # 不属于「最近窗口」。
+    # The number of windows actually covered by the data may be less than
+    # RECENT_OOM_WINDOWS (collection just started / gaps in the middle); in that
+    # case don't claim "the last 5 windows" -- only declare the windows truly
+    # observed consecutively: records before the gap are not "recent windows".
     covered_windows = min(RECENT_OOM_WINDOWS, _trailing_window_span(windows))
-    # 但「最近 N 窗内有 OOM」的 N 必须覆盖到实际计入的 OOM 所在窗口：例如
-    # 窗口 16 有一次 OOM、窗口 20 干净且中间缺窗时，连续观测尾部只有 1 窗，
-    # 沿用它会写「1 event in the last 1 window」，而最后 1 窗其实是干净的。
-    # 按计入的 OOM 最早窗口拉长到 current - earliest + 1（封顶 5）。
+    # But the N in "OOM within the last N windows" must cover the windows of the
+    # OOMs actually counted: e.g. an OOM in window 16 and window 20 clean with
+    # windows 17-19 missing -- the consecutively observed tail is only 1 window;
+    # going with it would write "1 event in the last 1 window", yet the last
+    # window is actually clean. Extend up to current - earliest + 1 (capped at 5)
+    # based on the earliest counted OOM window.
     if recent_oom:
         earliest_recent_oom_window = min(window for _, window in recent_oom)
         covered_windows = min(
@@ -277,19 +335,25 @@ def decide_actions(
         analysis["oom_historical"] = {
             "total_events": total_oom,
             "windows_since_last_oom": windows_since_last_oom,
-            # 「最近 N 窗没有 OOM」只能声明真正被观测覆盖的窗口数：与上方
-            # oom_recent_phrase 同一口径。缺窗时 gap 里的窗口未知，不能拿距上次
-            # OOM 的窗口数充当「已核查的窗口数」——实测 14:00/14:05/14:10(OOM=2)/
-            # 18:00/18:05 会写成「最近 5 个窗口没有 OOM」，而缺窗后只观测到 2 窗。
+            # "No OOM in the last N windows" can only declare the number of
+            # windows actually covered by observation: same convention as
+            # oom_recent_phrase above. With gaps, the windows inside the gap are
+            # unknown and the window count since the last OOM must not stand in
+            # for "windows actually checked" -- observed: 14:00/14:05/14:10
+            # (OOM=2)/18:00/18:05 would be written as "no OOM in the last 5
+            # windows", though only 2 windows were observed after the gap.
             "recent_window_count": covered_windows,
         }
-    # 队列深度趋势：持续增长佐证拥塞，用于提升扩容置信度
+    # Queue depth trend: sustained growth corroborates congestion and boosts
+    # scale-up confidence
     queue_trend = analysis.get("queue_depth", {}).get("trend", "stable")
 
-    # 观测流量 vs 规划假设：plan 的容量/延迟/副本数是按 traffic.jsonl 的速率算的。
-    # 若 telemetry 的请求速率已远超规划峰值，本次 SLO 违反说明的是「plan 的输入
-    # 过期」，而不是「这套配置只差几个副本」——按后者处理会得出一个基于错误前提
-    # 的扩容结论，所以必须显式暴露。
+    # Observed traffic vs planning assumptions: the plan's capacity/latency/
+    # replica counts were computed from traffic.jsonl's rate. If telemetry's
+    # request rate far exceeds the planned peak, this SLO violation means "the
+    # plan's inputs are stale", not "this config is just a few replicas short" --
+    # handling it as the latter yields a scale-up conclusion based on a wrong
+    # premise, so it must be explicitly exposed.
     planned_peak_rps = plan.planned_peak_rps
     observed_peak_rps = max((r.request_rate for r in telemetry), default=0.0)
     if planned_peak_rps and _above_ratio_threshold(
@@ -302,11 +366,15 @@ def decide_actions(
             "ratio": observed_peak_rps / planned_peak_rps,
         }
 
-    # 错误率与 KV 一样存在「均值把当下平均掉」的问题：健康判据看全程均值是对的
-    # （一次抖动不该长期挂着警报），但最新窗口已 60% 请求失败时，19 个干净窗口
-    # 会把均值压到 3%——产物只印「error rate: 0.0300」并给出「当前部署在可接受
-    # 范围内」，此刻正在发生的故障被历史数据平均成了健康。这里只补披露，不据此
-    # 产生配置动作（高错误率多来自应用层/上游，盲目改部署会加重故障）。
+    # Error rates share KV's "the mean averages away the present" problem: the
+    # health criterion rightly looks at the all-time mean (one blip shouldn't
+    # keep an alarm hanging forever), but when the latest window has 60% of
+    # requests failing, 19 clean windows press the mean to 3% -- the artifact
+    # only prints "error rate: 0.0300" and claims "the deployment is within
+    # acceptable range", averaging an ongoing failure into health with history.
+    # Here we only add disclosure, no config action (high error rates usually
+    # come from the application layer/upstream; blindly changing the deployment
+    # worsens the incident).
     error_rates = [r.error_rate for r in telemetry]
     avg_error_rate = sum(error_rates) / len(error_rates)
     if (
@@ -323,21 +391,24 @@ def decide_actions(
             ),
         }
 
-    # --- 按优先级生成候选操作（文档约定的优先级顺序）---
+    # --- Generate candidate actions by priority (documented priority order) ---
     candidates: list[ReconcileAction] = []
     origins: list[str] = []
-    # 低负载缩容候选与其容量投影披露：只有这条候选真正被选中时，报告才能写
-    # 「上面的缩容会突破余量下限」；若更高优先级扩容被选中，同轮仍可能生成缩容
-    # 候选，此时把它写进报告会出现「建议扩容 2→3，同屏又说缩容 2→1 很危险」。
+    # The low-utilization scale-down candidate and its capacity-projection
+    # disclosure: only when this candidate is actually selected can the report
+    # say "the scale-down above would breach the headroom floor"; if a
+    # higher-priority scale-up is selected, a scale-down candidate may still be
+    # generated in the same cycle, and writing it into the report would produce
+    # "recommend scaling 2->3" alongside "scaling down 2->1 is dangerous".
     scale_down_candidate: ReconcileAction | None = None
     scale_down_shortfall: dict | None = None
 
     def _tag(origin: str) -> None:
-        """把自上次标记以来新追加的候选归到 origin 名下."""
+        """Attribute candidates newly appended since the last tag to ``origin``."""
         origins.extend([origin] * (len(candidates) - len(origins)))
 
     logger.debug(
-        "信号: oom=%d kv=%.2f ttft_viol=%d itl_viol=%d gpu_low=%d",
+        "signals: oom=%d kv=%.2f ttft_viol=%d itl_viol=%d gpu_low=%d",
         total_oom,
         avg_kv,
         ttft_violations,
@@ -345,15 +416,20 @@ def decide_actions(
         consecutive_low,
     )
 
-    # 1. OOM（安全关键，最高优先级）——但只认最近窗口内的 OOM：全程累计会让
-    #    17 个窗口之前、之后一直平稳的一次 OOM 一直触发换池（需重启）。
+    # 1. OOM (safety-critical, highest priority) -- but only OOMs within recent
+    #    windows count: cumulative totals would let a single OOM from 17 windows
+    #    ago -- steady ever after -- keep triggering a pool change (requires
+    #    restart).
     if oom_recent > 0:
-        # 下限必须与规划器一致（MIN_MAX_NUM_SEQS）：规划器永远不会产出更小的
-        # max_num_seqs，若这里降到 9，下一轮 plan 又会回到 ≥16，OOM→9→16→OOM
-        # 来回震荡；已经在下限时同样应升级为降 KV 精度/换池，而不是继续压并发。
+        # The floor must match the planner's (MIN_MAX_NUM_SEQS): the planner
+        # never produces a smaller max_num_seqs; if this dropped to 9, the next
+        # plan would bounce back to >=16, oscillating OOM->9->16->OOM; already
+        # at the floor, it should likewise escalate to lowering KV precision /
+        # changing pool instead of pushing concurrency further down.
         reduced = max(int(plan.max_num_seqs * 0.6), MIN_MAX_NUM_SEQS)
-        # 仅当确实能降低 max_num_seqs 时才产出操作；否则会产出无效甚至
-        # 提高并发的操作，反而加剧 OOM
+        # Only emit an action when max_num_seqs can actually be lowered;
+        # otherwise it would produce a no-op or even an action that raises
+        # concurrency, worsening the OOM
         if reduced < plan.max_num_seqs:
             candidates.append(
                 ReconcileAction(
@@ -369,9 +445,11 @@ def decide_actions(
                 )
             )
         else:
-            # 并发已在下限：不能降并发，也无法静默地什么都不做——否则报告会把
-            # 「正在发生 OOM」误报为「部署健康」。依次尝试更廉价的显存缓解手段，
-            # 仍不可行时升级为高风险换池建议（人工确认）。
+            # Concurrency already at the floor: cannot lower it, and silently
+            # doing nothing is not an option either -- otherwise the report
+            # would misreport "OOM happening now" as "deployment healthy". Try
+            # cheaper memory-relief means in turn, escalating to a high-risk
+            # pool-change suggestion (manual confirmation) when none is viable.
             candidates.append(
                 _memory_relief_action(
                     plan,
@@ -382,7 +460,7 @@ def decide_actions(
 
     _tag("oom")
 
-    # 2. KV Cache 临界（预防 OOM）
+    # 2. KV cache critical (OOM prevention)
     current_kv = kv_utils[-1]
     critical_reason = (
         "KV cache utilization critical ("
@@ -391,8 +469,9 @@ def decide_actions(
     )
     if _above_ratio_threshold(current_kv, KV_CACHE_CRITICAL_THRESHOLD):
         reduced = max(int(plan.max_num_seqs * 0.75), MIN_MAX_NUM_SEQS)
-        # 仅当确实能降低 max_num_seqs 时才产出操作，避免空操作独占冷却窗口；
-        # 无法降并发时同上，退化为显存缓解/换池建议。
+        # Only emit an action when max_num_seqs can actually be lowered, to
+        # avoid a no-op monopolizing the cooldown window; when concurrency
+        # cannot be lowered, fall back to memory relief / pool change as above.
         if reduced < plan.max_num_seqs:
             candidates.append(
                 ReconcileAction(
@@ -411,9 +490,11 @@ def decide_actions(
 
     _tag("kv_critical")
 
-    # 3. SLO 违反（用户可感知影响）
+    # 3. SLO violations (user-perceivable impact)
     if ttft_violations >= CONSECUTIVE_WINDOWS_SCALE_UP:
-        # 队列持续增长说明积压由到达率上升造成，扩容比降并发更能真正缓解
+        # A continuously growing queue means the backlog comes from rising
+        # arrival rate; scaling up relieves it more genuinely than lowering
+        # concurrency
         queue_growing = queue_trend == "increasing"
         if _can_adjust_batch(plan) and not queue_growing:
             candidates.append(
@@ -447,14 +528,19 @@ def decide_actions(
             )
         _tag("ttft")
     elif itl_violations >= CONSECUTIVE_WINDOWS_SCALE_UP:
-        # GPU 接近饱和 → 算力瓶颈，扩容；否则是单副本批处理过大拖慢 per-token
-        # 延迟，降低 max_num_seqs 更直接（与文档触发矩阵一致）。
-        # 判据只看**违反 ITL 的那几个窗口**：用全程 max 会把很久以前的一次尖峰
-        # （扩容前的预热突发、历史压测）永久算作「此刻算力饱和」，于是「降批次」
-        # 分支再也走不到，只能用加副本去治本来由批内排队造成的 per-token 延迟
-        # ——实测：8 个窗口里仅第 5 个窗口 GPU 95%、其余与最后 3 个违反窗口都是
-        # 45%，全程 max 口径给出 scale_replicas（副本 1→2，成本翻倍），
-        # 按违反窗口判定则应降 max_num_seqs。
+        # GPU near saturation -> compute bottleneck, scale up; otherwise the
+        # per-replica batch is too large and slows per-token latency, so
+        # lowering max_num_seqs is more direct (matches the documented trigger
+        # matrix). The criterion only looks at **the windows violating ITL**:
+        # using the all-time max would permanently count a long-past spike
+        # (warmup burst before a scale-up, historical load test) as "compute
+        # saturated right now", so the "lower batch" branch could never be
+        # reached, and adding replicas would be used to treat a per-token
+        # latency caused by intra-batch queuing -- observed: of 8 windows only
+        # the 5th had GPU at 95%, the rest and all last 3 violating windows at
+        # 45%; the all-time-max view yields scale_replicas (replicas 1->2,
+        # doubling cost), while judging by violating windows should lower
+        # max_num_seqs.
         gpu_saturated = _above_ratio_threshold(
             max(gpu_utils[-itl_violations:]), GPU_UTIL_HIGH_THRESHOLD
         )
@@ -483,23 +569,27 @@ def decide_actions(
             )
         _tag("itl")
 
-    # 3 与 4 之间不再需要额外的兜底标记：TTFT/ITL 两个分支各自 _tag，未触发时也没有
-    # 候选需要归位。
+    # No extra fallback tag is needed between 3 and 4: the TTFT/ITL branches
+    # each _tag, and when neither fires there is no candidate to attribute.
 
-    # 4. KV Cache 偏高（优化，切换 FP8）
-    # 仅当现有 KV dtype 每元素占用比 fp8 更多时才切换：
-    # - auto 跟随权重精度，fp8 权重下 auto≡fp8（空操作）
-    # - int8 与 fp8 同为 1 字节（空操作）
-    # - int4 仅 0.5 字节，切到 fp8 会翻倍占用（有害）
+    # 4. KV cache high (optimization, switch to FP8)
+    # Only switch when the existing KV dtype's per-element footprint exceeds fp8's:
+    # - auto follows the weight precision; with fp8 weights auto == fp8 (no-op)
+    # - int8 and fp8 are both 1 byte (no-op)
+    # - int4 is only 0.5 bytes; switching to fp8 doubles the footprint (harmful)
     current_kv_bytes = KV_DTYPE_BYTES.get(_effective_kv_dtype(plan), 2.0)
     if _above_ratio_threshold(avg_kv, KV_CACHE_HIGH_THRESHOLD):
         if current_kv_bytes > _FP8_KV_BYTES:
-            # 质量约束一致性：plan 侧候选生成会按 minimum_quality_retention 过滤
-            # fp8 KV 候选（权重精度 × 生效 KV dtype 的合并保持率），用户声明
-            # 0.999 时 planner 永远不会推荐 fp8 方案；若 reconcile 在 KV 偏高时
-            # 无视同一约束把 dtype 切到 fp8，就等于替用户接受了一个他已显式拒绝
-            # 的质量损失（fp8 权重/int8 权重下权重损失同样计入，不能只看 KV 系数）。
-            # 此处复用 planner 的合并保持率判定，被约束拦下时显式披露而非静默跳过。
+            # Quality-constraint consistency: plan-side candidate generation
+            # filters fp8 KV candidates by minimum_quality_retention (combined
+            # retention of weight precision x effective KV dtype); with a
+            # user-declared 0.999 the planner never recommends fp8 plans. If
+            # reconcile ignored the same constraint and switched dtype to fp8
+            # when KV is high, it would accept on the user's behalf a quality
+            # loss they explicitly rejected (weight loss under fp8/int8 weights
+            # counts too -- not just the KV factor). Reuse the planner's
+            # combined-retention check here; when blocked by the constraint,
+            # disclose explicitly rather than skipping silently.
             fp8_retention = combined_quality_retention(plan.precision, "fp8")
             min_quality = (
                 constraints.minimum_quality_retention
@@ -525,21 +615,26 @@ def decide_actions(
                     )
                 )
         else:
-            # 生效 KV dtype 已是最低占用（见上方判定），本轮无法再切 dtype。
-            # 「无自动缓解手段」的结论要等候选列表成型后再下（见下方统一置位），
-            # 因为降批量/扩容/换池同样是缓解手段。
+            # The effective KV dtype is already at the lowest footprint (see
+            # check above); dtype cannot be lowered further this cycle. The
+            # "no automated relief" conclusion must wait until the candidate
+            # list is formed (see the unified flag below), because lowering the
+            # batch / scaling up / changing pool are also relief means.
             pass
 
     _tag("kv_high")
 
-    # 5. GPU 低利用率（成本节省，最保守）
+    # 5. GPU low utilization (cost saving, most conservative)
     if consecutive_low >= CONSECUTIVE_WINDOWS_SCALE_DOWN:
-        # 缩容会把同样的并发压到更少的副本上，单副本 KV 占用约按
-        # replicas/(replicas-1) 放大（2→1 就是翻倍）。KV 已在高位时缩容等于把
-        # 「即将 OOM」变成「马上 OOM」——`_relieves_kv_pressure` 本来就写明
-        # 「缩容会抬高单卡占用，不能算作缓解」，不能一边这样判定、一边照旧缩容。
-        # 实测：副本 2、GPU 15% 持续 6 窗、KV 92%（dtype 已是 fp8）时，报告同时
-        # 给出 scale_replicas 2→1 (risk=low) 与「KV 92% 请人工评估扩容或换池」。
+        # Scaling down compresses the same concurrency onto fewer replicas;
+        # per-replica KV usage grows roughly by replicas/(replicas-1)
+        # (2->1 is a doubling). Scaling down while KV is already high turns
+        # "OOM imminent" into "OOM immediate" -- `_relieves_kv_pressure`
+        # already states "scale-down raises per-GPU usage and does not count as
+        # relief"; we cannot judge that and still scale down.
+        # Observed: replicas 2, GPU 15% for 6 windows, KV 92% (dtype already
+        # fp8) -- the report gave both scale_replicas 2->1 (risk=low) and
+        # "KV 92%, manually evaluate scaling up or changing pool".
         latency_action = any(origin in ("ttft", "itl") for origin in origins)
         scaling_up = latency_action or any(
             action.action == "scale_replicas"
@@ -564,16 +659,21 @@ def decide_actions(
                 confidence=0.70,
             )
             candidates.append(scale_down_candidate)
-            # 缩容同时也砍供给：同样的规划负载压到 replicas-1 个副本上，容量余量
-            # 按 headroom' = 1 − (1 − headroom) × replicas/(replicas−1) 塌陷。
-            # plan 能出世是因为 headroom ≥ minimum_capacity_headroom；缩到 1 个副本
-            # 后这条约束在同一份 traffic 下不再成立（0.21 → −0.58，等于规划峰值下
-            # 超载 1.58 倍），产物里却只有「risk=low / GPU 偏低，缩容省钱」。
-            # 不拦这条动作（负载确实低时省钱是对的），但必须把投影写出来。
-            # 旧 plan 的 estimated_capacity_headroom 默认 0 可能只是字段缺失；
-            # 但新生成的 plan 总会写入 planned_avg/peak_rps，此时 headroom=0 是
-            # 合法实测值（例如 minimum_capacity_headroom=0 且容量刚好打平），
-            # 缩容后投影必为负，不能因「0 不大于 0」跳过披露。
+            # Scale-down also cuts supply: the same planned load compressed onto
+            # replicas-1 replicas collapses headroom as
+            # headroom' = 1 - (1 - headroom) * replicas/(replicas-1).
+            # The plan exists because headroom >= minimum_capacity_headroom;
+            # after scaling to 1 replica that constraint no longer holds for the
+            # same traffic (0.21 -> -0.58, i.e. 1.58x overload at planned peak),
+            # yet the artifact only shows "risk=low / GPU low, scale down to
+            # save money". Don't block this action (saving money is right when
+            # load is genuinely low), but the projection must be written out.
+            # An old plan's estimated_capacity_headroom default of 0 may just be
+            # a missing field; but newly generated plans always write
+            # planned_avg/peak_rps, where headroom=0 is a legitimate measured
+            # value (e.g. minimum_capacity_headroom=0 with capacity exactly
+            # breaking even); the post-scale-down projection is then negative
+            # and disclosure must not be skipped because "0 is not > 0".
             has_headroom_estimate = plan.estimated_capacity_headroom > 0 or (
                 plan.planned_avg_rps is not None or plan.planned_peak_rps is not None
             )
@@ -591,13 +691,18 @@ def decide_actions(
                         "minimum_headroom": minimum_headroom,
                     }
         elif plan.replicas > 1 and not scaling_up:
-            # 成本信号成立，但缩容会把 KV 占用推到危险区：显式记录抑制原因与
-            # 投影占用（2→1、92% → 184%），供输出层说明「为什么这次不省钱」。
-            # 拦截条件取 latest 与 avg 任一越线，投影也必须基于两者较高者：
-            # 实测 10 窗里前 9 窗 KV 99%、最新一窗降到 40%（均值 93%）时仍因
-            # 均值越线而拦截，旧代码却拿最新 40% 投影成 80%——报告一边说
-            # 「越线导致不缩容」，一边给出 80% 的安全数字，读者无法理解为何
-            # 被拦（真实按均值投影是 186%）。
+            # The cost signal holds, but scale-down would push KV usage into the
+            # danger zone: explicitly record the suppression reason and the
+            # projected usage (2->1, 92% -> 184%) so the output layer can
+            # explain "why no savings this time". The blocking condition takes
+            # whichever of latest/avg crosses the line, and the projection must
+            # be based on the higher of the two: observed case -- of 10 windows
+            # the first 9 had KV at 99% and the latest dropped to 40% (mean
+            # 93%); the block still fired due to the mean crossing, yet the old
+            # code projected the latest 40% into 80% -- the report said "KV
+            # pressure prevented scale-down" while giving a safe-looking 80%,
+            # leaving readers unable to understand why it was blocked (the real
+            # mean-based projection is 186%).
             blocking_kv = max(kv_utils[-1], avg_kv)
             analysis["low_util_blocked_by_kv"] = {
                 "avg_kv": avg_kv,
@@ -607,28 +712,41 @@ def decide_actions(
                 "windows": consecutive_low,
             }
         elif plan.replicas == 1 and not scaling_up:
-            # 副本数已为 1，无法进一步缩容：同样是「有信号但不可执行」，
-            # 需显式标记供输出层如实提示人工评估，而非误报部署健康。
-            # 但若本轮已经因为延迟违反要**加副本**，再补一句「GPU 持续偏低、请换更
-            # 小的池省钱」就是同一份报告里的反向建议：实测副本 1、GPU 全程 15%、
-            # TTFT 连续违反时，CLI 同时打印「scale_replicas 1 -> 2」与「GPU 利用率
-            # 持续偏低…请人工评估更换更小的 GPU 池」，decision_log 的 Unresolved
-            # Signals 也照旧声明 not healthy，运维无法同时执行这两条。
+            # Replica count is already 1, cannot scale down further: another
+            # "signal present but not actionable" case; flag it explicitly so
+            # the output layer reports honestly and suggests manual evaluation,
+            # rather than misreporting deployment health.
+            # But if this cycle already wants to **add** replicas due to latency
+            # violations, adding "GPU persistently low, consider a smaller pool
+            # to save money" would be contradictory advice in the same report:
+            # observed with replicas 1, GPU 15% throughout and consecutive TTFT
+            # violations, the CLI printed both "scale_replicas 1 -> 2" and "GPU
+            # utilization persistently low... manually evaluate a smaller GPU
+            # pool", and the decision_log's Unresolved Signals still declared
+            # not healthy -- operators cannot execute both.
             analysis["low_util_unactionable"] = True
         elif scaling_up:
-            # 本轮有扩容方向信号（含延迟触发的换池/改 TP 回退），缩容候选被主动
-            # 抑制而非冷却拦下。若最终因冷却没有动作，pending_low_util_windows 仍会
-            # 披露低负载，输出层需要据此说明「缩容未同时提出」的原因，不能谎称
-            # 「所有候选（含缩容）都被冷却压制」——真实运行的候选列表里没有缩容。
+            # This cycle has a scale-up-direction signal (including
+            # latency-triggered pool change / TP fallback), so the scale-down
+            # candidate was actively suppressed rather than blocked by cooldown.
+            # If no action is ultimately taken due to cooldown,
+            # pending_low_util_windows still discloses the low load; the output
+            # layer must then explain why "scale-down was not proposed at the
+            # same time" and must not claim "all candidates (including
+            # scale-down) were suppressed by cooldown" -- the actually running
+            # candidate list contains no scale-down.
             analysis["low_util_deferred_for_scaling"] = True
 
     _tag("low_util")
 
-    # 预测式扩容（predictive scale-up）：反应式分支要等 TTFT/ITL 连续 3 窗违反
-    # 才动作，高峰爬坡期（延迟逼近但未违反 SLO、队列持续加深）会空转 2-3 个对账
-    # 周期。Dynamo Planner / llm-d 这类竞品都内置预测式扩缩容，AutoPilot 此前
-    # 只有反应式——这里补最低限度的前瞻：TTFT 进入 SLO 预算 80%-100% 区间且
-    # 队列持续增长时，产出低置信度的扩容建议，把动作提前到违反之前。
+    # Predictive scale-up: the reactive branches wait for 3 consecutive
+    # TTFT/ITL violation windows before acting, so during a ramp-up (latency
+    # approaching but not violating SLO, queue deepening) 2-3 reconcile cycles
+    # idle by. Competitors like Dynamo Planner / llm-d have built-in predictive
+    # scaling; AutoPilot previously had only reactive -- this adds a minimal
+    # forward look: when TTFT enters the 80%-100% SLO budget band and the queue
+    # keeps growing, emit a low-confidence scale-up suggestion, moving the
+    # action ahead of the violation.
     latest_ttft = telemetry[-1].p95_ttft_ms
     ttft_approaching = _above_ratio_threshold(
         latest_ttft, PREDICTIVE_SCALE_UP_TRIGGER_RATIO * ttft_slo
@@ -657,9 +775,11 @@ def decide_actions(
                 )
             )
         else:
-            # 池里没有余卡（或预算不允许）时，前瞻提示只能止步于披露：
-            # 硬推 scale_replicas 会产出一条执行不了的建议；change_tp /
-            # change_gpu_pool 这类高风险重配置不应由低置信度的预测信号触发。
+            # With no spare GPUs in the pool (or the budget disallowing it),
+            # the forward-looking hint can only stop at disclosure: forcing
+            # scale_replicas would produce an unexecutable suggestion;
+            # change_tp / change_gpu_pool are high-risk reconfigurations that
+            # should not be triggered by a low-confidence predictive signal.
             gpus_per_replica = max(
                 plan.tensor_parallel * plan.pipeline_parallel, 1
             )
@@ -673,30 +793,43 @@ def decide_actions(
             }
     _tag("predictive")
 
-    # 「KV 偏高但无自动缓解手段」必须等候选列表成型后再判定：只要本轮存在任何真正
-    # 降显存的建议（降批量 / 切更低占用 dtype / 扩容 / 换更大显存池），「没有任何
-    # 自动手段能降低显存压力」就是假话。此前该标记在候选生成阶段无条件置位，
-    # decision_log.md 会一边建议 max_num_seqs 128 → 96（降低 KV 占用），一边在
-    # Unresolved Signals 声称 no automated relief available、建议人工扩容。
+    # "KV high but no automated relief" must be judged only after the candidate
+    # list is formed: as long as this cycle contains any genuine memory-saving
+    # suggestion (lower batch / switch to a lower-footprint dtype / scale up /
+    # move to a larger-memory pool), "no automated means can reduce memory
+    # pressure" would be a lie. Previously this flag was set unconditionally
+    # during candidate generation; decision_log.md would recommend
+    # max_num_seqs 128 -> 96 (lowering KV usage) while claiming in Unresolved
+    # Signals that no automated relief was available and suggesting manual
+    # scale-up.
     if (
         _above_ratio_threshold(avg_kv, KV_CACHE_HIGH_THRESHOLD)
         and not any(_relieves_kv_pressure(a) for a in candidates)
-        # dtype 切换被质量约束拦下时，「生效 dtype 已是最低占用」这句话是假的：
-        # 实测 bf16 权重 + minimum_quality_retention 0.999 时终端连着印两行——
-        # 先写「生效的 KV dtype 已是最低占用，无自动可执行的缓解手段：请人工评估
-        # 扩容或换更大显存的池」，紧接着又写「切 fp8 被质量约束拦下」。真实原因
-        # 是那条约束（放宽即可减半 KV），而不是 dtype 没有更省的选项；前一句还会
-        # 把运维推向买卡。质量拦截已有专属披露键，不再重复置位本标记。
+        # When the dtype switch was blocked by the quality constraint, "the
+        # effective dtype is already at lowest footprint" is false: observed
+        # with bf16 weights + minimum_quality_retention 0.999 the terminal
+        # printed two lines in a row -- first "the effective KV dtype is
+        # already at its lowest-overhead option, no automated relief: manually
+        # evaluate scaling up or moving to a larger-memory pool", immediately
+        # followed by "the fp8 switch is blocked by the quality constraint".
+        # The real cause is that constraint (relaxing it would halve KV), not
+        # that no cheaper dtype exists; the first sentence would push operators
+        # toward buying GPUs. The quality block already has a dedicated
+        # disclosure key, so do not set this flag again.
         and "kv_dtype_quality_blocked" not in analysis
     ):
-        # 有风险信号但确实无自动可执行的缓解手段：不能静默吞掉，否则输出层会把
-        # 「KV 已 92%」误报为部署健康。
+        # Risk signals exist but there is genuinely no automated relief: must
+        # not be silently swallowed, otherwise the output layer would misreport
+        # "KV already at 92%" as deployment health.
         analysis["kv_high_unactionable"] = True
 
-    # 本部署在池里的占位与剩余额度。输出层多条「请人工扩容 / scale out」建议都要
-    # 先知道池里还剩几张卡：实测池容量 4 卡、plan 为 replicas=1 × TP4（正好占满）
-    # 时，报告同屏写着 `GPU Pool Capacity: 4 GPUs` 与「consider scaling out」，
-    # 而再开一个副本要 4 张卡，池里一张都没有。这里只补事实，判断留给输出层。
+    # This deployment's footprint and remaining headroom in the pool. Every
+    # "please scale out manually" suggestion in the output layer first needs to
+    # know how many GPUs remain: observed with a 4-GPU pool and plan
+    # replicas=1 x TP4 (exactly full), the report printed
+    # `GPU Pool Capacity: 4 GPUs` alongside "consider scaling out", while one
+    # more replica needs 4 GPUs -- none left. Here we only add the facts; the
+    # judgment is left to the output layer.
     if plan.gpu_pool_capacity is not None:
         used_gpus = plan.replicas * plan.tensor_parallel * plan.pipeline_parallel
         analysis["gpu_footprint"] = {
@@ -706,11 +839,14 @@ def decide_actions(
             "gpus_per_replica": plan.tensor_parallel * plan.pipeline_parallel,
         }
 
-    # 最近窗口刚越过高水位、但全程均值还没到：「持续偏高 → 换 fp8」那条看的是长期
-    # 占用，此刻不该据此改 dtype；可这不等于健康。实测 9 个窗口 KV 50%→92%（均值
-    # 70%）、延迟与 GPU 均正常时，报告一边印着「KV max=92%」，一边给出
-    # 「No action needed / 当前部署在可接受范围内」——把正在爬向临界值的窗口说成了
-    # 可接受状态。这里只补披露，不新增操作。
+    # The latest window just crossed the high watermark but the all-time mean
+    # hasn't: "sustained high -> switch to fp8" looks at long-term occupancy,
+    # so dtype should not be changed on this basis now; but that is not health.
+    # Observed: 9 windows of KV 50%->92% (mean 70%) with latency and GPU normal
+    # -- the report printed "KV max=92%" alongside "No action needed / the
+    # deployment is within acceptable range", describing a window climbing
+    # toward critical as an acceptable state. Here we only add disclosure, no
+    # new actions.
     if (
         _above_ratio_threshold(current_kv, KV_CACHE_HIGH_THRESHOLD)
         and not _above_ratio_threshold(avg_kv, KV_CACHE_HIGH_THRESHOLD)
@@ -720,8 +856,10 @@ def decide_actions(
             "latest_kv": current_kv,
             "avg_kv": avg_kv,
             "windows": len(kv_utils),
-            # 连续越线窗口数：1 个窗口与「已经连续 3 个窗口越线」的紧迫程度不同，
-            # 报告要能区分，不能只给一个「已越线」的布尔值。
+            # Number of consecutively over-line windows: 1 window differs in
+            # urgency from "already 3 consecutive windows over the line"; the
+            # report must distinguish them, not just give an "over the line"
+            # boolean.
             "windows_above_high": _trailing_streak(
                 windows,
                 kv_utils,
@@ -729,12 +867,14 @@ def decide_actions(
             ),
         }
 
-    # plan 自身的 GPU 占地可能已经越界：副本数 × TP × PP 超过池容量或 SLO 预算时，
-    # 后续所有「还能不能再扩」的判断都建立在一个不成立的基线上，而指标健康的轮次
-    # 会照旧输出「当前部署在可接受范围内」。实测 3 副本 × TP4 = 12 卡、池容量 8 卡、
-    # SLO 预算 8 卡、各项指标正常时，同一份产物里写着 Replicas: 3 与
-    # GPU Pool Capacity: 8 GPUs，结论却是「可接受」——两条陈述互相矛盾，且都不
-    # 提示 plan 需要修正。
+    # The plan's own GPU footprint may already be out of bounds: when
+    # replicas x TP x PP exceeds the pool capacity or SLO budget, every
+    # subsequent "can we scale further" judgment rests on a false baseline, and
+    # healthy-metric cycles would still output "the deployment is within
+    # acceptable range". Observed: 3 replicas x TP4 = 12 GPUs, pool capacity 8,
+    # SLO budget 8, all metrics normal -- the same artifact said Replicas: 3
+    # and GPU Pool Capacity: 8 GPUs with the conclusion "acceptable": two
+    # contradictory statements, neither hinting the plan needs fixing.
     gpus_per_replica = max(plan.tensor_parallel * plan.pipeline_parallel, 1)
     footprint = plan.replicas * gpus_per_replica
     plan_limits: list[tuple[str, int]] = []
@@ -753,13 +893,13 @@ def decide_actions(
                 "limit_value": limit_value,
             }
 
-    # --- 取优先级最高且被守卫允许的操作 ---
+    # --- Take the highest-priority action allowed by the guards ---
     for index, action in enumerate(candidates):
         if safeguard.is_allowed(action):
             if action is scale_down_candidate and scale_down_shortfall is not None:
                 analysis["scale_down_capacity_shortfall"] = scale_down_shortfall
             logger.info(
-                "决定执行操作: %s %s %s -> %s (risk=%s)",
+                "decided to execute action: %s %s %s -> %s (risk=%s)",
                 action.action,
                 action.field,
                 action.from_value,
@@ -778,11 +918,15 @@ def decide_actions(
             )
             return [action]
 
-    # 走到这里说明本次没有任何操作（含被守卫压制的情况）。若信号已出现但连续
-    # 窗口数未达确认阈值，必须如实标记「确认中」：把 2 个连续违反窗口报成「部署
-    # 在可接受范围内」，等于用未确认的风险冒充健康。已达阈值但动作被冷却/错误率
-    # 门禁压制的轮次同样写入——否则 streak 数只存在于被丢弃的 action.reason 里，
-    # 读者反而看不到违规已持续多久（与 1-2 窗场景的披露不对称）。
+    # Reaching here means no action this cycle (including guard suppression).
+    # If a signal has appeared but the consecutive window count hasn't reached
+    # the confirmation threshold, it must be honestly flagged as "confirming":
+    # reporting 2 consecutive violation windows as "the deployment is within
+    # acceptable range" passes unconfirmed risk off as health. Cycles where the
+    # threshold was reached but the action was suppressed by cooldown / the
+    # error-rate gate are written too -- otherwise the streak count only exists
+    # inside the discarded action.reason and readers can't see how long the
+    # violation has lasted (asymmetric with the 1-2 window disclosure).
     if ttft_violations > 0:
         analysis["pending_ttft_violations"] = ttft_violations
     if itl_violations > 0:
@@ -801,13 +945,17 @@ def decide_actions(
 def dedupe_same_window(
     telemetry: list[TelemetryRecord],
 ) -> tuple[list[TelemetryRecord], int]:
-    """把同一 5 分钟窗口内的多条记录合并为最新一条（输入已按真实时刻升序）.
+    """Merge multiple records within the same 5-minute window into the latest
+    one (input already sorted ascending by real time).
 
-    telemetry 每条记录代表一个 5 分钟窗口，扩容需 3 个连续窗口、缩容需 5 个连续
-    窗口。导出重试/重复采集会把同一窗口写成多行：若按行计数，一次观测就能凑满
-    「多个连续窗口」，绕过防震荡机制并给出错误的扩缩容建议。
+    Each telemetry record represents a 5-minute window; scale-up needs 3
+    consecutive windows, scale-down 5. Export retries / duplicate collection
+    write the same window as multiple rows: counting rows would let a single
+    observation fill "multiple consecutive windows", bypassing the anti-flap
+    mechanism and producing wrong scaling suggestions.
 
-    返回去重后的列表（保持窗口升序）与被合并的条数，供调用方如实披露。
+    Returns the deduped list (window order preserved) and the number of merged
+    rows, for honest disclosure by callers.
     """
     if not telemetry:
         return telemetry, 0
@@ -821,10 +969,12 @@ def dedupe_same_window(
 
 
 def _trailing_window_span(windows: list[int]) -> int:
-    """从末尾统计「时间上真正连续」的窗口数（步长 1，遇到缺窗即停）.
+    """Count from the end how many windows are "truly consecutive in time"
+    (step 1, stopping at the first gap).
 
-    与 ``_trailing_streak`` 同一个理由：列表里相邻的两行不一定是相邻窗口。缺口
-    白天那条记录不属于「最近窗口」，不能拿来充当观测覆盖。
+    Same rationale as ``_trailing_streak``: two adjacent rows in the list are
+    not necessarily adjacent windows. The record before a daytime gap is not a
+    "recent window" and cannot count as observation coverage.
     """
     span = 1
     for index in range(len(windows) - 1, 0, -1):
@@ -837,11 +987,14 @@ def _trailing_window_span(windows: list[int]) -> int:
 def _trailing_streak(
     windows: list[int], values: list[float], is_match: Callable[[float], bool]
 ) -> int:
-    """从末尾统计「连续的窗口」中满足条件的长度.
+    """Count from the end the length of the "consecutive windows" matching the
+    condition.
 
-    连续窗口必须是窗口序号相邻（步长 1）：telemetry 中间缺窗口（采集中断、导出
-    漏行）时，两侧记录在列表里相邻但时间上并不连续，按行计数会把间断的证据拼成
-    「持续 N 个窗口」，从而在证据不足时触发扩缩容。
+    Consecutive windows must have adjacent window indices (step 1): when
+    telemetry is missing windows in the middle (collection outage, dropped
+    export lines), records on either side are adjacent in the list but not
+    continuous in time; counting rows would stitch interrupted evidence into
+    "N sustained windows", triggering scaling on insufficient evidence.
     """
     count = 0
     previous_window: int | None = None
@@ -856,16 +1009,19 @@ def _trailing_streak(
 
 
 def _can_adjust_batch(plan: DeploymentPlan) -> bool:
-    """是否还有调整 batch 参数的空间."""
+    """Whether there is still room to adjust batch parameters."""
     return plan.max_num_seqs > 32
 
 
 def _addresses_latency(action: ReconcileAction) -> bool:
-    """该建议本身是否在缓解「排队延迟」这个信号.
+    """Whether the suggestion itself mitigates the "queuing delay" signal.
 
-    只按建议对并发/容量的作用方向判断，不看它由哪个分支产生：降批量与扩副本都会
-    减少单副本排队，能直接被当作延迟违反的处置；切 KV dtype、换池、升 TP/PP 与缩容
-    则不会缩短本轮的排队延迟（缩容还会进一步拉长）。
+    Judged only by the suggestion's direction of effect on concurrency/
+    capacity, not by which branch produced it: lowering the batch and adding
+    replicas both reduce per-replica queuing and can directly be treated as the
+    remedy for a latency violation; switching KV dtype, changing pool, raising
+    TP/PP and scaling down do not shorten this cycle's queuing delay
+    (scale-down lengthens it further).
     """
     if action.action == "adjust_max_num_seqs":
         return int(action.to_value) < int(action.from_value)
@@ -885,21 +1041,30 @@ def _record_latency_breach(
     ttft_slo: float,
     itl_slo: float,
 ) -> None:
-    """记录「延迟违反已确认，但本轮动作不是为它选档的」这一事实.
+    """Record the fact that "a latency violation was confirmed, but this cycle's
+    action was not chosen for it".
 
-    延迟违反的 streak 只写在候选动作的 reason 里。当本轮动作由别的信号产生时
-    （OOM 触底后只能切 KV dtype／换池、KV 临界只能降批量、GPU 持续偏低要缩容），
-    最终只输出那一条动作，`pending_*` 也不会置位（它们只在无动作时才写），于是
-    「TTFT 连续 6 个窗口 1600ms（阈值 800ms）」在 CLI 与 decision_log.md 里一个字
-    都不剩——读者会把「换 dtype」「降批量」当成延迟问题的处置结果。
+    The latency violation streak is only written into the candidate action's
+    reason. When this cycle's action comes from another signal (after OOM hits
+    the floor only a KV dtype switch / pool change remains; KV critical can
+    only lower the batch; sustained low GPU requires scale-down), only that one
+    action is emitted and the ``pending_*`` flags are not set (they are only
+    written when there is no action), so "TTFT 1600ms for 6 consecutive windows
+    (limit 800ms)" leaves no trace in the CLI or decision_log.md -- readers
+    would take "switch dtype" / "lower batch" as the remedy for the latency
+    problem.
 
-    注意 `mitigating` 只表达「这条动作顺带在降排队」，不表达「它已经够用」：
-    降批量 64→48 是按 KV 水位选出来的档位，与 1600ms→800ms 的目标毫无关系，
-    因此仍需在执行后复测，输出层的措辞也必须分两档。
+    Note ``mitigating`` only means "this action incidentally lowers queuing",
+    not "it is sufficient": lowering the batch 64->48 is a level chosen by the
+    KV level, unrelated to the 1600ms->800ms target, so a re-test
+    after execution is still required and the output layer's wording must
+    distinguish the two tiers.
 
-    豁免按**指标**而不是按「延迟分支」整体：TTFT 与 ITL 在 elif 链里互斥，
-    「TTFT 1600ms + ITL 80ms 同时连续 6 窗越线」时动作只为 TTFT 选档，ITL 的
-    streak 不在任何 reason 里——整块豁免会让 1.8 倍的 ITL 越线一起消失。
+    Exemptions are per **metric**, not per "latency branch" as a whole: TTFT
+    and ITL are mutually exclusive in the elif chain; with "TTFT 1600ms + ITL
+    80ms both over the line for 6 consecutive windows" the action's tier was
+    chosen for TTFT only and ITL's streak is in no reason -- an exempt-the-
+    whole-block approach would make the 1.8x ITL breach disappear too.
     """
     mitigating = _addresses_latency(action)
     breaches = (
@@ -908,7 +1073,7 @@ def _record_latency_breach(
     )
     for key, owner, violations, latest_ms, threshold_ms in breaches:
         if origin == owner:
-            # 只豁免「这条动作就是为它选的」那个指标。
+            # Only exempt the metric whose tier this action was chosen for.
             continue
         if violations < CONSECUTIVE_WINDOWS_SCALE_UP:
             continue
@@ -922,11 +1087,13 @@ def _record_latency_breach(
 
 
 def _relieves_kv_pressure(action: ReconcileAction) -> bool:
-    """该建议是否真的会降低 KV / 显存压力.
+    """Whether the suggestion genuinely reduces KV / memory pressure.
 
-    用于决定「KV 偏高却没有自动缓解手段」这句话是否成立：降批量、扩副本（每副本
-    承载更低并发）、切更低占用的 KV dtype、换更大显存的池都会降低压力；缩容与
-    TP 减半则会抬高单卡占用，不能算作缓解。
+    Used to decide whether "KV high but no automated relief" holds: lowering
+    the batch, adding replicas (each replica carries less concurrency),
+    switching to a lower-footprint KV dtype, and moving to a larger-memory pool
+    all reduce pressure; scale-down and halving TP raise per-GPU usage and do
+    not count as relief.
     """
     if action.action in ("adjust_max_num_seqs", "scale_replicas"):
         from_value = int(action.from_value)
@@ -942,18 +1109,24 @@ def _memory_relief_action(
     reason: str,
     constraints: SloConstraints | None = None,
 ) -> ReconcileAction:
-    """并发已达下限时的显存缓解建议（降并发不可行时的兜底）.
+    """Memory-relief suggestion when concurrency is already at the floor
+    (fallback when lowering concurrency is not viable).
 
-    OOM / KV 临界本应通过降低 max_num_seqs 缓解，但并发已在下限无法再降。
-    此时若什么都不产出，报告会把「正在发生 OOM」误报为「部署健康」。
-    依次尝试更廉价的缓解手段：
-    - 生效 KV dtype 每元素占用比 fp8 更多 → 切 fp8（中风险，重启短暂）
-    - 否则升级为更换 GPU 池建议（高风险，需人工选定目标池）
+    OOM / KV critical should be relieved by lowering max_num_seqs, but
+    concurrency is already at the floor and cannot go lower. Emitting nothing
+    would make the report mispresent "OOM happening now" as "deployment
+    healthy". Try cheaper relief means in turn:
+    - effective KV dtype's per-element footprint exceeds fp8's -> switch to fp8
+      (medium risk, brief restart)
+    - otherwise escalate to a GPU pool change suggestion (high risk, target
+      pool must be chosen manually)
 
-    切 fp8 同样受 ``minimum_quality_retention`` 约束（与 KV 偏高优化分支、
-    plan 侧候选过滤同判）：用户声明的质量约束高于 fp8 保持率时，跳过 dtype
-    切换直接落到换池兜底——缓解手段换一档，而不是替用户接受他已显式拒绝的
-    质量损失，兜底链也不会断。
+    Switching to fp8 is also bound by ``minimum_quality_retention`` (same check
+    as the KV-high optimization branch and plan-side candidate filtering):
+    when the user-declared quality constraint is stricter than fp8's retention,
+    skip the dtype switch and fall through to the pool-change fallback -- a
+    different tier of relief, not accepting on the user's behalf a quality loss
+    they explicitly rejected, keeping the fallback chain intact.
     """
     effective_kv = _effective_kv_dtype(plan)
     current_kv_bytes = KV_DTYPE_BYTES.get(effective_kv, 2.0)
@@ -984,9 +1157,11 @@ def _memory_relief_action(
             "larger-memory GPU pool is suggested instead"
         )
     else:
-        # 文案必须引用**生效** KV dtype：走到这里的原因是「每元素占用不高于 fp8」，
-        # 可能是 fp8、int8(1B) 或 int4(0.5B)。此前硬编码「already fp8」，在 int4/int8
-        # 场景会把当前 dtype 说错，误导人工判断部署真实状态。
+        # The wording must reference the **effective** KV dtype: the reason we
+        # got here is "per-element footprint no higher than fp8", which could be
+        # fp8, int8 (1B) or int4 (0.5B). Hardcoding "already fp8" previously
+        # misstated the current dtype on int4/int8 deployments, misleading the
+        # operator's judgment of the deployment's real state.
         dtype_reason = (
             f"{reason}; max_num_seqs already at floor and KV cache dtype "
             f"({effective_kv}) already at its lowest-overhead option, "
@@ -1005,22 +1180,28 @@ def _memory_relief_action(
 def _tp_halving_overflows_memory(
     plan: DeploymentPlan, kv_utilization: float | None = None
 ) -> tuple[bool, str]:
-    """TP 减半后单卡显存是否放不下，以及触发该判断的依据.
+    """Whether per-GPU memory cannot fit after halving TP, and the basis for
+    that judgment.
 
-    权重与 KV 都按 1/tp 切分，TP 减半意味着每卡占用约翻倍。若当前已占用
-    (1 - memory_headroom)，减半后约 2 倍——超过 100% 就必然 OOM，而 OOM 恰好是
-    触发扩容的那类症状，给出这种建议等于把问题原地放大。
+    Both weights and KV are sharded by 1/tp; halving TP roughly doubles each
+    GPU's usage. If (1 - memory_headroom) is already used, after halving it is
+    about 2x -- past 100% an OOM is inevitable, and OOM is exactly the symptom
+    that triggers scale-up; giving such a suggestion amplifies the problem in
+    place.
 
-    两条判据取更保守者：
-    - plan 快照的 estimated_memory_headroom 是**规划时**的估计；
-    - 观测到的 KV 利用率是**当下这波流量**的真实占用——触发扩容的流量本来就没被
-      算进 plan 估计里，只看快照会低估内存压力。KV 利用率的一半以上翻倍即溢出。
+    Take the more conservative of two criteria:
+    - the plan snapshot's estimated_memory_headroom is an estimate **at planning time**;
+    - the observed KV utilization is the real usage under **the current
+      traffic** -- the traffic triggering the scale-up was never included in the
+      plan estimate; the snapshot alone underestimates memory pressure.
+      Doubling more than half of the KV utilization overflows.
 
-    旧 plan 文件没有 estimated_peak_memory_per_gpu_gb / estimated_memory_headroom
-    （反序列化为 0），无法判断，按「未知即不阻断」处理，仍给 change_tp 建议。
-    注意只有 peak <= 0 能标记「未知」：新产物的 estimated_memory_headroom 是
-    ``max(0, ...)``，0 是合法的「已占满 100%」，若把 0 当未知会允许 TP 减半这种
-    必然 OOM 的建议。
+    Old plan files lack estimated_peak_memory_per_gpu_gb /
+    estimated_memory_headroom (deserialized as 0); judgment is impossible, so
+    treat "unknown as non-blocking" and still suggest change_tp.
+    Note only peak <= 0 can mean "unknown": new artifacts'
+    estimated_memory_headroom is ``max(0, ...)`` and 0 legitimately means
+    "100% used"; treating 0 as unknown would allow the inevitably-OOM TP halving.
     """
     if kv_utilization is not None and _above_ratio_threshold(kv_utilization, 0.5):
         return True, (
@@ -1046,17 +1227,21 @@ def _append_scale_up(
     confidence: float,
     kv_utilization: float | None = None,
 ) -> None:
-    """追加扩容候选，尊重 GPU 卡数硬约束.
+    """Append a scale-up candidate, respecting hard GPU-count constraints.
 
-    - 仍在卡数上限内 → scale_replicas +1
-    - 已达上限 → 建议切换到更小的 TP/更高算力 GPU 池（高风险，需人工确认）
+    - Still within the GPU cap -> scale_replicas +1
+    - Cap reached -> suggest switching to a smaller-TP / higher-compute GPU pool
+      (high risk, manual confirmation required)
     """
     gpus_per_replica = max(plan.tensor_parallel * plan.pipeline_parallel, 1)
     next_total = (plan.replicas + 1) * gpus_per_replica
-    # 上限有两套口径：SLO 的 maximum_gpu_count 是**预算**，plan 记录的池容量
-    # （gpu_pool_capacity）是集群**物理**上限，取二者较小者。只看预算会给出池里
-    # 根本没有卡的配置：池 8 卡、预算 16 时，2 副本 × TP4（已占满 8 卡）仍会被
-    # 建议扩到 3 副本 = 12 卡，该建议在集群上无法执行。
+    # There are two cap conventions: the SLO's maximum_gpu_count is the
+    # **budget**, the pool capacity recorded in the plan (gpu_pool_capacity) is
+    # the cluster's **physical** limit; take the smaller. Budget alone would
+    # suggest configs with no GPUs left in the pool: with an 8-GPU pool and a
+    # budget of 16, 2 replicas x TP4 (8 GPUs already used) would still be
+    # advised to scale to 3 replicas = 12 GPUs -- a suggestion unexecutable on
+    # this cluster.
     limits: list[tuple[str, int]] = []
     if constraints is not None:
         limits.append(("GPU budget", constraints.maximum_gpu_count))
@@ -1077,15 +1262,20 @@ def _append_scale_up(
         )
         return
 
-    # 已达卡数上限：扩容不可行，升级为高风险重配置建议
-    # TP 已最小(1)时无法再降 TP，改建议切换更高算力/更大显存的 GPU 池
+    # GPU cap reached: scale-up not viable, escalate to a high-risk
+    # reconfiguration suggestion
+    # With TP already minimal (1), TP cannot go lower; suggest a
+    # higher-compute / larger-memory GPU pool instead
     limit_name, max_gpus = limit
     usage = plan.replicas * gpus_per_replica
-    # 「已达上限」有两种截然不同的情形，此前都写成 "scaled to X (N/M GPUs used)"：
-    # - N == M：确实用满了上限，扩容不可行；
-    # - N > M：部署本身**已经超出**上限（预算被下调、或实际部署与 plan 不一致）。
-    # 后者的 "8/4 GPUs used" 读起来像「8 个里用了 8 个」，读者无法看出这是一个需要
-    # 立即处置的合规问题；而且「已扩到上限」的措辞暗示扩容已经发生过。
+    # "Cap reached" covers two very different situations, previously both
+    # written as "scaled to X (N/M GPUs used)":
+    # - N == M: the cap is genuinely fully used; scale-up is not viable;
+    # - N > M: the deployment itself **already exceeds** the cap (budget
+    #   lowered, or the actual deployment disagrees with the plan).
+    # The latter's "8/4 GPUs used" reads like "8 of 8 used"; readers cannot see
+    # this is a compliance issue needing immediate attention, and the "scaled
+    # to cap" wording implies the scale-up already happened.
     if usage > max_gpus:
         budget_note = (
             f"the deployment already uses {usage} GPUs, above the {limit_name} "
@@ -1107,9 +1297,12 @@ def _append_scale_up(
             confidence=min(confidence, 0.7),
         )
     elif can_halve:
-        # 显存放不下减半后的配置：TP 减半令每卡权重+KV 翻倍，若当前已占用超过
-        # 50%（plan 估计或观测 KV 利用率任一成立），减半后必然 OOM——而 OOM 正是
-        # 触发扩容的症状。此时不给出该建议，改建议换更大显存的池（高风险，需人工确认）。
+        # Memory cannot fit the halved config: halving TP doubles per-GPU
+        # weights+KV; if current usage is already over 50% (plan estimate or
+        # observed KV utilization, either one), an OOM is inevitable after
+        # halving -- and OOM is exactly the symptom triggering scale-up. Don't
+        # give that suggestion; suggest a larger-memory pool instead (high risk,
+        # manual confirmation required).
         action = ReconcileAction(
             action="change_gpu_pool",
             field="gpu_pool",
@@ -1119,8 +1312,10 @@ def _append_scale_up(
                 f"{reason}; {budget_note}, halving TP={plan.tensor_parallel} would "
                 f"roughly double per-GPU memory ({memory_note}) "
                 "and would not fit, suggesting a larger-memory GPU pool instead"
-                # 换池只换卡型、不改卡数：超预算时这一步仍然无法让部署回到预算内，
-                # 必须同时说明「预算本身要调整」，否则读者会以为换池就解决了。
+                # A pool change swaps GPU types, not GPU count: when over
+                # budget this step still cannot bring the deployment back within
+                # budget, so "the budget itself must be raised" must be stated
+                # too, or readers will think the pool change solved it.
                 + (
                     f"; the pool change keeps the same {usage} GPUs, so "
                     f"{limit_name} must be raised (or capacity freed)"
@@ -1131,10 +1326,13 @@ def _append_scale_up(
             confidence=min(confidence, 0.6),
         )
     elif plan.tensor_parallel > 1:
-        # TP 为奇数时 tp//2 **不整除** tp，也就不保证整除 KV head 数：例如
-        # kv_heads=5 的 GQA 模型合法 TP 只有 1/5，5//2=2 会给出一个 KV head 数
-        # 无法均分的非法配置。此层拿不到模型头数，故不臆造减半值，改为换池建议
-        # 交由人工按池规格选定（与「高不确定时保守」的原则一致）。
+        # With odd TP, tp//2 does not divide tp evenly, hence cannot be
+        # guaranteed to divide the KV head count: for a GQA model with
+        # kv_heads=5 the only legal TPs are 1/5, and 5//2=2 yields an illegal
+        # config whose KV heads cannot be split evenly. This layer has no model
+        # head count, so instead of inventing a halved value, suggest a pool
+        # change for the operator to pick per pool specs (consistent with the
+        # "be conservative under high uncertainty" principle).
         action = ReconcileAction(
             action="change_gpu_pool",
             field="gpu_pool",
@@ -1163,5 +1361,6 @@ def _append_scale_up(
 
 
 def _effective_kv_dtype(plan: DeploymentPlan) -> str:
-    """将 auto 解析为实际生效的 KV dtype（auto 跟随模型权重精度）."""
+    """Resolve ``auto`` to the actually effective KV dtype (auto follows the
+    model weight precision)."""
     return plan.precision if plan.kv_cache_dtype == "auto" else plan.kv_cache_dtype

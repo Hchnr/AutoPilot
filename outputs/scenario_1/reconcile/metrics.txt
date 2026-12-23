@@ -1,60 +1,60 @@
-# HELP autopilot_telemetry_windows 参与判定的 telemetry 窗口数
+# HELP autopilot_telemetry_windows Number of telemetry windows considered in the analysis
 # TYPE autopilot_telemetry_windows gauge
 autopilot_telemetry_windows 6
-# HELP autopilot_ttft_p95_ms TTFT P95 毫秒（窗口聚合）
+# HELP autopilot_ttft_p95_ms TTFT P95 in milliseconds (window aggregates)
 # TYPE autopilot_ttft_p95_ms gauge
 autopilot_ttft_p95_ms{stat="avg"} 908.333333333
 autopilot_ttft_p95_ms{stat="max"} 1100.0
 autopilot_ttft_p95_ms{stat="min"} 650.0
-# HELP autopilot_itl_p95_ms ITL P95 毫秒（窗口聚合）
+# HELP autopilot_itl_p95_ms ITL P95 in milliseconds (window aggregates)
 # TYPE autopilot_itl_p95_ms gauge
 autopilot_itl_p95_ms{stat="avg"} 39.8333333333
 autopilot_itl_p95_ms{stat="max"} 43.0
 autopilot_itl_p95_ms{stat="min"} 35.0
-# HELP autopilot_gpu_utilization GPU 利用率（窗口聚合）
+# HELP autopilot_gpu_utilization GPU utilization (window aggregates)
 # TYPE autopilot_gpu_utilization gauge
 autopilot_gpu_utilization{stat="avg"} 0.831666666667
 autopilot_gpu_utilization{stat="max"} 0.9
 autopilot_gpu_utilization{stat="min"} 0.72
-# HELP autopilot_kv_cache_utilization KV cache 利用率（窗口聚合）
+# HELP autopilot_kv_cache_utilization KV cache utilization (window aggregates)
 # TYPE autopilot_kv_cache_utilization gauge
 autopilot_kv_cache_utilization{stat="avg"} 0.858333333333
 autopilot_kv_cache_utilization{stat="max"} 0.92
 autopilot_kv_cache_utilization{stat="min"} 0.75
-# HELP autopilot_request_rate 请求速率 req/s（窗口聚合）
+# HELP autopilot_request_rate Request rate in req/s (window aggregates)
 # TYPE autopilot_request_rate gauge
 autopilot_request_rate{stat="avg"} 17.6666666667
 autopilot_request_rate{stat="max"} 21.0
-# HELP autopilot_queue_depth 队列深度（窗口聚合）
+# HELP autopilot_queue_depth Queue depth (window aggregates)
 # TYPE autopilot_queue_depth gauge
 autopilot_queue_depth{stat="avg"} 17.5
 autopilot_queue_depth{stat="max"} 25.0
-# HELP autopilot_error_rate 错误率（窗口聚合）
+# HELP autopilot_error_rate Error rate (window aggregates)
 # TYPE autopilot_error_rate gauge
 autopilot_error_rate{stat="avg_error_rate"} 0.002
 autopilot_error_rate{stat="max_error_rate"} 0.003
-# HELP autopilot_oom_events_total 本批窗口累计 OOM 次数
+# HELP autopilot_oom_events_total Total OOM events across this batch of windows
 # TYPE autopilot_oom_events_total counter
 autopilot_oom_events_total 0
-# HELP autopilot_plan_replicas 当前部署方案副本数
+# HELP autopilot_plan_replicas Replica count of the current deployment plan
 # TYPE autopilot_plan_replicas gauge
 autopilot_plan_replicas 1
-# HELP autopilot_plan_tensor_parallel 当前部署方案 TP 度
+# HELP autopilot_plan_tensor_parallel Tensor parallel degree of the current deployment plan
 # TYPE autopilot_plan_tensor_parallel gauge
 autopilot_plan_tensor_parallel 4
-# HELP autopilot_plan_pipeline_parallel 当前部署方案 PP 度
+# HELP autopilot_plan_pipeline_parallel Pipeline parallel degree of the current deployment plan
 # TYPE autopilot_plan_pipeline_parallel gauge
 autopilot_plan_pipeline_parallel 1
-# HELP autopilot_plan_gpu_pool_capacity 当前 GPU 池容量（卡）
+# HELP autopilot_plan_gpu_pool_capacity Current GPU pool capacity (GPUs)
 # TYPE autopilot_plan_gpu_pool_capacity gauge
 autopilot_plan_gpu_pool_capacity 8
-# HELP autopilot_signal_active 处于激活状态的对账信号（1=激活；仅列出激活项）
+# HELP autopilot_signal_active Active reconcile signals (1=active; only active items are listed)
 # TYPE autopilot_signal_active gauge
 autopilot_signal_active{signal="load_beyond_plan"} 1
-# HELP autopilot_load_beyond_plan_ratio 观测峰值速率相对规划峰值的倍数
+# HELP autopilot_load_beyond_plan_ratio Observed peak rate as a multiple of the planned peak rate
 # TYPE autopilot_load_beyond_plan_ratio gauge
 autopilot_load_beyond_plan_ratio 42.0
-# HELP autopilot_reconcile_action_info 本周期建议动作（1 条样本 = 1 个动作；value 恒为 1）
+# HELP autopilot_reconcile_action_info Recommended actions for this cycle (1 sample = 1 action; value is always 1)
 # TYPE autopilot_reconcile_action_info gauge
 autopilot_reconcile_action_info{action="scale_replicas",field="replicas",from_value="1",to_value="2",risk="low",requires_restart="false",confidence="0.87"} 1
 # EOF

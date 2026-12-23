@@ -1,4 +1,4 @@
-"""防震荡安全机制测试."""
+"""Anti-oscillation safeguard tests."""
 
 import re
 from pathlib import Path
@@ -25,23 +25,24 @@ def _make_action(action: str = "scale_replicas", **kwargs) -> ReconcileAction:
 
 
 class TestSafeguards:
-    """防震荡安全机制测试集."""
+    """Anti-oscillation safeguard test suite."""
 
     def test_cooldown_blocks_action(self):
-        """验证: cooldown 期间阻止新操作."""
+        """Verify: new actions are blocked during the cooldown period."""
         engine = SafeguardEngine(
             cooldown_windows=3,
             last_action_window=8,
-            current_window=10,  # 距上次操作只有 2 个窗口
+            current_window=10,  # only 2 windows since the last action
         )
         action = _make_action()
         assert engine.is_allowed(action) is False
 
     def test_cooldown_blocked_flag_set_on_suppression(self):
-        """回归: 被冷却期压制时须置位 blocked_by_cooldown.
+        """Regression: blocked_by_cooldown must be set when suppression occurs.
 
-        否则调用方无法区分「一切正常」与「本该调整但处于冷却」，会把同一条
-        违反 SLO 的 telemetry 第二次 reconcile 误报为部署健康。
+        Otherwise callers cannot distinguish "all healthy" from "adjustment
+        needed but in cooldown", and a second reconcile of the same SLO-violating
+        telemetry would misreport the deployment as healthy.
         """
         engine = SafeguardEngine(
             cooldown_windows=3, last_action_window=8, current_window=10
@@ -51,10 +52,13 @@ class TestSafeguards:
         assert engine.blocked_by_cooldown is True
 
     def test_cooldown_records_blocked_action(self):
-        """回归: 被冷却压制的候选动作须被记录，供报告披露压的是什么.
+        """Regression: suppressed candidate actions must be recorded so
+        reports can disclose what was suppressed.
 
-        只置布尔位的话，报告只能说「有信号被压制」——运维不知道被压的是扩容
-        还是降并发、幅度多少，无法判断是否需要人工提前执行同样的变更。
+        With only a boolean flag, the report can say "a signal was suppressed"
+        — operators would not know whether it was a scale-up or a concurrency
+        reduction, by how much, and whether the same change needs to be applied
+        manually first.
         """
         engine = SafeguardEngine(
             cooldown_windows=3, last_action_window=8, current_window=10
@@ -64,7 +68,8 @@ class TestSafeguards:
         assert engine.blocked_action is action
 
     def test_cooldown_blocked_action_keeps_first_candidate(self):
-        """回归: 多个候选被压制时记录第一个（优先级最高的）."""
+        """Regression: when multiple candidates are suppressed, the first
+        (highest priority) is recorded."""
         engine = SafeguardEngine(
             cooldown_windows=3, last_action_window=8, current_window=10
         )
@@ -75,7 +80,8 @@ class TestSafeguards:
         assert engine.blocked_action is first
 
     def test_cooldown_flag_not_set_when_allowed(self):
-        """对照: 冷却期满、操作被允许时不得置位 blocked_by_cooldown."""
+        """Control: when the cooldown has expired and the action is allowed,
+        blocked_by_cooldown must not be set."""
         engine = SafeguardEngine(
             cooldown_windows=3, last_action_window=5, current_window=10
         )
@@ -83,21 +89,23 @@ class TestSafeguards:
         assert engine.blocked_by_cooldown is False
 
     def test_cooldown_allows_after_period(self):
-        """验证: cooldown 过后允许操作."""
+        """Verify: actions are allowed after the cooldown period."""
         engine = SafeguardEngine(
             cooldown_windows=3,
             last_action_window=5,
-            current_window=10,  # 距上次操作 5 个窗口
+            current_window=10,  # 5 windows since the last action
         )
         action = _make_action()
         assert engine.is_allowed(action) is True
 
     def test_cooldown_boundary_exactly_three_windows(self):
-        """验证: 冷却边界恰为 3 窗口 — 距上次操作 3 窗口即允许，2 窗口仍阻断.
+        """Verify: the cooldown boundary is exactly 3 windows — allowed at 3
+        windows since the last action, still blocked at 2.
 
-        回归: 文档曾把「操作窗口后的 3 个窗口」都算作冷却（等价 4 窗口），
-        与代码/plan.md/testing.md 的「至少经过 3 个窗口」语义矛盾。这里把边界
-        钉死，避免实现与文档再次漂移。
+        Regression: the docs once counted all "3 windows after the action
+        window" as cooldown (equivalent to 4 windows), contradicting the
+        "at least 3 windows elapsed" semantics in code/plan.md/testing.md.
+        This pins the boundary to prevent implementation/docs drift.
         """
         blocked = SafeguardEngine(
             cooldown_windows=3, last_action_window=6, current_window=8
@@ -109,32 +117,41 @@ class TestSafeguards:
         assert allowed.is_allowed(_make_action()) is True  # delta=3
 
     def test_doc_cooldown_example_matches_safeguards(self):
-        """回归: docs 的防震荡示例须与冷却边界逐窗口一致.
+        """Regression: the docs' anti-oscillation example must match the
+        cooldown boundary window by window.
 
-        文档示例写「窗口 6 操作 → 窗口 7-8 冷却期 → 窗口 9 距上次操作满 3 窗口
-        放行」，但同一段的结语曾写成「阻断其后 3 个窗口」（等价 4 窗口 / 20 分钟）：
-        按结语判断，窗口 9 也该被压制，与紧邻的示例行自相矛盾，运维照散文执行会
-        白白多等一个窗口。这里直接拿示例文本驱动 SafeguardEngine——示例写哪个
-        窗口冷却就必须被阻断、写哪个窗口放行就必须放行，散文再飘一次也会被抓到。
+        The doc example says "window 6 action -> windows 7-8 cooldown -> window
+        9 allowed (3 windows since last action)", but the closing prose of the
+        same section once read "blocks the following 3 windows" (equivalent to
+        4 windows / 20 minutes): by that wording, window 9 should also be
+        suppressed, contradicting the adjacent example line, and operators
+        following the prose would wait an extra window for nothing. This test
+        drives SafeguardEngine directly from the example text — whichever
+        window the example marks as cooldown must be blocked and whichever it
+        marks as allowed must be allowed, so any prose drift is caught.
         """
         doc = (DOCS / "closed-loop-control.md").read_text(encoding="utf-8")
-        example = [line for line in doc.splitlines() if line.startswith("窗口 ")]
-        assert example, "docs/closed-loop-control.md 缺少防震荡示例"
+        example = [
+            line
+            for line in doc.splitlines()
+            if line.startswith(("Window ", "Windows "))
+        ]
+        assert example, "docs/closed-loop-control.md is missing the anti-oscillation example"
 
         action_window: int | None = None
         blocked: list[int] = []
         allowed: list[int] = []
         for line in example:
             windows = [int(n) for n in re.findall(r"\d+", line.split(":", 1)[0])]
-            if "操作：" in line:
+            if "3 full windows since last action" in line:
+                allowed.extend(windows)
+            elif "action:" in line:
                 assert len(windows) == 1
                 action_window = windows[0]
-            elif "冷却期" in line:
+            elif "cooldown" in line:
                 blocked.extend(range(windows[0], windows[-1] + 1))
-            elif "满 3 窗口" in line:
-                allowed.extend(windows)
-        assert action_window is not None, "示例缺少「操作」窗口"
-        assert blocked and allowed, "示例必须同时给出冷却窗口与放行窗口"
+        assert action_window is not None, "example is missing the action window"
+        assert blocked and allowed, "example must include both cooldown and allowed windows"
 
         for window in blocked:
             engine = SafeguardEngine(
@@ -143,7 +160,7 @@ class TestSafeguards:
                 current_window=window,
             )
             assert engine.is_allowed(_make_action()) is False, (
-                f"示例第 {window} 窗口标为冷却期，实现却放行"
+                f"window {window} is marked as cooldown in the example, but the implementation allowed it"
             )
         for window in allowed:
             engine = SafeguardEngine(
@@ -152,11 +169,11 @@ class TestSafeguards:
                 current_window=window,
             )
             assert engine.is_allowed(_make_action()) is True, (
-                f"示例第 {window} 窗口标为已放行，实现却阻断"
+                f"window {window} is marked as allowed in the example, but the implementation blocked it"
             )
 
     def test_no_previous_action_allowed(self):
-        """验证: 无之前操作时允许."""
+        """Verify: allowed when there is no previous action."""
         engine = SafeguardEngine(
             cooldown_windows=3,
             last_action_window=None,
@@ -166,7 +183,7 @@ class TestSafeguards:
         assert engine.is_allowed(action) is True
 
     def test_single_action_per_cycle(self):
-        """验证: 每个周期只允许一个操作."""
+        """Verify: only one action is allowed per cycle."""
         engine = SafeguardEngine(
             cooldown_windows=3, last_action_window=None, current_window=10
         )
@@ -176,7 +193,7 @@ class TestSafeguards:
         assert engine.is_allowed(action2) is False
 
     def test_high_risk_flagged(self):
-        """验证: 高风险操作被标记."""
+        """Verify: high-risk actions are flagged."""
         engine = SafeguardEngine(
             cooldown_windows=3, last_action_window=None, current_window=10
         )
@@ -186,7 +203,7 @@ class TestSafeguards:
         assert action.requires_restart is True
 
     def test_scale_replicas_low_risk(self):
-        """验证: scale_replicas 是低风险."""
+        """Verify: scale_replicas is low risk."""
         engine = SafeguardEngine(
             cooldown_windows=3, last_action_window=None, current_window=10
         )
@@ -195,42 +212,45 @@ class TestSafeguards:
         assert action.risk_level == "low"
 
     def test_classify_risk_change_precision(self):
-        """验证: 修改 precision 是高风险."""
+        """Verify: changing precision is high risk."""
         action = _make_action(action="change_precision")
         SafeguardEngine.classify_risk(action)
         assert action.risk_level == "high"
         assert action.requires_restart is True
 
     def test_classify_risk_adjust_batch(self):
-        """验证: 调整 batch 参数是低风险（无需重启，可立即回滚）."""
+        """Verify: adjusting batch parameters is low risk (no restart, can be
+        rolled back immediately)."""
         action = _make_action(action="adjust_max_num_seqs")
         SafeguardEngine.classify_risk(action)
         assert action.risk_level == "low"
         assert action.requires_restart is False
 
     def test_classify_risk_change_gpu_pool(self):
-        """验证: 切换 GPU 池是高风险."""
+        """Verify: switching GPU pool is high risk."""
         action = _make_action(action="change_gpu_pool")
         SafeguardEngine.classify_risk(action)
         assert action.risk_level == "high"
         assert action.requires_restart is True
 
     def test_classify_risk_change_tp(self):
-        """验证: 修改 TP 是高风险."""
+        """Verify: changing TP is high risk."""
         action = _make_action(action="change_tp")
         SafeguardEngine.classify_risk(action)
         assert action.risk_level == "high"
         assert action.requires_restart is True
 
     def test_classify_risk_change_kv_cache(self):
-        """验证: 修改 KV cache 精度是中风险（需要重启但停机短暂）."""
+        """Verify: changing KV cache precision is medium risk (restart needed
+        but downtime is brief)."""
         action = _make_action(action="change_kv_cache_dtype")
         SafeguardEngine.classify_risk(action)
         assert action.risk_level == "medium"
         assert action.requires_restart is True
 
     def test_classify_risk_unknown_action_conservative(self):
-        """验证: 未知操作按最保守处理（中风险且需重启），不误判为可无损回滚."""
+        """Verify: unknown actions are treated most conservatively (medium
+        risk and requires restart), not misjudged as losslessly rollbackable."""
         action = _make_action(action="some_future_action")
         SafeguardEngine.classify_risk(action)
         assert action.risk_level == "medium"

@@ -1,8 +1,8 @@
-"""防震荡安全机制."""
+"""Anti-flapping safeguards."""
 
 from autopilot.models.telemetry import ReconcileAction
 
-# 高风险操作：重大重配置，较长停机，建议人工确认
+# High-risk actions: major reconfiguration with longer downtime, manual confirmation advised
 HIGH_RISK_ACTIONS = {
     "change_tp",
     "change_pp",
@@ -10,12 +10,12 @@ HIGH_RISK_ACTIONS = {
     "change_precision",
 }
 
-# 中风险操作：需要重启但属于配置开关，停机短暂
+# Medium-risk actions: require a restart but are configuration switches with brief downtime
 MEDIUM_RISK_ACTIONS = {
     "change_kv_cache_dtype",
 }
 
-# 低风险操作：无需重启，可立即回滚
+# Low-risk actions: no restart required, instantly reversible
 LOW_RISK_ACTIONS = {
     "scale_replicas",
     "adjust_max_num_seqs",
@@ -23,17 +23,18 @@ LOW_RISK_ACTIONS = {
 
 
 class SafeguardEngine:
-    """防震荡安全守卫.
+    """Anti-flapping safeguard guard.
 
-    机制:
-    - Cooldown: 上次操作后的冷却期
-    - Hysteresis: 扩容/缩容使用不同阈值
-    - 风险分级: 统一由 classify_risk 判定，调用方不再手填
-    - 单次只允许一个操作
+    Mechanisms:
+    - Cooldown: a cooldown period after the previous action
+    - Hysteresis: scale-up/scale-down use different thresholds
+    - Risk grading: uniformly determined by classify_risk; callers no longer fill it in by hand
+    - Only one action allowed per cycle
 
-    该对象可跨 Reconcile 周期复用：通过在构造时传入上次操作窗口
-    (``last_action_window``) 与当前窗口 (``current_window``)，
-    cooldown 判断才能真正生效。
+    This object can be reused across reconcile cycles: by passing the last
+    action window (``last_action_window``) and the current window
+    (``current_window``) at construction time, the cooldown check actually
+    takes effect.
     """
 
     def __init__(
@@ -46,22 +47,25 @@ class SafeguardEngine:
         self.last_action_window = last_action_window
         self.current_window = current_window
         self._action_count = 0
-        # 记录「有信号触发但被冷却期压制」：调用方据此区分「一切正常」与
-        # 「本该调整但处于冷却」，避免把被压制的告警误报为部署健康。
+        # Records "a signal fired but was suppressed by the cooldown": callers
+        # use this to distinguish "all clear" from "an adjustment was due but is
+        # in cooldown", avoiding reporting suppressed alerts as deployment health.
         self.blocked_by_cooldown = False
-        # 被冷却压制的首个候选动作：报告只说「有信号被压制」而不说压的是什么，
-        # 运维无法判断要不要人工提前执行，故保留供披露。
+        # The first candidate action suppressed by the cooldown: a report that
+        # only says "a signal was suppressed" without saying what was suppressed
+        # leaves operators unable to judge whether to apply the change manually
+        # ahead of time, so keep it for disclosure.
         self.blocked_action: ReconcileAction | None = None
 
     def is_allowed(self, action: ReconcileAction) -> bool:
-        """检查操作是否被允许.
+        """Check whether the action is allowed.
 
         Rules:
-        1. Cooldown 期间不允许新操作
-        2. 单次只允许一个操作
-        3. 统一风险分级（单一来源）
+        1. No new actions during the cooldown period
+        2. Only one action per cycle
+        3. Unified risk grading (single source of truth)
         """
-        # Cooldown 检查
+        # Cooldown check
         if self.last_action_window is not None:
             if (self.current_window - self.last_action_window) < self.cooldown_windows:
                 self.blocked_by_cooldown = True
@@ -69,11 +73,11 @@ class SafeguardEngine:
                     self.blocked_action = action
                 return False
 
-        # 单次只允许一个操作
+        # Only one action per cycle
         if self._action_count >= 1:
             return False
 
-        # 统一风险分级
+        # Unified risk grading
         SafeguardEngine.classify_risk(action)
 
         self._action_count += 1
@@ -81,7 +85,7 @@ class SafeguardEngine:
 
     @staticmethod
     def classify_risk(action: ReconcileAction) -> ReconcileAction:
-        """对操作进行风险分类（风险等级的唯一来源）."""
+        """Classify the action's risk (the single source of truth for risk levels)."""
         if action.action in HIGH_RISK_ACTIONS:
             action.risk_level = "high"
             action.requires_restart = True
@@ -92,7 +96,8 @@ class SafeguardEngine:
             action.risk_level = "low"
             action.requires_restart = False
         else:
-            # 未知操作按最保守处理：中风险且需重启，避免误判为可无损回滚
+            # Unknown actions are treated most conservatively: medium risk and
+            # restart required, to avoid misjudging them as losslessly reversible
             action.risk_level = "medium"
             action.requires_restart = True
         return action

@@ -1,4 +1,4 @@
-"""历史运行画像."""
+"""Historical runtime profiles."""
 
 from typing import get_args
 
@@ -8,23 +8,30 @@ from autopilot.models.backend import VALID_PRECISIONS
 from autopilot.models.base import StrictInputModel
 from autopilot.models.cluster import Topology
 
-# 通信惩罚的合法拓扑键（单一来源：复用 cluster 的 Topology 枚举）。
+# Valid topology keys for communication penalties (single source of truth:
+# reuses the cluster Topology enum).
 VALID_TOPOLOGIES = frozenset(get_args(Topology))
 
-# 拓扑 → 通信惩罚的默认取值（单一来源）。scorer 与 profile_lookup 的
-# 「无匹配 profile」兜底都引用它，避免同一概念在不同层出现 1.35/1.5/1.2 三套数字。
+# Default topology → communication penalty values (single source of truth).
+# The "no matching profile" fallbacks in scorer and profile_lookup both
+# reference it, avoiding the same concept having three different numbers
+# (1.35/1.5/1.2) across layers.
 DEFAULT_COMMUNICATION_PENALTY: dict[str, float] = {"nvlink": 1.0, "pcie": 1.35}
 
 
 class RuntimeProfile(StrictInputModel):
-    """单个配置组合的运行画像.
+    """Runtime profile for a single configuration combination.
 
-    禁止未知字段：字段名拼写偏差（如 ``runtime_memory_overhead``）会被静默
-    忽略并回退到默认值，导致显存可行性估算错误却不报错。
+    Unknown fields are forbidden: a field-name typo (e.g.
+    ``runtime_memory_overhead``) would be silently ignored and fall back to
+    the default, making memory feasibility estimation wrong without any
+    error.
 
-    禁止非有限数值：``maximum_decode_tokens_per_second: .inf`` 会让容量余量
-    算成 ``(inf - demand) / inf = nan``，而 ``nan < 阈值`` 恒为假，候选会带着
-    nan 余量与 nan 综合分悄悄通过硬约束。
+    Non-finite numbers are forbidden: ``maximum_decode_tokens_per_second:
+    .inf`` would compute the capacity headroom as
+    ``(inf - demand) / inf = nan``, and since ``nan < threshold`` is always
+    false, candidates would quietly pass hard constraints carrying nan
+    headroom and nan total scores.
     """
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
@@ -34,69 +41,78 @@ class RuntimeProfile(StrictInputModel):
     precision: str
     tp: int = Field(ge=1)
 
-    # 吞吐（必须为正，否则下游延迟/容量估算会除零或产生负值）
+    # Throughput (must be positive, otherwise downstream latency/capacity
+    # estimation would divide by zero or produce negative values)
     maximum_prefill_tokens_per_second: float = Field(gt=0)
     maximum_decode_tokens_per_second: float = Field(gt=0)
 
-    # 延迟基线
+    # Latency baselines
     base_ttft_ms: float = Field(gt=0)
     base_itl_ms: float = Field(gt=0)
 
-    # 资源
+    # Resources
     runtime_memory_overhead_gb: float = Field(default=7.0, ge=0)
 
-    # 通信惩罚
+    # Communication penalties
     communication_penalty: dict[str, float] = dict(DEFAULT_COMMUNICATION_PENALTY)
 
     @field_validator("precision")
     @classmethod
     def validate_precision(cls, v: str) -> str:
-        """精度必须为已知取值.
+        """Precision must be a known value.
 
-        ProfileLookup 按 precision 精确匹配，拼写偏差（如 ``FP8``、``fp8 ``）
-        会让精确匹配失败并静默降级为插值/跨 GPU/保守默认，置信度从 1.0 掉到
-        0.3 且吞吐被严重低估，故在加载边界拒绝。
+        ProfileLookup matches exactly by precision; a typo (e.g. ``FP8``,
+        ``fp8 ``) makes the exact match fail and silently degrade to
+        interpolation/cross-GPU/conservative defaults, with confidence
+        dropping from 1.0 to 0.3 and throughput badly underestimated,
+        hence rejection at the load boundary.
         """
         if v not in VALID_PRECISIONS:
-            raise ValueError(f"不支持的精度: {v}, 可选: {VALID_PRECISIONS}")
+            raise ValueError(f"unsupported precision: {v}, allowed: {VALID_PRECISIONS}")
         return v
 
     @field_validator("communication_penalty")
     @classmethod
     def validate_communication_penalty(cls, v: dict[str, float]) -> dict[str, float]:
-        """通信惩罚的键必须覆盖全部已知拓扑，取值必须为正.
+        """Communication penalty keys must cover all known topologies and
+        values must be positive.
 
-        scorer 按 pool.topology 直接查此字典（不设兜底）：漏写某个拓扑
-        （如 ``pcie``）或键拼写偏差（如 ``pci-e``）都会让该拓扑回退到别处的
-        硬编码常数，使延迟估算与 rationale 失真。惩罚因子 <= 0 会算出非正的
-        TTFT/ITL，物理上无意义，故在加载边界统一拒绝。
+        The scorer looks up this dict directly by pool.topology (no
+        fallback): omitting a topology (e.g. ``pcie``) or a key typo
+        (e.g. ``pci-e``) would make that topology fall back to a hardcoded
+        constant elsewhere, distorting latency estimation and rationale.
+        A penalty factor <= 0 yields non-positive TTFT/ITL, which is
+        physically meaningless, so it is uniformly rejected at the load
+        boundary.
         """
         missing = sorted(VALID_TOPOLOGIES - set(v))
         if missing:
             raise ValueError(
-                f"communication_penalty 缺少拓扑键: {missing}, "
-                f"需覆盖: {sorted(VALID_TOPOLOGIES)}"
+                f"communication_penalty is missing topology keys: {missing}, "
+                f"must cover: {sorted(VALID_TOPOLOGIES)}"
             )
         unknown = sorted(k for k in v if k not in VALID_TOPOLOGIES)
         if unknown:
             raise ValueError(
-                f"communication_penalty 含未知拓扑键: {unknown}, "
-                f"可选: {sorted(VALID_TOPOLOGIES)}"
+                f"communication_penalty contains unknown topology keys: {unknown}, "
+                f"allowed: {sorted(VALID_TOPOLOGIES)}"
             )
         for key, factor in v.items():
             if factor <= 0:
                 raise ValueError(
-                    f"communication_penalty[{key}] 必须为正，实际: {factor}"
+                    f"communication_penalty[{key}] must be positive, got: {factor}"
                 )
         return v
 
 
 class ProfilesConfig(StrictInputModel):
-    """所有运行画像.
+    """All runtime profiles.
 
-    禁止未知字段：顶层键拼写偏差（如把 ``profiles`` 写成 ``profile``）会被
-    静默忽略并回退为空列表，使所有查询降级为保守默认（置信度 0.3）；
-    与其余配置模型保持一致，在加载边界直接拒绝。
+    Unknown fields are forbidden: a top-level key typo (e.g. writing
+    ``profiles`` as ``profile``) would be silently ignored and fall back to
+    an empty list, degrading every lookup to conservative defaults
+    (confidence 0.3); consistent with the other config models, rejected
+    directly at the load boundary.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -106,14 +122,17 @@ class ProfilesConfig(StrictInputModel):
     @field_validator("profiles")
     @classmethod
     def validate_non_empty(cls, v: list[RuntimeProfile]) -> list[RuntimeProfile]:
-        """画像列表不能为空.
+        """The profile list must not be empty.
 
-        空列表不会报错却让每一次查询都降级到保守默认画像（置信度 0.3），
-        最终表现为「无法生成任何可行部署方案」——用户会去换池/加卡，而真正
-        该做的是补校准数据。在加载边界直接拒绝，把根因说清楚。
+        An empty list does not raise, but it degrades every lookup to the
+        conservative default profile (confidence 0.3), eventually showing
+        up as "no feasible deployment plan can be generated" — the user
+        would switch pools or add cards, while what they really need is
+        more calibration data. Rejected at the load boundary, with the
+        root cause clearly stated.
         """
         if not v:
-            raise ValueError("profiles 不能为空：至少需要一条校准画像")
+            raise ValueError("profiles must not be empty: at least one calibration profile is required")
         return v
 
     @field_validator("profiles")
@@ -121,13 +140,15 @@ class ProfilesConfig(StrictInputModel):
     def validate_unique_profile_keys(
         cls, v: list[RuntimeProfile]
     ) -> list[RuntimeProfile]:
-        """profile 匹配键 (gpu_type, backend, precision, tp) 必须唯一.
+        """Profile match keys (gpu_type, backend, precision, tp) must be unique.
 
-        查询引擎按顺序精确匹配并返回首个命中项，重复键会让后面的 profile
-        被静默忽略（不报错也不告警），与实际写入的配置语义不符。
+        The query engine matches exactly in order and returns the first
+        hit; duplicate keys silently ignore later profiles (no error, no
+        warning), contradicting the semantics of what was actually
+        configured.
         """
         keys = [(p.gpu_type, p.backend, p.precision, p.tp) for p in v]
         dupes = sorted({k for k in keys if keys.count(k) > 1})
         if dupes:
-            raise ValueError(f"profiles 的匹配键必须唯一，重复: {dupes}")
+            raise ValueError(f"profiles match keys must be unique, duplicates: {dupes}")
         return v

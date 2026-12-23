@@ -1,4 +1,4 @@
-"""Reconcile 报告生成器."""
+"""Reconcile report generator."""
 
 from autopilot.formatting import format_number, format_percent, format_rate
 from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
@@ -10,7 +10,7 @@ from autopilot.reconciler.decision_engine import (
     has_active_memory_pressure,
 )
 
-# 阈值来源的可读名（与 orchestrator 写入的 slo_source 取值一一对应）
+# Human-readable names for threshold sources (1:1 with the slo_source values written by orchestrator)
 SLO_SOURCE_LABELS = {
     "explicit": "explicit --slo file",
     "snapshot": "plan snapshot (deployment_plan.yaml)",
@@ -18,21 +18,24 @@ SLO_SOURCE_LABELS = {
     "default": "built-in default",
 }
 
-#: 逐字段来源里需要单独说明的阈值 → 展示名
+#: Thresholds needing individual explanation in the per-field source listing → display name
 _THRESHOLD_LABELS = {"p95_ttft_ms": "p95 TTFT", "p95_itl_ms": "p95 ITL"}
 
-#: 「其实是内置默认」的来源取值：据此判定的违反可能根本不成立
+#: Source values meaning "actually a built-in default": violations judged on these may not hold at all
 _ASSERTED_ORIGINS = ("snapshot_assumed", "default")
 
 
 def _inherited_thresholds(analysis: dict) -> list[tuple[str, str, float]]:
-    """列出并非用户声明、只是继承来的阈值.
+    """List thresholds that nobody declared and were merely inherited.
 
-    两种情形都要列：
-    - 显式 ``--slo`` 只覆盖它写出来的字段，其余沿用快照或内置默认；
-    - plan 快照里的阈值本身可能只是内置默认——plan 阶段明确告警过
-      「slo.yaml 未声明 P95 ITL」，若在 reconcile 侧把它说成「来自 plan 快照」，
-      等于把假设值当成用户声明的目标，据此给出的扩容/缩容建议没人敢照办。
+    Both cases must be listed:
+    - An explicit ``--slo`` only overrides the fields it actually contains; the
+      rest are inherited from the snapshot or built-in defaults;
+    - A threshold in the plan snapshot may itself be a built-in default — the
+      plan stage explicitly warned "slo.yaml does not declare P95 ITL".
+      Reporting it as "from the plan snapshot" would present an assumed value
+      as a user-declared target, and nobody should act on the resulting
+      scale-up/scale-down advice.
     """
     sources = analysis.get("slo_threshold_sources") or {}
     thresholds = analysis.get("slo_thresholds") or {}
@@ -43,8 +46,9 @@ def _inherited_thresholds(analysis: dict) -> list[tuple[str, str, float]]:
         value = thresholds.get(key)
         if origin is None or origin == "explicit" or value is None:
             continue
-        # 用户确实在 slo.yaml 声明过、只是这次没写进 --slo 的阈值（origin=snapshot）
-        # 只需在 --slo 语境下解释继承关系；否则它没有歧义，不必逐条啰嗦。
+        # A threshold the user did declare in slo.yaml but omitted from --slo
+        # this time (origin=snapshot) is unambiguous; explain the inheritance
+        # only in the --slo context instead of itemizing it needlessly.
         if origin == "snapshot" and not explicit:
             continue
         inherited.append((label, SLO_SOURCE_LABELS.get(str(origin), "unknown"), value))
@@ -52,20 +56,24 @@ def _inherited_thresholds(analysis: dict) -> list[tuple[str, str, float]]:
 
 
 def _asserted_thresholds(inherited: list[tuple[str, str, float]]) -> bool:
-    """列出的继承阈值里是否有「没人声明过的内置默认」.
+    """Whether any listed inherited threshold is a built-in default nobody declared.
 
-    只看真正展示出来的 TTFT/ITL 阈值来源，与 CLI 的 ``_inherited_threshold_note``
-    同口径。此前遍历 ``slo_threshold_sources`` 全部字段：plan 的 slo.yaml 没写
-    ``maximum_gpu_count`` 这类非延迟约束时，该字段在快照里是 ``snapshot_assumed``，
-    即便继承的 ITL 明明是 plan 明确声明过的 ``snapshot``，报告也会升级成
-    「内置默认从未声明，请补全 slo.yaml 重跑 plan」的告警，和同一轮终端提示矛盾。
+    Only the actually displayed TTFT/ITL threshold sources count, matching the
+    CLI's ``_inherited_threshold_note``. Previously all ``slo_threshold_sources``
+    fields were iterated: when plan's slo.yaml did not declare non-latency
+    constraints such as ``maximum_gpu_count``, those fields are
+    ``snapshot_assumed`` in the snapshot, and even though the inherited ITL was
+    clearly a user-declared ``snapshot`` value, the report would escalate to the
+    "built-in default, never declared; complete slo.yaml and re-run plan"
+    warning, contradicting the plain ℹ️ note the terminal showed in the same
+    cycle.
     """
     asserted_labels = {SLO_SOURCE_LABELS[o] for o in _ASSERTED_ORIGINS}
     return any(origin_label in asserted_labels for _, origin_label, _ in inherited)
 
 
 def generate_reconcile_report(result: ReconcileResult) -> str:
-    """生成 decision_log.md."""
+    """Generate decision_log.md."""
     lines = []
     lines.append("# Reconcile Decision Log\n")
 
@@ -76,8 +84,9 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
         lines.append("- No telemetry data available\n")
     else:
         lines.append(f"- Windows analyzed: {analysis.get('windows', 0)}")
-        # 嵌套指标统一用 .get() 取值：analysis_summary 是自由 dict，部分字段
-        # 可能缺失，避免 KeyError 并使取值口径一致。
+        # Nested metrics are read with .get(): analysis_summary is a free-form
+        # dict and some fields may be missing, avoiding KeyError and keeping a
+        # uniform read pattern.
         if "ttft" in analysis:
             ttft = analysis["ttft"]
             lines.append(
@@ -122,8 +131,9 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 f"- OOM events: {err.get('total_oom', 0)}, "
                 f"error rate: {err.get('avg_error_rate', 0):.4f}"
             )
-        # 趋势要前后两段比较，至少需要 3 个窗口。样本不足时报告 trend=unknown，
-        # 不能让「没数据」看起来像「稳定」。
+        # Trends compare the first and second halves, requiring at least 3
+        # windows. With insufficient samples report trend=unknown; "no data"
+        # must not look like "stable".
         windows = analysis.get("windows", 0)
         if 0 < windows < MIN_TREND_SAMPLES:
             lines.append(
@@ -131,9 +141,11 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 f"{MIN_TREND_SAMPLES} windows, so trends are reported as `unknown` "
                 "(not `stable`)."
             )
-        # 生效阈值与来源必须写进报告：下面会出现「TTFT SLO 连续 N 个窗口违反」
-        # 这类判定，不写阈值就无法复核——同一份 telemetry 在快照 800ms 与显式
-        # --slo 2000ms 下的结论完全相反。
+        # Effective thresholds and their sources must appear in the report:
+        # verdicts like "TTFT SLO violated for N consecutive windows" below are
+        # unverifiable without them — the same telemetry gives opposite
+        # conclusions under the snapshot's 800ms and an explicit --slo of
+        # 2000ms.
         thresholds = analysis.get("slo_thresholds") or {}
         ttft_limit = thresholds.get("p95_ttft_ms")
         itl_limit = thresholds.get("p95_itl_ms")
@@ -143,8 +155,10 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 f"- SLO thresholds applied: p95 TTFT ≤ {ttft_limit:g}ms, "
                 f"p95 ITL ≤ {itl_limit:g}ms (source: {source})"
             )
-        # 阈值来源：默认阈值是为「无 SLO 信息」兜底的保守值；若部署真实 SLO 更
-        # 宽松，据此判定的「违反」可能不成立，必须显式声明供人工复核。
+        # Threshold sources: default thresholds are conservative fallbacks for
+        # "no SLO information"; if the deployment's real SLO is looser, a
+        # "violation" judged against them may not hold, so they must be declared
+        # explicitly for human review.
         if analysis.get("slo_source") == "default":
             lines.append(
                 "- ⚠️ **SLO thresholds unknown**: no `--slo` file or plan snapshot "
@@ -153,9 +167,12 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 "were used. Any violation/action below is judged against these "
                 "assumed thresholds, not your actual SLO — verify before acting."
             )
-        # 显式 --slo 只覆盖文件里写出来的字段，其余沿用快照/内置默认。只标注总来源
-        # 「explicit --slo file」会让继承值看起来也是用户这次声明的：一份只改 TTFT
-        # 的文件里，ITL 仍按快照 35ms 判定，运维却以为 35ms 出自该文件。
+        # An explicit --slo only covers the fields written in the file; the rest
+        # inherit from the snapshot/built-in defaults. Labeling only the overall
+        # source "explicit --slo file" makes inherited values look like user
+        # declarations made now: in a file that only changed TTFT, ITL is still
+        # judged against the snapshot's 35ms while operators believe 35ms came
+        # from the file.
         inherited = _inherited_thresholds(analysis)
         if inherited:
             parts = ", ".join(
@@ -163,8 +180,10 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
             )
             if analysis.get("slo_source") == "explicit":
                 if _asserted_thresholds(inherited):
-                    # 继承来的这个值连 slo.yaml 都没声明过：不是「想改就在 --slo
-                    # 里写一下」这么轻，plan 从一开始就是按默认值选型的。
+                    # This inherited value was never even declared in slo.yaml:
+                    # it is not as light as "add it to --slo if you want to
+                    # change it" — the plan was selected against the default
+                    # values from the start.
                     lines.append(
                         f"- ⚠️ **Thresholds not set by `--slo`**: {parts} — inherited "
                         "from the plan snapshot or built-in defaults rather than "
@@ -178,16 +197,20 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                         "declared by the explicit file; write them in `--slo` to override."
                     )
             else:
-                # plan 快照里的这个阈值本身来自内置默认（plan 阶段已告警
-                # 「slo.yaml 未声明」），不是用户声明的目标。
+                # This threshold in the plan snapshot itself comes from a
+                # built-in default (the plan stage already warned "slo.yaml does
+                # not declare it"), not from a user-declared target.
                 lines.append(
                     f"- ⚠️ **Thresholds assumed, never declared**: {parts} — `slo.yaml` "
                     "never declared them, so the plan itself was selected against these "
                     "built-in defaults. Any violation/action below is judged against the "
                     "assumed values, not your actual SLO — verify before acting."
                 )
-        # 同一窗口的重复行被合并：连续窗口确认按「窗口」计数，重复行会让一次观测
-        # 看起来像多个连续窗口，需说明实际参与判定的窗口数小于原始行数。
+        # Duplicate rows in the same window are merged: consecutive-window
+        # confirmation counts "windows", and duplicates would make one
+        # observation look like several consecutive windows, so the number of
+        # windows actually considered must be stated as smaller than the raw
+        # row count.
         merged_windows = analysis.get("duplicate_windows_merged", 0)
         if merged_windows:
             lines.append(
@@ -197,8 +220,10 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 "rows — keeping them would let one observation count as several "
                 "consecutive windows."
             )
-        # 观测流量超出规划假设：plan 的容量/延迟/副本数按 traffic.jsonl 的速率算，
-        # 实测速率高一个量级时，这份方案本身已经过期，不能只当作「差几个副本」。
+        # Observed traffic far above the planning assumption: the plan's
+        # capacity/latency/replica count derive from traffic.jsonl's rates. When
+        # the measured rate is an order of magnitude higher, the plan itself is
+        # out of date and must not be treated as merely "a few replicas short".
         beyond = analysis.get("load_beyond_plan")
         if beyond:
             planned_avg = beyond.get("planned_avg_rps")
@@ -218,7 +243,8 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 "that the deployment is a few replicas short: re-run `plan` with "
                 "traffic that matches the observed rate before acting on the sizing"
             )
-        # plan 自身占地越界：后续扩容/缩容判断都建立在不成立的基线上。
+        # The plan's own footprint exceeds the GPU limit: every scale-up/down
+        # judgment below starts from an unsatisfiable baseline.
         over = analysis.get("plan_over_capacity")
         if over:
             lines.append(
@@ -231,7 +257,8 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 "satisfied, so fix the plan (or raise the limit) before acting on the "
                 "recommendations"
             )
-        # 状态文件的上次操作窗口在未来：历史冷却被丢弃，本次可能重复上次操作。
+        # The state file's last-action window is in the future: cooldown history
+        # is discarded and this cycle may repeat the previous action.
         ignored_reason = analysis.get("state_ignored_reason")
         if ignored_reason == "future_window":
             lines.append(
@@ -243,8 +270,10 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 "duplicate of the previous one."
             )
         elif ignored_reason:
-            # 状态文件存在却读不出窗口（截断/非 UTF-8/字段类型被改）：这是**最需要
-            # 报警**的降级——冷却历史丢了，产物却看起来像「从未有过操作」。
+            # The state file exists but yields no usable window (truncated /
+            # non-UTF-8 / field type changed): this is the **most alarming**
+            # degradation — the cooldown history is lost while the artifacts
+            # look like "no action was ever taken".
             lines.append(
                 "- ⚠️ **Cooldown history unreadable**: `reconcile_state.json` exists but "
                 f"no usable `last_action_window` could be read ({ignored_reason}). The "
@@ -262,9 +291,12 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
         lines.append(f"- Backend: {plan.get('backend', 'N/A')}")
         lines.append(f"- Replicas: {plan.get('replicas', 'N/A')}")
         lines.append(f"- TP: {plan.get('tensor_parallel', 'N/A')}")
-        # PP 与池容量必须列出：总卡数 = replicas × TP × PP，扩容是否可执行取决于
-        # 池容量（scale_replicas 的上限就取「预算 / 池容量」较小者）。此前只写
-        # Replicas 与 TP，读者既算不出当前占用，也无法判断建议的扩容在池里放得下。
+        # PP and pool capacity must be listed: total GPUs = replicas × TP × PP,
+        # and whether a scale-up is executable depends on pool capacity (the
+        # scale_replicas ceiling is the smaller of "budget / pool capacity").
+        # Previously only Replicas and TP were listed: readers could neither
+        # compute the current footprint nor tell whether a suggested scale-up
+        # fits in the pool.
         lines.append(f"- PP: {plan.get('pipeline_parallel', 'N/A')}")
         capacity = plan.get("gpu_pool_capacity")
         if capacity is not None:
@@ -279,17 +311,21 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
     no_data = analysis.get("status") == "no_data"
     notes = _unresolved_notes(analysis, has_actions=has_actions)
     if not has_actions:
-        # 与 CLI 一致：无 telemetry 数据时不能声称部署「在可接受范围内」
-        # （那是从零证据得出的结论），需明确说明数据缺失、无法判断。
+        # Consistent with the CLI: with no telemetry data the deployment cannot
+        # be claimed to be "within acceptable parameters" (a zero-evidence
+        # conclusion); state clearly that data is missing and nothing can be
+        # judged.
         if no_data:
             lines.append(
                 "**Insufficient data.** No telemetry available to assess "
                 "the current deployment; no action can be recommended.\n"
             )
         elif notes:
-            # 「被冷却期压制」「错误率偏高」「有信号但无自动手段」是**互相独立**
-            # 的提示，可以同时成立（例如错误率 37% 且 KV 已 92% 却无自动缓解手段），
-            # 必须逐条输出（曾用 elif 串联导致靠后的容量风险被吞掉）。
+            # "Suppressed by cooldown", "elevated error rate" and "signal with
+            # no automated remedy" are **mutually independent** notes and can
+            # hold simultaneously (e.g. a 37% error rate while KV is at 92% with
+            # no automated relief); each must be emitted (chaining with elif
+            # once swallowed the later capacity risk).
             lines.extend(notes)
         else:
             lines.append(
@@ -308,8 +344,10 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                     "- ⚠️ **Requires restart**: This change requires service restart and may cause brief downtime"
                 )
             lines.append("")
-        # 产出动作不等于其他异常消失：错误率 37% 时给出降并发建议，若报告只列动作，
-        # 运维会以为失败请求已被这次调整覆盖（本报告只针对延迟/SLO 信号）。
+        # Emitting actions does not mean other anomalies are gone: with a 37%
+        # error rate the recommendation lowers concurrency, but actions alone
+        # would suggest failed requests were addressed by this adjustment (this
+        # report only covers latency/SLO signals).
         if notes:
             lines.append("## Unresolved Signals\n")
             lines.extend(notes)
@@ -325,8 +363,9 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
     lines.append(
         "- High-risk changes (TP / PP / precision / GPU pool) require manual confirmation"
     )
-    # 冷却历史被丢弃时这句话是假的：如实写成「本轮不生效」，而不是让清单自夸
-    # 一条当前没有执行的保护。
+    # When the cooldown history was discarded this sentence would be false:
+    # state honestly that it "does not apply this cycle" instead of letting the
+    # checklist boast a safeguard that is not in effect.
     if analysis.get("state_ignored_reason"):
         lines.append(
             "- A cooldown period is enforced between consecutive actions, but does NOT "
@@ -339,8 +378,9 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
     return "\n".join(lines)
 
 
-#: 未解决的延迟 / 容量类信号键集（单一来源）：CLI 摘要与 decision_log 的
-#: 「延迟与 SLO 正常」前提判断共用这份清单，新增信号键只改这里。
+#: Key set of unresolved latency/capacity-class signals (single source): the CLI
+#: summary's and decision_log's "latency and SLO are normal" premise checks share
+#: this list; new signal keys only need a change here.
 UNRESOLVED_SIGNAL_KEYS: tuple[str, ...] = (
     "cooldown_blocked",
     "kv_high_unactionable",
@@ -363,7 +403,7 @@ UNRESOLVED_SIGNAL_KEYS: tuple[str, ...] = (
 
 
 def _predictive_scale_up_blocked_note(analysis: dict) -> str | None:
-    """预测式扩容被余卡限制挡住时的披露：前瞻信号不能静默丢弃."""
+    """Disclosure when predictive scale-up is blocked by spare-GPU limits: forward-looking signals must not be dropped silently."""
     blocked = analysis.get("predictive_scale_up_blocked")
     if not isinstance(blocked, dict):
         return None
@@ -389,37 +429,46 @@ def _predictive_scale_up_blocked_note(analysis: dict) -> str | None:
 
 
 def _has_unresolved_non_error_signal(analysis: dict) -> bool:
-    """除错误率外，是否还存在未解决的延迟 / 容量类信号.
+    """Besides error rate, whether any unresolved latency/capacity-class signal remains.
 
-    错误率提示里的「延迟与 SLO 正常」是一个**前提判断**，只有在没有其他信号时
-    才成立：同一份 telemetry 可能既错误率 37%、又只违反了 2 个窗口 TTFT（未达
-    3 窗确认阈值，因此不产出动作），此时若照旧写「延迟指标正常」，报告会与紧接
-    着的「TTFT 违反 2 个窗口」自相矛盾。
+    "Latency and SLO are normal" inside the error-rate note is a **premise**
+    that only holds when no other signal exists: the same telemetry may show a
+    37% error rate while TTFT has only been violated for 2 windows (below the
+    3-window confirmation threshold, hence no action). If the note still said
+    "latency metrics are normal", the report would contradict the immediately
+    following "TTFT violated for 2 windows".
     """
     return bool(any(analysis.get(k) for k in UNRESOLVED_SIGNAL_KEYS))
 
 
 def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
-    """把「未被本次动作解决」的异常信号渲染为提示段落.
+    """Render anomaly signals "not resolved by this cycle's actions" as note paragraphs.
 
-    这些信号彼此独立、可以同时成立，因此必须逐条输出，不能用 elif 串联。
-    ``has_actions`` 会改变错误率提示的口径：无动作时可以写「延迟与 SLO 正常」，
-    有动作时那个前提不成立，且要说明本次动作并不会修掉请求失败。无动作时还要
-    再看是否另有延迟/容量信号——有则不能被「延迟正常」这句话掩盖。
+    These signals are mutually independent and can hold simultaneously, so each
+    must be emitted — no elif chains. ``has_actions`` changes the error-rate
+    note's wording: with no actions it may say "latency and SLO are within
+    bounds"; with actions that premise fails and the note must explain that the
+    action does not fix failed requests. With no actions, it must also check for
+    other latency/capacity signals — if present they must not be masked by the
+    "latency is normal" claim.
     """
     if analysis.get("status") == "no_data":
         return []
     notes: list[str] = []
     if analysis.get("cooldown_blocked"):
-        # 有信号触发但被冷却期压制：不能声称「在可接受范围内」，
-        # 否则同一条违反 SLO 的 telemetry 第二次会被误报为部署健康。
-        # 被压制的建议一并披露：运维需要知道压的是什么才能决定是否人工执行。
+        # A signal fired but was suppressed by the cooldown: the deployment
+        # cannot be claimed "within acceptable parameters", otherwise the same
+        # SLO-violating telemetry would be misreported as healthy on a second
+        # reconcile. Disclose the suppressed suggestion too: operators need to
+        # know what was suppressed to decide whether to apply it manually.
         blocked = analysis.get("cooldown_blocked_action")
         detail = ""
         trigger = ""
         if isinstance(blocked, dict) and blocked.get("action"):
-            # change_gpu_pool 的目标池留空待人工选定，直接拼 to_value 会显示
-            # 成 `-> ` 空箭头，与主路径 "（需人工指定目标池）" 口径不一致。
+            # change_gpu_pool leaves the target pool empty pending manual
+            # selection; concatenating to_value directly would render a bare
+            # `-> ` arrow, inconsistent with the main path's wording of
+            # "(target requires manual selection)".
             if blocked.get("to_value") == "" and blocked.get("from_value") != "":
                 detail = (
                     f" Suppressed suggestion: `{blocked['action']}` "
@@ -432,9 +481,11 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                     f"({blocked.get('field')} {blocked.get('from_value')} -> "
                     f"{blocked.get('to_value')})."
                 )
-            # 触发原因必须与「被压制的是什么」一起写：OOM 不像 TTFT/ITL 那样有
-            # pending_* 兜底披露，被压制后摘要里只剩一行 "OOM events: N"，
-            # 读者看不出「有信号触发」指的正是 OOM，也就判断不了要不要立刻人工换池。
+            # The trigger reason must accompany "what was suppressed": unlike
+            # TTFT/ITL, OOM has no pending_* fallback disclosure, and once the
+            # action is suppressed the summary shows only "OOM events: N" —
+            # readers cannot tell whether the fired signal was OOM (switch pools
+            # manually now) or an ordinary scale-down (safe to wait).
             if blocked.get("reason"):
                 trigger = f" Trigger: {blocked['reason']}."
         notes.append(
@@ -444,8 +495,10 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             "not a statement that the deployment is healthy." + detail + trigger + "\n"
         )
     if analysis.get("error_rate_elevated"):
-        # 高错误率多为应用层/上游问题，没有安全的自动配置操作，但绝不能静默：
-        # 若同时产出了延迟相关动作，动作并不能覆盖请求失败。
+        # High error rates are usually application/upstream issues with no safe
+        # automated configuration change, but they must never be silent: if
+        # latency-related actions were also produced, those actions do not cover
+        # the failing requests.
         err = analysis.get("errors", {}).get("avg_error_rate", 0)
         if has_actions:
             notes.append(
@@ -457,8 +510,10 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             )
         else:
             if _has_unresolved_non_error_signal(analysis):
-                # 同周期还有延迟/容量信号（冷却期压制、未达阈值的违反、
-                # 无自动手段的容量风险）：不能声称「延迟与 SLO 正常」。
+                # Latency/capacity signals also exist this cycle (cooldown
+                # suppression, below-threshold violations, capacity risks with
+                # no automated remedy): "latency and SLO are normal" cannot be
+                # claimed.
                 notes.append(
                     f"**Elevated error rate ({format_percent(err, reference=ERROR_RATE_HEALTH_THRESHOLD)}).** Latency and SLO metrics "
                     "are not the only problem here — other unresolved signals are "
@@ -476,10 +531,13 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                     "This is not a statement that the deployment is healthy.\n"
                 )
     if analysis.get("kv_high_unactionable"):
-        # KV 偏高但生效 dtype 已是最低占用：无自动手段，不能声称部署健康。
-        # 「scale out」这条建议要看池里还剩几张卡：plan 正好占满池容量时，报告
-        # 同屏写着 `GPU Pool Capacity: 4 GPUs` 与「consider scaling out」，而再开
-        # 一个副本要 4 张卡——当天唯一能做的就是换更大显存的池。
+        # KV high but the effective dtype is already the lowest-overhead
+        # option: no automated remedy exists, so the deployment cannot be
+        # claimed healthy. The "scale out" advice depends on spare cards in the
+        # pool: when the plan exactly fills pool capacity the report would show
+        # `GPU Pool Capacity: 4 GPUs` and "consider scaling out" side by side,
+        # while one more replica needs 4 cards — the only lever today is a pool
+        # with more per-GPU memory.
         kv_avg = analysis.get("kv_cache_utilization", {}).get("avg", 0)
         footprint = analysis.get("gpu_footprint") or {}
         spare = footprint.get("spare")
@@ -509,10 +567,12 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         )
     blocked_quality = analysis.get("kv_dtype_quality_blocked")
     if blocked_quality:
-        # KV 偏高本可切 fp8 缓解，但用户在 slo.yaml 声明的 minimum_quality_retention
-        # 高于 fp8 的质量保持率：plan 侧不会推荐 fp8 方案，reconcile 也不应替用户
-        # 接受他已显式拒绝的质量损失。静默跳过会让「KV 已 92%」被误报为健康，
-        # 所以这里如实披露被约束拦下的事实与两个数值，供人工权衡。
+        # High KV utilization could be relieved by switching to fp8, but the
+        # minimum_quality_retention declared in slo.yaml exceeds fp8's quality
+        # retention: the plan side will not recommend fp8, and reconcile must
+        # not silently accept a quality loss the user already explicitly
+        # rejected. Skipping silently would misreport "KV at 92%" as healthy,
+        # so disclose the blocked fact and both values for human judgment.
         notes.append(
             f"**KV cache utilization high, but switching to fp8 is blocked by the "
             f"quality constraint.** The declared `minimum_quality_retention` "
@@ -525,11 +585,14 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             "deployment is healthy.\n"
         )
     if analysis.get("low_util_unactionable"):
-        # 低利用但副本数已为 1：无法缩容，不能声称部署健康（成本信号仍在）。
-        # 但同周期已有显存压力（OOM / KV 高位）时，本报告的主建议往往是**换更大
-        # 显存的池**；此处若照旧写「换更小更便宜的池省钱」，同一屏就是两条方向
-        # 相反、都指向换池的建议（实测 OOM 12 次 + GPU 10% 时，Action 1 的理由是
-        # larger-memory GPU pool，Unresolved Signals 却说 smaller/cheaper）。
+        # Low utilization but already a single replica: scale-down is
+        # impossible and the deployment cannot be claimed healthy (the cost
+        # signal remains). But when memory pressure (OOM / high KV) also exists
+        # this cycle, this report's main advice is usually **a larger-memory
+        # pool**; writing "move to a smaller/cheaper pool to save money" here
+        # would put two opposite pool-move advices on one screen (measured: with
+        # 12 OOMs + 10% GPU, Action 1's rationale was a larger-memory pool while
+        # Unresolved Signals said smaller/cheaper).
         memory_pressure = has_active_memory_pressure(analysis)
         if memory_pressure:
             notes.append(
@@ -548,9 +611,11 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             )
     blocked = analysis.get("low_util_blocked_by_kv")
     if blocked:
-        # 成本信号与容量信号冲突：缩容会把单副本 KV 占用按 replicas/(replicas-1)
-        # 放大（2→1 即翻倍）。旧实现两边都写，报告一边建议 2→1、一边说 KV 92%
-        # 请人工扩容，读者照着执行就会把「即将 OOM」变成「马上 OOM」。
+        # Cost and capacity signals conflict: scale-down would amplify the
+        # single-replica KV usage by replicas/(replicas-1) (2→1 doubles it).
+        # The old implementation wrote both sides, advising 2→1 while warning
+        # KV 92% needs manual scaling — executing it turns "about to OOM" into
+        # "OOM now".
         notes.append(
             f"**Scale-down suppressed by KV cache pressure.** GPU utilization "
             f"stayed below the low-utilization threshold for "
@@ -566,10 +631,13 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         )
     shortfall = analysis.get("scale_down_capacity_shortfall")
     if shortfall:
-        # 缩容同样砍供给：2 个副本、容量余量 21%（规划时刚好过 20% 门槛）缩到 1 个
-        # 副本后，同一份规划负载下余量变成 −58%，而 Recommended Actions 只写
-        # risk=low / confidence 0.70。负载确实偏低时缩容是对的，但读者必须看到
-        # 「执行后这份方案不再满足它自己的容量约束」，否则会把成本优化当成无损操作。
+        # Scale-down also cuts supply: with 2 replicas and 21% headroom (just
+        # over the 20% gate at planning time), shrinking to 1 replica leaves
+        # −58% headroom under the same planned load, while Recommended Actions
+        # only said risk=low / confidence 0.70. When load is genuinely low,
+        # scale-down is right, but readers must see "after execution this plan
+        # no longer satisfies its own capacity constraint", or they will treat a
+        # cost optimization as lossless.
         notes.append(
             f"**Scale-down drops capacity headroom below the declared minimum.** "
             f"The plan met `minimum_capacity_headroom` with "
@@ -584,13 +652,17 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         )
     beyond = analysis.get("load_beyond_plan")
     if beyond:
-        # 报告开头已经点出「观测负载远超规划假设」，末尾却照旧写「No action needed.
-        # Current deployment is within acceptable parameters.」——结论与紧邻的证据
-        # 相反：plan 的副本数/容量余量/延迟估算都是按小 30 倍的速率算的，「无需
-        # 动作」只说明这份 telemetry 不需要改配置，不说明部署被正确选型。
-        # 同周期有动作时不能说「No configuration change is justified」——上面
-        # Recommended Actions 正列着一条变更；也不能说成只是显存兜底，扩容本身
-        # 就是在同一份过期基线上算出来的。
+        # The report header already flags "observed load far above the planning
+        # assumption", yet the tail would still say "No action needed. Current
+        # deployment is within acceptable parameters." — the conclusion
+        # contradicts the adjacent evidence: the plan's replicas/headroom/
+        # latency were computed from a rate 30x smaller, and "no action" only
+        # means this telemetry does not justify a config change, not that the
+        # deployment was correctly sized. With actions this cycle, "No
+        # configuration change is justified" must not be said either —
+        # Recommended Actions lists a change right above; nor may it be framed
+        # as merely a memory fallback, since the scale-up itself was computed on
+        # the same stale baseline.
         if has_actions:
             conclusion = (
                 "Any action listed above is computed on top of this stale baseline, "
@@ -604,9 +676,10 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                 "`plan` with traffic that matches the observed rate before treating "
                 "the deployment as correctly sized. "
             )
-        # planned_avg_rps 是可选字段（schema 里默认 None）：只在 plan 里写了峰值、
-        # 没写均值时，`{None:.2f}` 会直接抛 TypeError——reconcile 打印的是裸
-        # traceback。同一段话在报告开头已经按「均值可为 None」处理，这里必须一致。
+        # planned_avg_rps is an optional field (schema default None): when the
+        # plan only declares a peak, `{None:.2f}` raises TypeError and reconcile
+        # dies with a bare traceback. The same paragraph at the report head
+        # already handles "avg may be None"; this one must be consistent.
         planned_avg = beyond.get("planned_avg_rps")
         planned_avg_text = (
             f" (avg {format_rate(planned_avg)} req/s)" if planned_avg is not None else ""
@@ -635,8 +708,10 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         )
     rising = analysis.get("kv_high_rising")
     if rising:
-        # 最近窗口越过高水位、但均值还没到「持续偏高」：不换 dtype（那是长期占用
-        # 的判断），也绝不能输出「在可接受范围内」——同屏的 max 已经写着越线了。
+        # The latest window crossed the high watermark but the average has not
+        # reached "sustained high": no dtype switch (that judgment is about
+        # sustained occupancy), and "within acceptable parameters" must never be
+        # emitted — the max on the same screen already crossed the line.
         notes.append(
             f"**KV cache utilization crossed the high watermark in the latest "
             f"window ({format_percent(rising.get('latest_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)}) but not yet on average "
@@ -652,8 +727,10 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         )
     rising_error = analysis.get("error_rate_rising")
     if rising_error:
-        # 均值口径把「正在发生的故障」平均掉了：20 个窗口里最新一个 60% 失败、
-        # 其余干净时均值 3%，低于 5% 阈值，报告只印 avg 与「可接受」。
+        # The average window "fails right now" out of existence: with 20 windows
+        # where the latest fails at 60% and the rest are clean, the average is
+        # 3%, under the 5% threshold, and the report only printed avg and
+        # "acceptable".
         notes.append(
             f"**Error rate spiked in the latest window "
             f"({format_percent(rising_error.get('latest_error_rate', 0), reference=rising_error.get('threshold', 0))}, above the "
@@ -669,9 +746,11 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         )
     historical_oom = analysis.get("oom_historical")
     if historical_oom:
-        # 全程累计的 OOM 会被当成「正在发生」而给出换池（需重启）建议；反过来，
-        # 若只是不再触发动作而不披露，报告会把「之前 OOM 过 2 次」与「在可接受
-        # 范围内」放在同一屏。两者都误导，故改为「不改配置 + 明确说明发生在何时」。
+        # Cumulative all-time OOMs get treated as "happening now" and trigger a
+        # pool move (needs restart); conversely, merely dropping the action
+        # without disclosure puts "OOMed 2 times earlier" and "within acceptable
+        # range" on the same screen. Both mislead, hence "no config change +
+        # explicit timing".
         notes.append(
             f"**OOM events occurred earlier in this window set "
             f"({historical_oom.get('total_events', 0)} events, most recently "
@@ -683,9 +762,11 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             "confirm the trigger (request burst, batch size, cache growth) was "
             "actually resolved before treating the deployment as healthy.\n"
         )
-    # 已确认的延迟违反 + 本轮动作不处置它（OOM 触底后只能切 KV dtype/换池、成本信号
-    # 要缩容）：被丢弃的候选动作 reason 里有 streak，若对此沉默，读者会把「换 dtype」
-    # 或「缩容」当成延迟问题的处置结果。
+    # Confirmed latency violation + this cycle's action does not address it
+    # (after OOM bottoms out only a KV dtype switch / pool move is possible;
+    # cost signals want scale-down): the dropped candidate actions' reasons
+    # contain the streak; staying silent about it would let readers take the
+    # dtype switch or scale-down as the resolution of the latency problem.
     for key, metric in (
         ("unaddressed_ttft_violations", "TTFT"),
         ("unaddressed_itl_violations", "ITL"),
@@ -700,8 +781,10 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             f"cycle's action (`{unaddressed.get('action', '')}`) "
         )
         if unaddressed.get("mitigating"):
-            # 动作顺带降排队（降批量 / 扩副本），但档位是别的信号选的：
-            # 64→48 是对着 KV 水位算的，与 1600ms→800ms 的目标没有关系。
+            # The action incidentally reduces queueing (lower batch / more
+            # replicas) but its tier was chosen for another signal: 64→48 was
+            # computed against the KV watermark and has nothing to do with the
+            # 1600ms→800ms target.
             notes.append(
                 head
                 + "was not sized for it.** The action reduces queueing, but it was "
@@ -718,11 +801,13 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             "lands and plan the capacity change it needs. This is not a statement "
             "that the deployment is healthy.\n"
         )
-    # 信号已出现但没有对应动作：未达确认阈值（观察继续）与已达阈值但被压制
-    # （只有冷却期会压制动作：`SafeguardEngine.is_allowed` 只有冷却与单次单操作
-    # 两条规则，错误率只做提示、从不拦动作）都要如实披露——后者的 streak 数只
-    # 存在于被丢弃的 action.reason 里，若不在此处补披露，读者反而看不到违规已
-    # 持续多久。
+    # A signal appeared with no corresponding action: both below-threshold
+    # (observation continues) and at-threshold-but-suppressed cases must be
+    # disclosed — only the cooldown suppresses actions (``SafeguardEngine.is_allowed``
+    # has just two rules, cooldown and one-action-per-cycle; high error rate only
+    # adds a note and never blocks). In the latter case the streak count exists
+    # only inside the dropped action.reason; without disclosure here readers
+    # cannot even see how long the violation has lasted.
     for key, metric, need in (
         ("pending_ttft_violations", "TTFT", 3),
         ("pending_itl_violations", "ITL", 3),
@@ -732,13 +817,18 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
             continue
         if windows_seen >= need:
             if analysis.get("cooldown_blocked"):
-                # 冷却期是本轮唯一的压制来源，上一段已经把「被压制的是哪条建议、
-                # 触发原因是什么」写清楚了：此处再把原因写成未知（或不写），读者
-                # 就只能自己去把两段拼起来，甚至去核对一个并不存在的门禁。
+                # The cooldown is the only suppression source this cycle, and
+                # the previous paragraph already stated "which suggestion was
+                # suppressed and why": writing the cause as unknown (or omitting
+                # it) here forces readers to stitch the two paragraphs together
+                # themselves, or to chase a gate that does not exist.
                 blocked = analysis.get("cooldown_blocked_action") or {}
-                # 被压制动作可能由另一信号触发（如 TTFT 降并发，而同一轮 ITL 也
-                # 连续违反）：把它写成「这条违反需要的变更」会错误归因，读者据此
-                # 会以为降并发已覆盖 ITL（GPU 饱和时真正需要的是扩容）。
+                # The suppressed action may have been triggered by another
+                # signal (e.g. TTFT lowering concurrency while ITL also violates
+                # in the same cycle): calling it "the change this breach needs"
+                # would mis-attribute it, making readers believe lower
+                # concurrency already covered ITL (when GPUs saturate, the real
+                # need is scale-out).
                 if blocked.get("origin") == metric.lower():
                     target = (
                         blocked.get("to_value")
@@ -795,9 +885,11 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                 "No action this cycle — observation continues. This is not a "
                 "statement that the deployment is healthy.\n"
             )
-    # 单副本无法缩容 / 被 KV 投影拦下已有专门条目（见上），此处不再重复一条
-    # 「no scale-down was made」——同一份 Unresolved Signals 里同一件事写两遍，
-    # 读者会以为是两个不同的问题。
+    # Single replica cannot scale down / scale-down blocked by KV projection
+    # already have dedicated entries above; adding another "may be blocked by
+    # cooldown, error-rate gate or KV projection" would be redundant and would
+    # exclude the real causes (already 1 replica / KV projection over budget)
+    # from the guess list, actively misleading diagnosis.
     low_util_explained = bool(
         analysis.get("low_util_unactionable") or analysis.get("low_util_blocked_by_kv")
     )
@@ -832,10 +924,12 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
 
 
 def _format_change(action: ReconcileAction) -> str:
-    """格式化操作的变更描述.
+    """Format the action's change description.
 
-    ``change_gpu_pool`` 因需要人工选定目标池，to_value 为空；此时直接写
-    ``to `` `` 会显示成「从 A 到 空」这种看似损坏的输出，改为说明需人工指定。
+    ``change_gpu_pool`` leaves to_value empty because the target pool requires
+    manual selection; writing ``to `` directly would render as a seemingly
+    broken "from A to (empty)", so explain that manual selection is needed
+    instead.
     """
     if action.to_value == "" and action.from_value != "":
         return (

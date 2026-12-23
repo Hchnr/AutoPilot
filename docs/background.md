@@ -1,35 +1,35 @@
-# Vibe Coding Test｜大模型 GPU 推理部署自动优化系统
+# Vibe Coding Test | Automated Optimization System for LLM GPU Inference Deployment
 
-感谢你参与本次技术面试。我们邀请你完成一道 Vibe Coding Test，主要考察你在 AI 辅助开发场景下，对复杂工程问题的拆解、系统设计、代码实现和技术决策能力。
+Thank you for participating in this technical interview. We invite you to complete a Vibe Coding Test that mainly assesses your ability to decompose complex engineering problems, design systems, implement code, and make technical decisions in an AI-assisted development setting.
 
-请在收到题目后 **48 小时**内完成并提交。你可以使用任意编程语言、开源库及 AI Coding 工具。
-
----
-
-## 题目：AutoPilot——大模型 GPU 推理部署自动优化系统
-
-### 背景
-
-一个模型服务需要部署到包含多种 GPU 的资源池中。不同业务场景对首 Token 延迟、Token 间延迟、吞吐、显存和成本的要求不同。
-
-你需要实现一个自动化部署决策系统。系统根据：
-
-- 模型属性
-- GPU 资源和互联拓扑
-- 推理后端能力
-- 业务流量特征
-- 历史运行画像
-- 延迟、质量和成本约束
-
-自动生成较优的推理部署方案，并根据线上运行指标给出动态调整建议。
-
-> 本题不要求进行性能压测，也不要求真实部署大型模型或 GPU 集群。
+Please complete and submit within **48 hours** of receiving the task. You may use any programming language, open-source libraries, and AI coding tools.
 
 ---
 
-## 一、任务目标
+## Task: AutoPilot — Automated Optimization System for LLM GPU Inference Deployment
 
-请实现一个命令行工具，例如：
+### Background
+
+A model service needs to be deployed onto a resource pool containing multiple GPU types. Different business scenarios have different requirements for time-to-first-token latency, inter-token latency, throughput, GPU memory, and cost.
+
+You need to implement an automated deployment decision system. Based on:
+
+- Model attributes
+- GPU resources and interconnect topology
+- Inference backend capabilities
+- Business traffic characteristics
+- Historical runtime profiles
+- Latency, quality, and cost constraints
+
+the system should automatically generate a good inference deployment plan and provide dynamic adjustment recommendations based on live serving metrics.
+
+> This task does not require performance benchmarking, nor deploying a real large model or GPU cluster.
+
+---
+
+## 1. Task Goals
+
+Implement a command-line tool, for example:
 
 ```bash
 autopilot plan \
@@ -41,7 +41,7 @@ autopilot plan \
   --output outputs/plan/
 ```
 
-并支持根据线上指标进行重新决策：
+and support re-decision based on live metrics:
 
 ```bash
 autopilot reconcile \
@@ -50,7 +50,7 @@ autopilot reconcile \
   --output outputs/reconcile/
 ```
 
-系统需要输出：
+The system must output:
 
 ```
 outputs/plan/
@@ -65,11 +65,11 @@ outputs/reconcile/
 
 ---
 
-## 二、输入信息
+## 2. Input Information
 
-### 1. 模型信息
+### 1. Model Information
 
-示例：
+Example:
 
 ```yaml
 name: qwen3-32b
@@ -87,18 +87,13 @@ supported_precisions:
 max_model_len: 32768
 ```
 
-> 质量保持率（`minimum_quality_retention`）不是模型属性，而是业务约束，只在
-> `slo.yaml` 的 `constraints` 下配置。`model.yaml` 曾保留一个同名但无人读取的字段，
-> 已删除：现在写进 `model.yaml` 会在加载期报「不支持的字段」，不会再出现「改了
-> model.yaml 却由 slo.yaml 生效」的静默失效。
+> The quality retention rate (`minimum_quality_retention`) is not a model attribute but a business constraint; it is configured only under `constraints` in `slo.yaml`. `model.yaml` used to keep a same-named field that nothing read; it has been removed: writing it into `model.yaml` now fails at load time with "unsupported field", so the silent failure of "edited model.yaml but slo.yaml took effect" can no longer happen.
 
-> `architecture` 目前只接受 `decoder_only`（可省略，默认即此值）。KV cache 与权重
-> 估算都按 decoder-only 公式硬编码，写 `moe`、`encoder_decoder` 等其他取值会在加载期
-> 报「不支持的架构」，而不是静默按 decoder-only 出一份看起来正常的方案。
+> `architecture` currently only accepts `decoder_only` (optional; this is the default). Both the KV cache and weight estimates are hardcoded with decoder-only formulas; writing `moe`, `encoder_decoder`, or other values fails at load time with "unsupported architecture" instead of silently producing a seemingly normal plan under decoder-only assumptions.
 
-### 2. GPU 资源池
+### 2. GPU Resource Pools
 
-示例：
+Example:
 
 ```yaml
 gpu_pools:
@@ -117,17 +112,17 @@ gpu_pools:
     hourly_cost_per_gpu: 1.5
 ```
 
-系统需要考虑：
+The system should consider:
 
-- GPU 数量
-- 单卡显存
-- GPU 间互联
-- 单位时间成本
-- 不同资源池是否适合较大的 TP 或 PP
+- GPU count
+- Per-GPU memory
+- GPU interconnect
+- Cost per unit time
+- Whether each pool suits larger TP or PP
 
-### 3. 推理后端能力
+### 3. Inference Backend Capabilities
 
-示例：
+Example:
 
 ```yaml
 backends:
@@ -160,10 +155,10 @@ backends:
       - "fp8 requires supported_gpu_arch"
 
   sglang:
-    # 支持的参数和约束可能不同
+    # Supported parameters and constraints may differ
 ```
 
-评测时可能增加新的后端，因此请避免将全部逻辑硬编码为：
+New backends may be added during evaluation, so avoid hardcoding all logic as:
 
 ```python
 if backend == "vllm":
@@ -172,11 +167,11 @@ elif backend == "sglang":
     ...
 ```
 
-允许为后端实现 Adapter，但通用规划逻辑应尽量由配置驱动。
+You may implement an Adapter per backend, but the general planning logic should be configuration-driven as much as possible.
 
-### 4. 业务流量
+### 4. Business Traffic
 
-示例：
+Example:
 
 ```json
 {
@@ -188,19 +183,19 @@ elif backend == "sglang":
 }
 ```
 
-流量中可能包含：
+The traffic may include:
 
-- 短输入、长输出
-- 长输入、短输出
-- 突发流量
-- 大量共享前缀
-- 几乎没有前缀复用
-- 不同优先级
-- 不同时段的流量变化
+- Short input, long output
+- Long input, short output
+- Bursty traffic
+- Heavy prefix sharing
+- Almost no prefix reuse
+- Different priorities
+- Traffic variation across time periods
 
-### 5. 历史运行画像
+### 5. Historical Runtime Profiles
 
-系统可以使用已有的历史运行数据辅助决策，例如：
+The system may use existing historical runtime data to assist decisions, for example:
 
 ```yaml
 profiles:
@@ -221,11 +216,11 @@ profiles:
       pcie: 1.35
 ```
 
-这些数据可以理解为已有系统积累的运行画像。候选人不需要生成这些数据，但需要合理使用，并处理画像缺失、数据稀疏或部分参数组合没有记录的情况。
+These data can be understood as runtime profiles accumulated by an existing system. Candidates do not need to generate them, but must use them sensibly and handle missing profiles, sparse data, or parameter combinations with no records.
 
-### 6. 业务目标和约束
+### 6. Business Objectives and Constraints
 
-示例：
+Example:
 
 ```yaml
 objective:
@@ -242,13 +237,13 @@ constraints:
   maximum_gpu_count: 8
 ```
 
-系统应优先满足硬约束，再根据配置的优化目标选择方案。
+The system should satisfy hard constraints first, then select a plan according to the configured optimization objective.
 
 ---
 
-## 三、部署方案
+## 3. Deployment Plan
 
-系统至少需要对以下配置进行决策：
+The system must at least make decisions on the following configuration:
 
 ```yaml
 gpu_pool: h800-sxm
@@ -274,91 +269,91 @@ estimated:
   capacity_headroom: 0.24
 ```
 
-你不需要实现以上所有参数，但至少应覆盖：
+You do not need to implement all of the above parameters, but must cover at least:
 
-- GPU Pool
-- Replica 数量
+- GPU pool
+- Replica count
 - TP
 - PP
 - Precision
-- 一个 Batch 或调度参数
-- 一个 Cache 或显存相关参数
+- One batching or scheduling parameter
+- One cache- or memory-related parameter
 
 ---
 
-## 四、必须完成的功能
+## 4. Required Features
 
-### 1. Workload 分析
+### 1. Workload Analysis
 
-程序至少需要分析：
+The program must at least analyze:
 
-- 输入和输出 Token 长度分布（P50、P90、P99）
-- 平均请求速率和峰值请求速率
-- 突发流量程度
-- Prefix 复用率
-- 潜在并发量
-- Workload 更偏向 Prefill 还是 Decode
-- Workload 更偏向低延迟还是高吞吐
+- Input and output token length distributions (P50, P90, P99)
+- Average and peak request rates
+- Degree of traffic burstiness
+- Prefix reuse rate
+- Potential concurrency
+- Whether the workload skews toward prefill or decode
+- Whether the workload skews toward low latency or high throughput
 
-这些分析结果必须实际影响部署决策，而不能只出现在报告中。
+These analysis results must actually influence deployment decisions, not just appear in reports.
 
-### 2. 显存和资源可行性判断
+### 2. Memory and Resource Feasibility
 
-系统需要判断一个配置是否能够运行，至少考虑：
+The system must determine whether a configuration can run, considering at least:
 
-- 模型权重显存
-- Precision 对权重显存的影响
-- KV Cache 显存
-- 最大上下文长度
-- 并发请求数
-- Runtime 显存开销
-- 安全余量
-- TP 和 PP 对模型切分的影响
-- GPU 数量限制
+- Model weight memory
+- Effect of precision on weight memory
+- KV cache memory
+- Maximum context length
+- Number of concurrent requests
+- Runtime memory overhead
+- Safety margin
+- Effect of TP and PP on model sharding
+- GPU count limits
 
-不要求建立完全精确的显存模型，但需要说明使用的公式、假设和安全边界。
+A fully precise memory model is not required, but the formulas, assumptions, and safety margins used must be documented.
 
-### 3. 自动生成部署方案
+### 3. Automatic Plan Generation
 
-不能只返回一套固定规则配置。系统应：
+Do not just return a fixed set of rule-based configurations. The system should:
 
-- 生成多个合法候选方案
-- 排除明显不可行的方案
-- 根据资源、SLO、历史画像和 Workload 对方案评分
-- 输出最终推荐方案
-- 输出至少两个备选方案
-- 解释最终方案与备选方案之间的权衡
+- Generate multiple valid candidate plans
+- Exclude obviously infeasible plans
+- Score plans by resources, SLOs, historical profiles, and workload
+- Output the final recommended plan
+- Output at least two alternative plans
+- Explain the trade-offs between the final plan and the alternatives
 
-搜索方法不限，可以使用：
+The search method is unrestricted; you may use:
 
-- 启发式规则
-- 约束求解
-- Beam Search
-- Local Search
-- Integer Programming
-- 多目标优化
-- 上述方法的组合
+- Heuristic rules
+- Constraint solving
+- Beam search
+- Local search
+- Integer programming
+- Multi-objective optimization
+- A combination of the above
 
-### 4. 不完整数据处理
+### 4. Handling Incomplete Data
 
-实际场景中，历史画像可能不完整。系统需要合理处理：
+In practice, historical profiles may be incomplete. The system must handle sensibly:
 
-- 某种 GPU 没有对应画像
-- 某个 TP 配置没有记录
-- 新后端只有少量数据
-- Profile 数据存在异常值
-- 某些参数只能做定性判断
+- A GPU type with no corresponding profile
+- A TP configuration with no records
+- A new backend with little data
+- Outliers in profile data
+- Parameters that only allow qualitative judgment
 
-可以使用插值、保守估算、降级规则或置信度评分，但必须明确区分：
+You may use interpolation, conservative estimates, degradation rules, or confidence scoring, but must clearly distinguish between:
 
-- 已知事实
-- 模型估算
-- 工程假设
-- 尚未验证的风险
+- Known facts
+- Model estimates
+- Engineering assumptions
+- Unverified risks
 
-### 5. 线上闭环调节
+### 5. Closed-Loop Online Adjustment
 
-`reconcile` 命令需要读取一段线上 Telemetry，例如：
+The `reconcile` command must read a stretch of live telemetry, for example:
 
 ```json
 {
@@ -377,7 +372,7 @@ estimated:
 }
 ```
 
-系统需要根据当前部署方案和连续多个时间窗口的数据，给出可能的操作，例如：
+Based on the current deployment plan and data from multiple consecutive time windows, the system should suggest possible actions, for example:
 
 ```json
 {
@@ -389,91 +384,91 @@ estimated:
 }
 ```
 
-支持的操作可以包括：
+Supported actions may include:
 
-- 增加或减少 Replica
-- 调整最大并发请求数
-- 调整 Batch Token Budget
-- 启用或关闭 Prefix Cache
-- 调整 Prefill Chunk Size
-- 建议切换 TP、PP 或 GPU Pool
-- 保持当前配置
+- Increase or decrease replicas
+- Adjust maximum concurrent requests
+- Adjust the batch token budget
+- Enable or disable prefix cache
+- Adjust the prefill chunk size
+- Recommend switching TP, PP, or GPU pool
+- Keep the current configuration
 
-涉及重启或数据迁移的操作需要标注风险，不应与在线热更新操作混为一谈。
+Actions involving restarts or data migration must be flagged with risk and must not be conflated with online hot-update operations.
 
-### 6. 防止配置震荡
+### 6. Preventing Configuration Oscillation
 
-闭环控制至少需要考虑：
+Closed-loop control must consider at least:
 
-- 连续多个窗口确认
+- Confirmation over multiple consecutive windows
 - Cooldown
 - Hysteresis
-- 最小样本量
-- 扩容和缩容使用不同阈值
-- 高风险变更需要人工确认
-- 指标恢复后的回退策略
+- Minimum sample size
+- Different thresholds for scale-up and scale-down
+- Manual confirmation for high-risk changes
+- Rollback strategy after metrics recover
 
-例如，系统不应因为单个时间窗口的 TTFT 波动，就不断扩容和缩容。
+For example, the system should not repeatedly scale up and down because of TTFT fluctuation in a single time window.
 
-### 7. 可解释性
+### 7. Explainability
 
-`decision_report.md` 至少需要包含：
+`decision_report.md` must include at least:
 
-- Workload 摘要
-- 关键资源约束
-- 最终推荐配置
-- 方案评分
-- 预计显存占用
-- 预计容量和资源余量
-- 预计成本
-- 为什么选择该配置
-- 为什么没有选择更大的 TP
-- 为什么选择或不选择 Prefix Cache
-- 备选方案及适用条件
-- 当前结果的置信程度
-- 尚未验证的假设
-- 上线前建议补充验证的内容
-
----
-
-## 五、建议覆盖的场景
-
-请至少准备三个示例 Scenario。
-
-### 场景一：高 Prefix 复用的客服 Chat
-
-特点：
-
-- 输入较长
-- 输出中等
-- 大量请求共享知识库前缀
-- TTFT 要求严格
-- 流量存在明显高峰
-
-### 场景二：长文本生成
-
-特点：
-
-- 输入较短
-- 输出较长
-- Prefix 覆盖率低（仅少量请求携带 prefix）
-- Decode 能力是主要瓶颈
-- 更关注 ITL 和输出吞吐
-
-### 场景三：成本敏感的混合流量
-
-特点：
-
-- 同时包含 Chat、RAG 和长文本生成
-- 流量随时间变化
-- 可选择高性能 GPU 或低成本 GPU
-- 需要在成本、延迟和容量余量之间进行权衡
+- Workload summary
+- Key resource constraints
+- Final recommended configuration
+- Plan scoring
+- Estimated memory usage
+- Estimated capacity and resource headroom
+- Estimated cost
+- Why this configuration was chosen
+- Why a larger TP was not chosen
+- Why prefix cache was or was not chosen
+- Alternatives and the conditions under which they apply
+- Confidence level of the current result
+- Unverified assumptions
+- Additional verification recommended before rollout
 
 ---
 
-## 六、提交物
+## 5. Recommended Scenarios to Cover
 
-请提交一个可运行的代码仓库，建议结构如下：
+Prepare at least three example scenarios.
+
+### Scenario 1: Customer-Service Chat with High Prefix Reuse
+
+Characteristics:
+
+- Long inputs
+- Medium outputs
+- Many requests sharing a knowledge-base prefix
+- Strict TTFT requirements
+- Clear traffic peaks
+
+### Scenario 2: Long-Form Text Generation
+
+Characteristics:
+
+- Short inputs
+- Long outputs
+- Low prefix coverage (only a few requests carry a prefix)
+- Decode capacity is the main bottleneck
+- More concerned with ITL and output throughput
+
+### Scenario 3: Cost-Sensitive Mixed Traffic
+
+Characteristics:
+
+- Contains chat, RAG, and long-form generation simultaneously
+- Traffic varies over time
+- Can choose high-performance GPUs or low-cost GPUs
+- Requires trade-offs among cost, latency, and capacity headroom
+
+---
+
+## 6. Deliverables
+
+Submit a runnable repository with a suggested structure like:
 
 ```
 repository/
@@ -488,62 +483,62 @@ repository/
 
 ### README.md
 
-至少需要说明：
+It must explain at least:
 
-- 安装和运行方式
-- 一条完整的运行命令
-- 系统架构
-- Workload 分析方法
-- 显存估算方法
-- 候选方案生成和评分方法
-- 闭环控制策略
-- 已知限制
-- 如何接入新的 GPU、模型或推理后端
+- Installation and how to run
+- One complete run command
+- System architecture
+- Workload analysis methodology
+- Memory estimation methodology
+- Candidate generation and scoring methodology
+- Closed-loop control strategy
+- Known limitations
+- How to onboard a new GPU, model, or inference backend
 
 ### AI_USAGE.md
 
-本次任务允许并鼓励使用 AI Coding 工具。请简要说明：
+This task allows and encourages AI coding tools. Briefly explain:
 
-- 使用了哪些 AI 工具
-- AI 主要帮助完成了哪些部分
-- 一个被采纳的关键建议
-- 一个被拒绝或修正的 AI 建议
-- 如何验证 AI 生成的代码
-- 哪些关键技术判断由你独立完成
+- Which AI tools were used
+- Which parts AI mainly helped with
+- One key suggestion that was adopted
+- One AI suggestion that was rejected or corrected
+- How AI-generated code was verified
+- Which key technical judgments were made independently by you
 
-无需提供完整私人对话记录。
+No need to provide the full private conversation logs.
 
-### 测试
+### Tests
 
-至少覆盖：
+Cover at least:
 
-- 配置合法性
-- GPU 数量约束
-- 显存估算
-- TP、PP 和 Replica 资源计算
-- SLO 判断
-- 方案排序
-- Profile 缺失时的降级逻辑
-- Reconcile 的连续窗口判断
-- Cooldown 和防震荡逻辑
-- 高风险操作识别
+- Config validity
+- GPU count constraints
+- Memory estimation
+- TP, PP, and replica resource computation
+- SLO evaluation
+- Plan ranking
+- Degradation logic when profiles are missing
+- Reconcile's consecutive-window checks
+- Cooldown and anti-oscillation logic
+- High-risk action identification
 
 ---
 
-## 七、不要求完成
+## 7. Not Required
 
-48 小时内不要求：
+Within 48 hours, the following are not required:
 
-- 真实部署大型模型
-- 自备 GPU
-- 进行性能压测
-- 编写 CUDA Kernel
-- 搭建 Kubernetes 集群
-- 调用真实云平台 API
-- 实现完整的生产级调度系统
-- 实现 Web UI
+- Deploying a real large model
+- Providing your own GPUs
+- Performance benchmarking
+- Writing CUDA kernels
+- Setting up a Kubernetes cluster
+- Calling real cloud platform APIs
+- Implementing a complete production-grade scheduler
+- Implementing a web UI
 
-请优先保证以下核心链路可运行：
+Please prioritize making the following core pipeline runnable:
 
 ```
 Model + Cluster + Traffic + Profiles
@@ -559,36 +554,36 @@ Model + Cluster + Traffic + Profiles
 
 ---
 
-## 八、评估重点
+## 8. Evaluation Focus
 
-我们将重点关注：
+We will focus on:
 
-- 是否正确理解模型推理的资源和性能约束
-- 显存、KV Cache、并发和上下文长度之间的关系
-- TP、PP 和 Replica 的不同作用
-- GPU 拓扑对并行方案的影响
-- Prefix Cache 对不同 Workload 的适用性
-- 是否优先满足硬约束
-- 优化目标是否清晰且可配置
-- 数据缺失时的处理是否合理
-- 闭环控制是否安全，是否会产生配置震荡
-- 系统是否易于扩展到新的 GPU 和推理后端
-- 是否有效使用 AI Coding 工具并验证其输出
-- 是否明确说明事实、估算、假设和风险
+- Whether the resource and performance constraints of model inference are correctly understood
+- The relationships among memory, KV cache, concurrency, and context length
+- The distinct roles of TP, PP, and replicas
+- The effect of GPU topology on parallelism choices
+- The applicability of prefix cache to different workloads
+- Whether hard constraints are satisfied first
+- Whether the optimization objective is clear and configurable
+- Whether missing data is handled sensibly
+- Whether closed-loop control is safe and avoids configuration oscillation
+- Whether the system is easy to extend to new GPUs and inference backends
+- Whether AI coding tools are used effectively and their outputs verified
+- Whether facts, estimates, assumptions, and risks are clearly stated
 
-我们不会以代码量、界面完成度或使用 AI 工具的多少作为主要评价标准。
+We will not use lines of code, UI polish, or the amount of AI tooling as primary evaluation criteria.
 
 ---
 
-## 九、提交方式
+## 9. How to Submit
 
-请在 **48 小时**内将以下内容发送至本邮箱：
+Within **48 hours**, send the following to this email address:
 
-- 代码仓库链接或压缩包
-- 一条可复现的运行命令
-- 示例输入和输出
-- 如有未完成内容，请在 README 中明确说明
+- A repository link or archive
+- One reproducible run command
+- Example inputs and outputs
+- If anything is incomplete, state it clearly in the README
 
-如遇到阻塞性问题，请直接联系我。
+If you hit a blocking problem, contact me directly.
 
-谢谢，期待看到你的方案。
+Thank you — looking forward to your solution.

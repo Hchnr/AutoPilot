@@ -1,4 +1,4 @@
-"""流程编排器 - 串联 plan 和 reconcile 的完整流程."""
+"""Workflow orchestrator - chains the full plan and reconcile flows."""
 
 import json
 import logging
@@ -52,14 +52,16 @@ logger = logging.getLogger(__name__)
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
-    """原子写入文本：先写临时文件再 replace，避免半截文件.
+    """Atomically write text: write a temp file first, then replace, avoiding a half-written file.
 
-    写入失败（如目录只读、磁盘满）时转为 ``ValueError``，CLI 才能给出清晰错误
-    而非裸 ``OSError``/``PermissionError`` traceback。
+    On write failure (e.g. read-only directory, full disk) it converts to
+    ``ValueError`` so the CLI can surface a clear error instead of a bare
+    ``OSError``/``PermissionError`` traceback.
 
-    临时文件名带上进程号：若多个 reconcile/plan 进程写同一目录，共享的固定
-    ``.tmp`` 路径会让先完成的 ``replace`` 把另一进程的临时文件移走，后者随即
-    报 ENOENT 写入失败；唯一文件名从根上消除这一竞态。
+    The temp file name includes the process id: if multiple reconcile/plan
+    processes write to the same directory, a shared fixed ``.tmp`` path lets
+    the first finished ``replace`` move the other process's temp file, which
+    then fails with ENOENT; a unique name removes this race at the root.
     """
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
@@ -69,27 +71,30 @@ def _atomic_write_text(path: Path, content: str) -> None:
         try:
             tmp.unlink(missing_ok=True)
         except OSError:
-            # 父路径不是目录时清理也会抛 NotADirectoryError；清理失败不得
-            # 掩盖原始的写入 OSError，否则 ValueError 契约失效。
+            # Cleanup can also raise NotADirectoryError when the parent path is
+            # not a directory; cleanup failure must not mask the original write
+            # OSError, otherwise the ValueError contract breaks.
             pass
-        raise ValueError(f"写入文件失败: {path}: {e}") from e
+        raise ValueError(f"Failed to write file: {path}: {e}") from e
 
 
 def _prepare_output_dir(output_dir: str | Path) -> Path:
-    """准备输出目录，返回 Path.
+    """Prepare the output directory and return the Path.
 
-    - output 指向一个已存在的文件 → mkdir 会抛 FileExistsError 并以 traceback
-      崩溃；这里提前给出清晰的 ValueError（CLI 会转成友好错误）。
-    - 目录不可写（只读挂载/权限不足）→ mkdir/写入抛 OSError，同样转为 ValueError，
-      避免泄漏 PermissionError traceback。
+    - output points to an existing file -> mkdir would raise FileExistsError
+      and crash with a traceback; here we fail early with a clear ValueError
+      (which the CLI converts to a friendly error).
+    - Directory not writable (read-only mount / insufficient permissions) ->
+      mkdir/write raises OSError, also converted to ValueError to avoid leaking
+      a PermissionError traceback.
     """
     output = Path(output_dir)
     if output.exists() and not output.is_dir():
-        raise ValueError(f"输出路径已存在且不是目录: {output}")
+        raise ValueError(f"Output path already exists and is not a directory: {output}")
     try:
         output.mkdir(parents=True, exist_ok=True)
     except OSError as e:
-        raise ValueError(f"无法创建输出目录: {output}: {e}") from e
+        raise ValueError(f"Cannot create output directory: {output}: {e}") from e
     return output
 
 
@@ -103,14 +108,15 @@ def plan_workflow(
     output_dir: str | None = None,
     write_output: bool = True,
 ) -> PlanResult:
-    """执行完整的 Plan 流程.
+    """Run the full plan workflow.
 
     Args:
-        write_output: 为 False 时仅计算并返回结果，不落盘（dry-run）。
-        output_dir: 落盘目录；``write_output=True`` 时必填。
+        write_output: when False, only compute and return the result without
+            writing artifacts (dry-run).
+        output_dir: directory for artifacts; required when ``write_output=True``.
     """
 
-    # 1. 加载输入
+    # 1. Load inputs
     model = load_model_spec(model_path)
     cluster = load_cluster(cluster_path)
     backends = load_backends(backends_path)
@@ -118,17 +124,17 @@ def plan_workflow(
     profiles = load_profiles(profiles_path)
     slo = load_slo(slo_path)
 
-    # 2. Workload 分析
+    # 2. Workload analysis
     workload = analyze_workload(traffic)
 
-    # 3. 初始化估算器
+    # 3. Initialize estimators
     memory_estimator = MemoryEstimator(model=model)
     profile_lookup = ProfileLookup(profiles=profiles)
 
-    logger.info("开始 Plan: 模型=%s, GPU 池=%d, 后端=%d",
+    logger.info("Starting plan: model=%s, GPU pools=%d, backends=%d",
                 model.name, len(cluster.gpu_pools), len(backends.backends))
 
-    # 4. 生成候选方案
+    # 4. Generate candidate plans
     diagnostics = CandidateDiagnostics()
     candidates = generate_candidates(
         model=model,
@@ -140,9 +146,9 @@ def plan_workflow(
         profile_lookup=profile_lookup,
         diagnostics=diagnostics,
     )
-    logger.info("生成候选方案: %d 个", len(candidates))
+    logger.info("Generated candidates: %d", len(candidates))
 
-    # 5. 评分排序
+    # 5. Score and rank
     ranked = score_and_rank(
         candidates=candidates,
         workload=workload,
@@ -152,61 +158,84 @@ def plan_workflow(
         diagnostics=diagnostics,
     )
 
-    # 6. 构造结果
+    # 6. Build result
     if not ranked:
-        # 只报「请检查约束条件」无法指导处置：显存放不下要换池/换精度，池卡数不够要加卡，
-        # SLO 不达标要放宽阈值或加副本，三者动作完全不同。
+        # Reporting only "please check the constraints" cannot guide action:
+        # out of memory means change pool/precision, too few GPUs per pool means
+        # add cards, SLO violations mean relax thresholds or add replicas - the
+        # three actions are entirely different.
         detail = diagnostics.describe()
-        message = "无法生成任何可行部署方案"
+        message = "Cannot generate any feasible deployment plan"
         if detail:
-            message += f"：{detail}"
+            message += f": {detail}"
         if diagnostics.considered == 0:
-            # 一个组合都没枚举到：空池/空后端/精度无交集/TP·PP 全不兼容。此前只会
-            # 报「无法生成任何可行部署方案」，用户会去放宽 SLO 或加显存，而真实
-            # 原因在输入的结构性缺口上。
+            # Not a single combination was enumerated: empty pools / empty
+            # backends / no precision intersection / TP and PP fully
+            # incompatible. Previously it only reported "cannot generate any
+            # feasible deployment plan", so users would go relax the SLO or add
+            # memory, while the real cause was a structural gap in the input.
             message += (
-                "；候选空间为空：GPU 池 × 后端 × 精度 × TP × PP 没有任何组合可枚举，"
-                "请检查模型与后端的 supported_precisions 是否有交集、"
-                "后端 tp_values/pp_values 是否与模型 num_kv_heads/num_layers 兼容"
+                "; the candidate space is empty: no combination of GPU pools x backends x precisions "
+                "x TP x PP can be enumerated; "
+                "check whether the model and backends have intersecting supported_precisions, "
+                "and whether the backends' tp_values/pp_values are compatible with the "
+                "model's num_kv_heads/num_layers"
             )
         if workload.rps_span_unknown:
-            # 观测跨度不足 1 秒（含所有记录同时间戳）时，速率是「记录数 / 1 秒」的
-            # 假设值：50 条同刻请求会被读成 50 req/s，于是几乎所有组合都「TTFT 超
-            # SLO」而无解。此时指路「补画像 / 换池 / 加卡」都是在错误前提上给建议，
-            # 真正该做的是换一份跨度足够的 traffic。报告路径已声明该假设（见
-            # plan_reporter），但无解时根本没有报告可读，只能写进这条报错。
+            # When the observation span is under 1 second (including all
+            # records sharing the same timestamp), the rate is an assumed
+            # "record count / 1 second": 50 same-timestamp requests would be
+            # read as 50 req/s, making almost every combination "TTFT over SLO"
+            # and unsolvable. At that point advising "add profiles / change
+            # pool / add cards" builds on a wrong premise; what is really needed
+            # is a traffic file with a sufficient span. The report path already
+            # declares this assumption (see plan_reporter), but when there is no
+            # solution there is no report to read, so it must go into this error.
             message += (
-                "；注意本次 traffic 的观测跨度不足 1 秒（含所有记录同一时间戳），"
-                f"请求速率只能按「记录数 / 1 秒」假设为 {workload.avg_rps:.0f} req/s，"
-                "并非实测值：容量需求与 SLO 结论都可能被大幅高估，"
-                "请先用跨度足够的 traffic 重跑，再判断是缺卡、缺画像还是要放宽 SLO"
+                "; note that this traffic's observation span is under 1 second (including "
+                "all records sharing the same timestamp); "
+                f"the request rate can only be assumed as \"record count / 1 second\" = {workload.avg_rps:.0f} req/s, "
+                "not a measured value: capacity demand and SLO conclusions may both be "
+                "substantially overestimated; "
+                "re-run with traffic of a sufficient span before deciding whether to add cards, "
+                "add profiles, or relax the SLO"
             )
         if profile_lookup is not None and profile_lookup.default_hits:
-            # 结论建立在保守默认画像上时，先补校准数据再谈换池/加卡：默认画像的吞吐
-            # 只有实测的几分之一，据此扩容会系统性买多卡。
+            # When conclusions rest on conservative default profiles, add
+            # calibration data before discussing pool/card changes: default
+            # profile throughput is only a fraction of measured values, and
+            # scaling on it systematically buys too many GPUs.
             message += (
-                f"；其中 {profile_lookup.default_hits} 个组合没有任何可用校准画像"
-                "（runtime_profiles 未匹配 gpu_type/backend/precision/tp 组合），"
-                "估算回退到保守默认值，请先补齐画像再判断该换池还是加卡"
+                f"; among them {profile_lookup.default_hits} combinations have no available calibrated "
+                "profile (runtime_profiles did not match the gpu_type/backend/precision/tp "
+                "combination), "
+                "estimates fell back to conservative defaults; add profiles first before deciding "
+                "whether to change pools or add cards"
             )
         raise RuntimeError(message)
 
-    # 画像覆盖不足时几乎每个候选组合都会降级一次，逐条打 WARNING 会把首跑日志刷成
-    # 十几行同一件事；聚合成一条汇总，明细留在 DEBUG（--verbose 可查）。
+    # When profile coverage is insufficient, nearly every candidate combination
+    # is downgraded once; emitting a WARNING for each would flood the first-run
+    # log with a dozen lines of the same thing; aggregate into one summary and
+    # keep details at DEBUG (visible with --verbose).
     degradation = profile_lookup.degradation_warning()
     if degradation:
         logger.warning("%s", degradation)
 
     recommended = ranked[0]
-    alternatives = ranked[1:4]  # top 2-3 备选
+    alternatives = ranked[1:4]  # top 2-3 alternatives
 
-    # P/D 分离建议：负载单相主导且集群 >= 2 池时给出两池分配的 advisory。
-    # 建议不改变推荐方案本身，只进报告与 plan 产物（KV 传输开销未建模，
-    # 不能作为可执行方案——见 disaggregation.caveat）。
+    # P/D disaggregation advisory: when the workload is single-phase dominated
+    # and the cluster has >= 2 pools, produce a two-pool assignment advisory.
+    # The advisory does not change the recommended plan itself; it only goes
+    # into the report and plan artifacts (KV transfer overhead is not modeled,
+    # so it cannot be an executable plan - see disaggregation.caveat).
     advisory = assess_disaggregation(workload, cluster)
 
-    # 多池放置建议：推荐池打满且同 GPU 类型还有别的池时，给出溢出副本放置。
-    # 同样是 advisory：不改变推荐方案，只进报告与 plan 产物。
+    # Multi-pool placement advisory: when the recommended pool is full and other
+    # pools of the same GPU type exist, suggest overflow replica placement.
+    # Also an advisory: it does not change the recommended plan, only goes into
+    # the report and plan artifacts.
     placement = assess_multi_pool_placement(
         workload, cluster, recommended, slo.constraints.minimum_capacity_headroom
     )
@@ -231,8 +260,10 @@ def plan_workflow(
                 pp=recommended.pipeline_parallel,
                 precision=recommended.precision,
             ),
-            # 报告要能对照「型号名里的显存」与「实际用于估算的显存」：两者不一致时
-            # 上面的峰值显存与余量对应的是另一块卡（见 plan_reporter 的告警）。
+            # The report must be able to compare "the memory in the model name"
+            # with "the memory actually used for estimation": when they differ,
+            # the peak memory and headroom above correspond to a different card
+            # (see the warning in plan_reporter).
             "gpu_memory_gb": next(
                 pool.memory_gb
                 for pool in cluster.gpu_pools
@@ -241,28 +272,34 @@ def plan_workflow(
         },
     )
 
-    # 7. 输出
+    # 7. Output
     if not write_output:
-        logger.info("dry-run: 跳过落盘，仅返回计算结果")
+        logger.info("dry-run: skipping artifact write, returning computed result only")
         return result
 
     if output_dir is None:
-        # dry-run 不落盘，因此允许省略 output_dir；一旦要写产物就必须有目标目录，
-        # 否则会在 mkdir 处抛 TypeError（None 不是路径）。
-        raise ValueError("非 dry-run 模式必须提供 output_dir（产物无处可写）")
+        # dry-run does not write artifacts, so output_dir may be omitted; but
+        # once artifacts must be written a target directory is required,
+        # otherwise mkdir raises TypeError (None is not a path).
+        raise ValueError(
+            "output_dir is required in non-dry-run mode (nowhere to write artifacts)"
+        )
     output = _prepare_output_dir(output_dir)
 
-    # deployment_plan.yaml（附带 SLO 快照，供 reconcile 同源使用）
+    # deployment_plan.yaml (with an SLO snapshot for reconcile to source from)
     plan_data = recommended.model_dump()
-    # advisory 缺席时不得把 None 落盘成 null 字段（产物噪声）。
+    # When advisories are absent, never persist None as null fields (artifact noise).
     plan_data.pop("disaggregation_advisory", None)
     plan_data.pop("multi_pool_placement", None)
     plan_data["slo_snapshot"] = slo.model_dump()
-    # 快照里必须带上「哪些约束其实是内置默认」：SloConstraints 的默认值让没写的
-    # 阈值与写成默认值的阈值在快照里完全一样，下游 reconcile 只能把 45ms 说成
-    # 「来自 plan 快照」。上游 plan 明明已经告警「slo.yaml 未声明 P95 ITL」，
-    # 信息却在交接处丢失，reconcile 又把它当成用户声明的目标去判定违反。
-    # 全部声明时不写该键，产物与旧版一致。
+    # The snapshot must carry "which constraints are actually built-in
+    # defaults": SloConstraints' defaults make unwritten thresholds identical in
+    # the snapshot to explicitly written defaults, so downstream reconcile can
+    # only describe 45ms as "from the plan snapshot". Upstream plan already
+    # warned "slo.yaml does not declare P95 ITL", but the information was lost
+    # at the handoff, and reconcile treated it as a user-declared target when
+    # judging violations. When everything is declared, omit this key and the
+    # artifact matches the old version.
     assumed = assumed_constraint_fields(slo)
     if assumed:
         plan_data["slo_assumed_constraints"] = assumed
@@ -276,7 +313,7 @@ def plan_workflow(
     )
 
     # alternatives.json
-    # advisory 字段缺席时不得把 null 落盘（产物噪声）。
+    # When advisory fields are absent, never persist null (artifact noise).
     alt_data = []
     for a in alternatives:
         d = a.model_dump()
@@ -301,27 +338,35 @@ def reconcile_workflow(
     output_dir: str,
     slo_path: str | None = None,
 ) -> ReconcileResult:
-    """执行完整的 Reconcile 流程.
+    """Run the full reconcile workflow.
 
     Args:
-        slo_path: 显式指定 SLO 文件；缺省时尝试从 plan 的 slo_snapshot 读取，
-            再退化为内置保守默认值。
+        slo_path: explicitly specify the SLO file; by default, try reading the
+            SLO snapshot from the plan first, then fall back to built-in
+            conservative defaults.
     """
-    # 1. 加载输入
+    # 1. Load inputs
     current_plan = load_deployment_plan(plan_path)
     telemetry = load_telemetry(telemetry_path)
     telemetry, duplicate_windows = dedupe_same_window(telemetry)
 
-    # SLO 阈值：显式文件 > plan 快照 > 内置默认，**逐字段**合并。
-    # 曾经的实现是「有 --slo 就整体替换」：一份只写 ``p95_ttft_ms`` 的文件会让
-    # 其余阈值悄悄退回内置默认（如 ITL 45ms），而 plan 快照里明明带着 35ms。
-    # 于是同一份 telemetry 可能因为一个只改 TTFT 的局部覆盖，把真正的 ITL 违反
-    # 判成「可接受」，且产物只写「来源：显式 --slo 文件」，看不出 ITL 是假设值。
+    # SLO thresholds: explicit file > plan snapshot > built-in defaults,
+    # merged **field by field**. An earlier implementation replaced wholesale
+    # whenever --slo was given: a file writing only ``p95_ttft_ms`` would
+    # silently revert the other thresholds to built-in defaults (e.g. ITL
+    # 45ms), even though the plan snapshot carried 35ms. So the same telemetry
+    # could, due to a partial override that only changed TTFT, judge a real ITL
+    # violation as "acceptable", with artifacts writing only "source: explicit
+    # --slo file", leaving no way to see that ITL was an assumed value.
     snapshot = _load_plan_slo_snapshot(plan_path)
-    # 快照里哪些阈值当年是「slo.yaml 没写、取内置默认」：它们只是被快照原样搬运，
-    # 不是用户声明的目标。旧 plan 产物没有这个键 → 空集合，退回「快照即声明」的旧口径。
-    # 快照缺失/损坏时回退的是内置默认，不存在「快照沿用的默认值」；此时仍把残留的
-    # slo_assumed_constraints 当快照来源会输出「沿用 plan 快照」的虚假出处。
+    # Which thresholds in the snapshot were "not written in slo.yaml, took the
+    # built-in default": they were merely carried over verbatim by the
+    # snapshot, not user-declared targets. Old plan artifacts lack this key ->
+    # empty set, falling back to the old interpretation of "snapshot is
+    # declaration". When the snapshot is missing/corrupted, the fallback is the
+    # built-in default and there are no "defaults carried over from the
+    # snapshot"; attributing the leftover slo_assumed_constraints to the
+    # snapshot would then emit a false "inherited from plan snapshot" provenance.
     assumed_in_snapshot = (
         _load_plan_assumed_constraints(plan_path) if snapshot is not None else set()
     )
@@ -351,68 +396,84 @@ def reconcile_workflow(
             name: ("snapshot_assumed" if name in assumed_in_snapshot else "snapshot")
             for name in type(constraints).model_fields
         }
-    # 既无 --slo 又无快照时约束保持 None：此时不存在任何用户声明的 SLO，
-    # 不能凭空引入 minimum_capacity_headroom / maximum_gpu_count 这类默认值
-    # 参与决策（会把「无卡数预算」变成「预算 16 卡」）。
+    # With neither --slo nor a snapshot, constraints stay None: no
+    # user-declared SLO exists, and defaults such as
+    # minimum_capacity_headroom / maximum_gpu_count must not be introduced out
+    # of thin air into the decision (it would turn "no GPU budget" into "a
+    # budget of 16 GPUs").
 
-    # 2. 分析 Telemetry
+    # 2. Analyze telemetry
     analysis = analyze_telemetry(telemetry)
-    # 记录阈值来源：当既无显式 --slo 又无 plan 快照时，会静默使用内置默认
-    # （800/45ms）。若部署真实 SLO 更宽松（如 2000ms），会把正常窗口误判为违反
-    # 并给出错误扩容建议。输出层据此显式声明「阈值来自内置默认」，供人工复核。
+    # Record the threshold source: with neither an explicit --slo nor a plan
+    # snapshot, the built-in defaults (800/45ms) are used silently. If the real
+    # deployment SLO is looser (e.g. 2000ms), normal windows would be misjudged
+    # as violations with wrong scaling advice. The output layer therefore
+    # explicitly declares "thresholds from built-in defaults" for human review.
     analysis["slo_source"] = slo_source
-    # 实际生效的阈值必须与来源一并写进产物：decision_log.md 会出现「TTFT SLO 连续
-    # 3 个窗口违反」这类判定，但不写阈值就无法复核——同一份 telemetry 在快照
-    # 800ms 与显式 --slo 2000ms 下结论完全相反。
+    # The actually effective thresholds must be written into the artifact
+    # together with their source: decision_log.md contains judgments like
+    # "TTFT SLO violated for 3 consecutive windows", but without the thresholds
+    # there is no way to review them - the same telemetry yields opposite
+    # conclusions under a snapshot of 800ms versus an explicit --slo of 2000ms.
     analysis["slo_thresholds"] = {
         "p95_ttft_ms": constraints.p95_ttft_ms
         if constraints
         else DEFAULT_P95_TTFT_MS,
         "p95_itl_ms": constraints.p95_itl_ms if constraints else DEFAULT_P95_ITL_MS,
     }
-    # 逐字段来源：显式 --slo 只覆盖它写出来的字段，其余沿用快照/内置默认。只写
-    # 总来源「显式 --slo 文件」会把继承来的假设值伪装成用户声明值，运维无从判断
-    # 某个阈值到底该不该照办。
+    # Per-field sources: an explicit --slo only overrides the fields it writes;
+    # the rest inherit the snapshot/built-in defaults. Writing only the overall
+    # source "explicit --slo file" disguises inherited assumed values as
+    # user-declared ones, leaving operators unable to judge whether a given
+    # threshold should actually be followed.
     if threshold_sources:
         analysis["slo_threshold_sources"] = threshold_sources
-    # 同一窗口的重复行被合并时如实披露：会被计入「连续窗口」判断的观测变少，
-    # 运维需要知道实际证据窗口数而不是原始行数。
+    # Disclose duplicate rows in the same window honestly when merged: the
+    # observations counted in "consecutive windows" become fewer, and operators
+    # need the actual number of evidence windows, not the raw row count.
     if duplicate_windows:
         analysis["duplicate_windows_merged"] = duplicate_windows
 
-    # 3. 跨周期状态：回填上次操作窗口，实现 cooldown
+    # 3. Cross-cycle state: backfill the last action window to implement cooldown
     output = _prepare_output_dir(output_dir)
 
     state = load_state(output)
     last_action_window = state.last_action_window
     current_window = window_index(telemetry[-1].timestamp) if telemetry else 0
-    # 状态文件存在却读不出窗口（截断/非 UTF-8/字段被改类型）：丢掉的是防震荡
-    # 历史，本轮冷却期不生效，上一次刚执行的扩容可能被立刻重复。与 future_window
-    # 同一口径——不能只在日志里留 WARNING，否则产物看起来像「从未有过操作」。
+    # When the state file exists but its window cannot be read (truncated /
+    # non-UTF-8 / field type changed): what is lost is the anti-oscillation
+    # history, this cycle's cooldown is inactive, and the last scaling may be
+    # immediately repeated. Same interpretation as future_window - a WARNING in
+    # the log alone would make the artifact look like "no action was ever taken".
     if state.ignored_reason is not None:
         logger.warning(
-            "跨周期状态文件无法使用（%s），本次按无历史状态处理", state.ignored_reason
+            "Cross-cycle state file unusable (%s); treating this run as having no history", state.ignored_reason
         )
         analysis["state_ignored_reason"] = state.ignored_reason
         analysis["current_window"] = current_window
-    # 状态文件可能被外部编辑（load 侧已容忍格式损坏）：窗口号不可能大于当前
-    # 窗口（窗口序号随时间单调递增）。出现「未来窗口」说明状态已被篡改/损坏，
-    # 若照单全收，(current - last) 恒为负会让冷却永不结束，且「后续周期重试」
-    # 的提示成为虚假承诺。此时视为无历史状态并记录警告，与 docstring 的优雅
-    # 降级承诺一致。
+    # The state file may be edited externally (the load side already tolerates
+    # corruption): a window number cannot exceed the current window (window
+    # indices increase monotonically over time). A "future window" indicates
+    # the state has been tampered with/corrupted; accepting it as-is makes
+    # (current - last) always negative, so cooldown never ends, and the
+    # "retry in a later cycle" hint becomes a false promise. Treat it as no
+    # history with a warning, consistent with the docstring's graceful
+    # degradation promise.
     if (
         telemetry
         and last_action_window is not None
         and last_action_window > current_window
     ):
         logger.warning(
-            "状态文件中的 last_action_window=%d 大于当前窗口=%d，视为损坏数据并忽略",
+            "State file's last_action_window=%d is greater than the current window=%d; treating as corrupted data and ignoring",
             last_action_window,
             current_window,
         )
-        # 忽略历史状态等于放弃防震荡保护：本次可能重复执行上次操作。仅在日志里
-        # 留一句 WARNING（默认不显示）会让产物看起来像「从未有过操作」，必须把
-        # 丢弃原因和两个窗口号写进产物，运维才能判断是否真的可以执行。
+        # Ignoring history gives up anti-oscillation protection: this run may
+        # repeat the last action. A single WARNING in the log (hidden by
+        # default) would make the artifact look like "no action was ever
+        # taken"; the discard reason and both window numbers must go into the
+        # artifact so operators can judge whether execution is truly safe.
         analysis["state_ignored_reason"] = "future_window"
         analysis["state_last_action_window"] = last_action_window
         analysis["current_window"] = current_window
@@ -422,7 +483,7 @@ def reconcile_workflow(
         current_window=current_window,
     )
 
-    # 4. 决策
+    # 4. Decide
     actions = decide_actions(
         plan=current_plan,
         telemetry=telemetry,
@@ -430,13 +491,17 @@ def reconcile_workflow(
         constraints=constraints,
         safeguard=safeguard,
     )
-    # 有触发信号但被冷却期压制：与「一切正常」是两回事，需在输出中区分，
-    # 否则同一条 SLO 违反的 telemetry 第二次 reconcile 会被误报为部署健康。
+    # A trigger signal was present but suppressed by cooldown: this differs
+    # from "all is well" and must be distinguished in the output, otherwise a
+    # second reconcile of the same SLO-violating telemetry would be misreported
+    # as a healthy deployment.
     if not actions and safeguard.blocked_by_cooldown:
         analysis["cooldown_blocked"] = True
-        # 被压制的建议动作一并写入摘要供报告披露：只说「有信号被压制」而不说
-        # 压的是什么（扩容还是降并发、幅度多少），运维无法判断是否需要人工
-        # 提前执行同样的变更。
+        # Also write the suppressed recommended action into the summary for
+        # report disclosure: saying only "a signal was suppressed" without what
+        # was suppressed (scale-out or reduce concurrency, and by how much)
+        # leaves operators unable to judge whether to apply the same change
+        # manually ahead of time.
         blocked = safeguard.blocked_action
         if blocked is not None:
             analysis["cooldown_blocked_action"] = {
@@ -444,23 +509,32 @@ def reconcile_workflow(
                 "field": blocked.field,
                 "from_value": blocked.from_value,
                 "to_value": blocked.to_value,
-                # 触发原因必须一起留下：被压制的动作是唯一写着「为什么该改」的载体，
-                # 只留字段名与数字时，产物里只剩「有信号触发了一次变更」——可能是
-                # OOM、KV 临界、TTFT/ITL 违反，也可能只是缩容。OOM 恰恰是没有
-                # pending_* 兜底披露的那个信号（它一旦被压制，摘要里只剩一行
-                # "OOM events: N"），读者因此无法判断要不要立刻人工执行同样的变更。
+                # The trigger reason must be kept together: the suppressed
+                # action is the only record of "why this should change"; with
+                # only the field name and numbers, the artifact retains just "a
+                # signal triggered a change" - which could be OOM, KV
+                # criticality, a TTFT/ITL violation, or just a scale-down. OOM
+                # is exactly the signal without pending_* disclosure (once
+                # suppressed, the summary keeps only one line "OOM events: N"),
+                # leaving readers unable to judge whether to apply the same
+                # change manually right away.
                 "reason": blocked.reason,
                 "origin": analysis.get("cooldown_blocked_origin", ""),
             }
-    # 错误率异常（即使延迟/SLO 正常）：延迟指标健康不代表服务健康，37% 请求
-    # 失败却被报「在可接受范围内」会误导运维。不自动产出配置操作，仅标记供
-    # 输出层如实提示需人工排查（高错误率多源于应用层/上游故障）。
-    # 注意：标记与是否产出动作无关——同周期给出「降并发」建议并不解决请求失败，
-    # 曾经的 ``not actions`` 前置条件会让错误率信号在产出动作时整条消失。
+    # Elevated error rate (even if latency/SLO look fine): healthy latency does
+    # not mean a healthy service; reporting "within acceptable range" while 37%
+    # of requests fail misleads operators. No config action is produced
+    # automatically, only a flag so the output layer honestly prompts for manual
+    # investigation (high error rates usually stem from application-layer or
+    # upstream failures).
+    # Note: the flag is independent of whether actions are produced - a
+    # "reduce concurrency" suggestion in the same cycle does not fix request
+    # failures; an earlier ``not actions`` precondition made the error-rate
+    # signal vanish entirely whenever an action was produced.
     if is_error_rate_elevated(analysis):
         analysis["error_rate_elevated"] = True
     logger.info(
-        "Reconcile 完成: 窗口=%d, 上次操作窗口=%s, 当前窗口=%d, 操作数=%d",
+        "Reconcile complete: windows=%d, last action window=%s, current window=%d, actions=%d",
         len(telemetry),
         last_action_window,
         current_window,
@@ -473,7 +547,7 @@ def reconcile_workflow(
         current_plan=current_plan.model_dump(),
     )
 
-    # 5. 输出
+    # 5. Output
     actions_data = [a.model_dump() for a in actions]
     _atomic_write_text(
         output / "actions.json",
@@ -483,14 +557,15 @@ def reconcile_workflow(
     report = generate_reconcile_report(result)
     _atomic_write_text(output / "decision_log.md", report)
 
-    # Prometheus 文本格式指标：把本轮分析摘要与动作转译给监控栈抓取
-    # （file_sd / textfile collector），避免每轮对账都要人工读 Markdown。
+    # Prometheus text-format metrics: translate this cycle's analysis summary
+    # and actions for the monitoring stack to scrape (file_sd / textfile
+    # collector), so each reconcile does not require a human to read Markdown.
     _atomic_write_text(
         output / "metrics.txt",
         generate_metrics(actions, analysis, current_plan.model_dump()),
     )
 
-    # 若有操作，记录窗口序号供下个周期 cooldown 使用
+    # If actions were produced, record the window index for the next cycle's cooldown
     if actions and telemetry:
         save_last_action_window(output, current_window, telemetry[-1].timestamp)
 
@@ -498,7 +573,7 @@ def reconcile_workflow(
 
 
 def _load_plan_slo_snapshot(plan_path: str):
-    """从 deployment_plan.yaml 读取 slo_snapshot（若存在）."""
+    """Read slo_snapshot from deployment_plan.yaml (if present)."""
     from autopilot.models import SloConfig
 
     with open(plan_path, encoding="utf-8-sig") as f:
@@ -509,15 +584,19 @@ def _load_plan_slo_snapshot(plan_path: str):
     try:
         return SloConfig(**snapshot)
     except Exception as e:
-        logger.warning("解析 plan 中的 slo_snapshot 失败，回退到内置默认阈值: %s", e)
+        logger.warning(
+            "Failed to parse slo_snapshot in plan; falling back to built-in default thresholds: %s", e
+        )
         return None
 
 
 def _load_plan_assumed_constraints(plan_path: str) -> set[str]:
-    """从 deployment_plan.yaml 读取 slo_assumed_constraints（若存在）.
+    """Read slo_assumed_constraints from deployment_plan.yaml (if present).
 
-    该键记录 plan 阶段「slo.yaml 没写、实际取内置默认」的约束字段名。缺失即视为
-    没有这类字段（旧产物：快照里的每个阈值都当成用户声明）。
+    This key records the names of constraint fields that were "not written in
+    slo.yaml and actually took the built-in default" during the plan phase. Its
+    absence is treated as there being no such fields (old artifacts: every
+    threshold in the snapshot is taken as user-declared).
     """
     with open(plan_path, encoding="utf-8-sig") as f:
         data = yaml.safe_load(f) or {}

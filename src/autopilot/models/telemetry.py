@@ -1,4 +1,4 @@
-"""线上 Telemetry 数据."""
+"""Production telemetry data."""
 
 from datetime import datetime
 
@@ -8,24 +8,34 @@ from autopilot.models.base import StrictInputModel
 
 
 class TelemetryRecord(StrictInputModel):
-    """单个时间窗口的 Telemetry.
+    """Telemetry for a single time window.
 
-    数值带有物理边界：利用率/错误率必须落在 [0,1]，计数与速率为非负。
-    越界值会污染下游阈值判断（如 kv_cache_utilization=2.0 会恒过 0.95 临界），
-    因此在加载边界即拒绝。
+    Numeric fields carry physical bounds: utilization/error rates must fall
+    in [0,1], and counts/rates must be non-negative. Out-of-range values
+    pollute downstream threshold decisions (e.g. kv_cache_utilization=2.0
+    would always pass the 0.95 threshold), so they are rejected at the load
+    boundary.
 
-    禁止未知字段：字段名拼写偏差（如 ``omm_count``）会被静默忽略并回退到
-    默认 0，悄悄丢弃真实存在的 OOM 信号，使决策引擎错过最高优先级的应急操作。
+    Unknown fields are forbidden: a field-name typo (e.g. ``omm_count``)
+    would be silently ignored and fall back to the default 0, quietly
+    discarding a real OOM signal and making the decision engine miss the
+    highest-priority emergency action.
 
-    禁止非有限数值（±Inf/NaN）：JSON 允许 ``Infinity`` 字面量，而 ``ge``/``le``
-    边界拦不住 ``+Inf``（``inf >= 0`` 成立）。一条 ``p95_itl_ms=Infinity`` 会让
-    分析摘要输出 ``avg=inf``、并把本应上升的趋势误判为 ``decreasing``
-    （首段有限、末段为 inf 时 ``second/first`` 比值失真），污染下游决策。
+    Non-finite numbers (±Inf/NaN) are forbidden: JSON accepts the
+    ``Infinity`` literal, and ``ge``/``le`` bounds cannot catch ``+Inf``
+    (``inf >= 0`` holds). A single ``p95_itl_ms=Infinity`` would make the
+    analysis summary output ``avg=inf`` and misread a rising trend as
+    ``decreasing`` (when the leading segment is finite and the last is inf,
+    the ``second/first`` ratio is distorted), polluting downstream decisions.
 
-    ``timestamp`` 必须是可解析的 ISO 8601：窗口序号（``reconciler.state.window_index``）
-    与「连续窗口」判定都靠它换算。此前该字段只是裸 ``str``，格式错误要等到加载后
-    排序时才暴露，错误消息里没有行号（上千行 telemetry 无从定位）；在模型边界校验
-    后，错误统一走 ``_validate_model``，自带文件与行号。
+    ``timestamp`` must be parseable ISO 8601: both the window index
+    (``reconciler.state.window_index``) and the "consecutive windows"
+    determination convert from it. Previously this field was a bare ``str``,
+    so malformed values only surfaced when sorting after loading, with error
+    messages lacking line numbers (impossible to locate among thousands of
+    telemetry lines); after validating at the model boundary, errors flow
+    uniformly through ``_validate_model`` with file and line numbers
+    attached.
     """
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
@@ -46,19 +56,20 @@ class TelemetryRecord(StrictInputModel):
     @field_validator("timestamp")
     @classmethod
     def validate_timestamp(cls, v: str) -> str:
-        """时间戳必须能被解析（容忍末尾 ``Z`` 与无时区）."""
+        """The timestamp must be parseable (tolerating a trailing ``Z`` and
+        no timezone)."""
         try:
             datetime.fromisoformat(v.replace("Z", "+00:00"))
         except ValueError as e:
-            raise ValueError(f"时间戳不是合法的 ISO 8601 时间: {v!r}") from e
+            raise ValueError(f"timestamp is not a valid ISO 8601 time: {v!r}") from e
         return v
 
 
 class ReconcileAction(BaseModel):
-    """Reconcile 建议的操作."""
+    """Operation recommended by reconcile."""
 
     action: str  # scale_replicas, adjust_max_num_seqs, etc.
-    field: str = ""  # 修改的字段名
+    field: str = ""  # Name of the modified field
     from_value: int | float | bool | str = ""
     to_value: int | float | bool | str = ""
     reason: str
@@ -68,7 +79,7 @@ class ReconcileAction(BaseModel):
 
 
 class ReconcileResult(BaseModel):
-    """Reconcile 命令的完整输出."""
+    """Full output of the reconcile command."""
 
     actions: list[ReconcileAction]
     analysis_summary: dict = {}

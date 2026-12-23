@@ -1,4 +1,4 @@
-"""数据加载工具."""
+"""Data loading utilities."""
 
 import json
 from collections.abc import Mapping
@@ -22,51 +22,57 @@ from autopilot.models import (
 
 
 class InputLoadError(ValueError):
-    """输入文件解析错误，携带文件与行号上下文."""
+    """Input file parsing error, carrying file and line number context."""
 
 
 M = TypeVar("M", bound=BaseModel)
 
-# pydantic 的校验错误原文是英文，且末尾带 pydantic 文档链接。直接倒给用户既不知道
-# 是哪个文件、也不知道是第几条记录，CLI 里还会和其它「Error: ...」风格不一致。
-# 按 pydantic 的错误类型（而非英文 msg 前缀）翻译，并把 ctx 里的边界值带回消息：
-# 越界时只说「Input should be greater than or equal to 0」等于不给可执行信息，
-# 而「应大于等于 0」才让人直接知道该改哪个值。未覆盖的类型保留原文。
+# Pydantic's raw validation error messages end with a link to the pydantic
+# docs. Handing them to the user directly tells them neither which file nor
+# which record failed, and the style would be inconsistent with other
+# "Error: ..." output in the CLI. Errors are translated by pydantic's error
+# type (not the English msg prefix), and boundary values from ctx are folded
+# back into the message: on an out-of-range value, saying only "Input should
+# be greater than or equal to 0" gives no actionable information, whereas
+# "should be greater than or equal to 0" tells the user exactly which value
+# to change. Types not covered here keep the original text.
 _VALIDATION_TYPE_HINTS: dict[str, str] = {
-    "missing": "缺少必填字段",
-    "extra_forbidden": "不支持的字段",
-    "greater_than": "应大于 {gt}",
-    "greater_than_equal": "应大于等于 {ge}",
-    "less_than": "应小于 {lt}",
-    "less_than_equal": "应小于等于 {le}",
-    "string_too_short": "长度不能少于 {min_length}",
-    "string_too_long": "长度不能超过 {max_length}",
-    "int_parsing": "应为整数（无法解析）",
-    "int_type": "应为整数",
-    "float_parsing": "应为数字（无法解析）",
-    "float_type": "应为数字",
-    "bool_parsing": "应为布尔值",
-    "bool_type": "应为布尔值",
-    "string_type": "应为字符串",
-    "list_type": "应为列表",
-    "dict_type": "应为映射/对象",
-    "model_type": "应为映射/对象: {class_name}",
-    "literal_error": "取值必须是 {expected} 之一",
-    "enum": "取值必须是 {expected} 之一",
-    "finite_number": "应为有限数值（不接受 NaN/Inf）",
-    "invalid_key": "键必须是字符串（YAML 里 1:、true: 会解析成非字符串键）",
+    "missing": "missing required field",
+    "extra_forbidden": "unsupported field",
+    "greater_than": "should be greater than {gt}",
+    "greater_than_equal": "should be greater than or equal to {ge}",
+    "less_than": "should be less than {lt}",
+    "less_than_equal": "should be less than or equal to {le}",
+    "string_too_short": "length must not be less than {min_length}",
+    "string_too_long": "length must not exceed {max_length}",
+    "int_parsing": "expected an integer (unparseable)",
+    "int_type": "expected an integer",
+    "float_parsing": "expected a number (unparseable)",
+    "float_type": "expected a number",
+    "bool_parsing": "expected a boolean",
+    "bool_type": "expected a boolean",
+    "string_type": "expected a string",
+    "list_type": "expected a list",
+    "dict_type": "expected a mapping/object",
+    "model_type": "expected a mapping/object: {class_name}",
+    "literal_error": "value must be one of {expected}",
+    "enum": "value must be one of {expected}",
+    "finite_number": "expected a finite number (NaN/Inf not accepted)",
+    "invalid_key": "keys must be strings (in YAML, 1: and true: parse as non-string keys)",
 }
 
-# 自定义校验器（field_validator）抛的 ValueError，pydantic 会加上英文前缀
+# ValueErrors raised by custom validators (field_validator) get an English
+# prefix added by pydantic
 _VALUE_ERROR_PREFIX = "Value error, "
 
 
 def _format_validation_error(error: ValidationError, limit: int = 3) -> str:
-    """把 pydantic 校验错误压成一行：``字段: 原因; ...``（最多列 limit 条）."""
+    """Compress a pydantic validation error into one line:
+    ``field: reason; ...`` (at most `limit` entries)."""
     items = error.errors()
     parts = [f"{_error_loc(item)}: {_translate_error(item)}" for item in items[:limit]]
     if len(items) > limit:
-        parts.append(f"...（共 {len(items)} 处字段错误）")
+        parts.append(f"... ({len(items)} field errors in total)")
     return "; ".join(parts)
 
 
@@ -75,20 +81,22 @@ def _error_loc(item: Mapping[str, Any]) -> str:
 
 
 class _CtxView(dict[str, Any]):
-    """ctx 视图：模板里出现但 ctx 未提供的占位符渲染为空，不抛 KeyError."""
+    """ctx view: placeholders referenced by a template but absent from ctx
+    render as empty instead of raising KeyError."""
 
     def __missing__(self, key: str) -> str:
         return ""
 
 
 def _translate_error(item: Mapping[str, Any]) -> str:
-    """按错误类型把原因译成中文；未覆盖的类型保留 pydantic 原文."""
+    """Translate the reason by error type; uncovered types keep pydantic's
+    original text."""
     msg: str = item.get("msg", "")
     template = _VALIDATION_TYPE_HINTS.get(item.get("type", ""))
     if template is not None:
         return template.format_map(_CtxView(item.get("ctx") or {}))
     if msg.startswith(_VALUE_ERROR_PREFIX):
-        # 自定义校验器的中文原因不该被英文前缀包着
+        # Reasons from custom validators should not be wrapped in the English prefix
         return msg[len(_VALUE_ERROR_PREFIX) :]
     return msg
 
@@ -100,49 +108,56 @@ def _validate_model(
     kind: str,
     lineno: int | None = None,
 ) -> M:
-    """构造校验模型，失败时抛带文件（与行号）的 InputLoadError.
+    """Construct and validate the model, raising an InputLoadError carrying
+    the file (and line number) on failure.
 
-    直接调用 ``Model(**data)`` 会让 ``ValidationError`` 冒到 CLI，输出是
-    「Field required [type=missing, input_value=...] + pydantic 文档链接」的一坨，
-    既没有文件名也没有行号（telemetry/traffic 有上千行时无从定位）。
-    另外 YAML 顶层出现非字符串键（如 ``1:``、``true:``）时，``**data`` 解包会在
-    进入 pydantic 之前抛 TypeError（keywords must be strings），CLI 只捕获
-    RuntimeError/ValueError 会泄漏裸 traceback；``model_validate`` 直接接收 dict，
-    由 pydantic 把这些键作为不支持的字段报进 ValidationError。
+    Calling ``Model(**data)`` directly lets ``ValidationError`` bubble up to
+    the CLI, producing a blob like "Field required [type=missing,
+    input_value=...] + pydantic doc link" with neither a file name nor a line
+    number (impossible to locate among thousands of telemetry/traffic lines).
+    Also, when the YAML top level has non-string keys (e.g. ``1:``,
+    ``true:``), ``**data`` unpacking raises TypeError before pydantic is even
+    reached ("keywords must be strings"); the CLI only catches
+    RuntimeError/ValueError and would leak a bare traceback.
+    ``model_validate`` takes the dict directly, letting pydantic report those
+    keys as unsupported fields within the ValidationError.
     """
     try:
         return model.model_validate(data)
     except ValidationError as e:
         where = f"{path}:{lineno}" if lineno is not None else f"{path}"
         raise InputLoadError(
-            f"{kind} 字段校验失败: {where}: {_format_validation_error(e)}"
+            f"{kind} field validation failed: {where}: {_format_validation_error(e)}"
         ) from e
 
 
 def _encoding_hint(path: Path) -> str:
-    """识别常见的非 UTF-8 编码 BOM，给出可执行的修复建议.
+    """Detect common non-UTF-8 BOM encodings and give an actionable fix.
 
-    Windows 记事本的「Unicode」选项保存出来的就是 UTF-16LE（带 BOM）。这类文件
-    解码失败时若只报 ``'utf-8' codec can't decode byte 0xff in position 0``，
-    用户很难意识到是编码问题，更不知道要「另存为 UTF-8」。
+    Windows Notepad's "Unicode" option saves UTF-16LE (with BOM). If such a
+    file only reports ``'utf-8' codec can't decode byte 0xff in position 0``
+    on decode failure, users can hardly tell it is an encoding issue, let
+    alone that they should "save as UTF-8".
     """
     try:
         head = path.read_bytes()[:4]
-    except OSError:  # pragma: no cover - 读取头字节失败时不影响主错误
+    except OSError:  # pragma: no cover - failing to read the header does not affect the main error
         return ""
     if head.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
-        return "（文件看起来是 UTF-32 编码，请另存为 UTF-8）"
+        return " (the file looks like UTF-32 encoded; please save it as UTF-8)"
     if head.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return "（文件看起来是 UTF-16 编码，请另存为 UTF-8）"
+        return " (the file looks like UTF-16 encoded; please save it as UTF-8)"
     return ""
 
 
 def _parse_iso_epoch(timestamp: str) -> float:
-    """把 ISO 时间戳解析为 Unix 秒（用于可靠的时序排序）.
+    """Parse an ISO timestamp into Unix seconds (for reliable chronological
+    sorting).
 
-    兼容末尾 'Z'、显式时区偏移与无时区（按 UTC 处理）。
-    直接对 ISO 字符串做字典序排序在混用不同时区偏移时会得到错误顺序，
-    因此这里统一按真实时刻排序。
+    Tolerates a trailing 'Z', explicit timezone offsets, and no timezone
+    (treated as UTC). Lexicographic sorting of ISO strings yields wrong
+    order when different timezone offsets are mixed, so sorting is done by
+    the actual point in time here.
     """
     ts = timestamp.replace("Z", "+00:00")
     dt = datetime.fromisoformat(ts)
@@ -157,15 +172,20 @@ def _walk_yaml_node(
     prefix: str = "",
     visited: set[int] | None = None,
 ) -> list[str]:
-    """遍历映射与序列节点，收集其下所有映射的重复键.
+    """Walk mapping and sequence nodes, collecting duplicate keys in all
+    mappings beneath them.
 
-    序列（YAML 列表）节点必须显式下钻——如 backends.yaml ``gpu_pool:`` 下的
-    池映射经列表包一层，直接在映射递归里只会对 value_node 判断 MappingNode，
-    序列项内的嵌套映射会被漏检。
+    Sequence (YAML list) nodes must be descended into explicitly — e.g. the
+    pool mappings under ``gpu_pool:`` in backends.yaml are wrapped in a list;
+    only checking value_node for MappingNode in the mapping recursion would
+    miss nested mappings inside sequence items.
 
-    ``visited`` 记录已遍历节点的 id：``yaml.compose`` 会把别名解析为同一个节点
-    对象，自引用别名（``a: &x [*x]``）会让递归无限展开并抛 RecursionError，
-    多层别名复用时也会指数级重复遍历；同一节点的重复键在首次遍历已能查出。
+    ``visited`` records the ids of visited nodes: ``yaml.compose`` resolves
+    aliases to the same node object, so self-referencing aliases
+    (``a: &x [*x]``) would expand the recursion indefinitely and raise
+    RecursionError, and multi-level alias reuse would be traversed
+    exponentially; duplicates of the same node are already found on the
+    first visit.
     """
     if visited is None:
         visited = set()
@@ -185,17 +205,20 @@ def _walk_yaml_node(
 
 
 def _resolved_yaml_key(loader: yaml.SafeLoader, key_node: yaml.Node) -> object:
-    """按 safe_load 的实际语义解析键，用于判断两个键是否会落到同一个 dict 槽.
+    """Resolve a key with the actual semantics of safe_load, to decide whether
+    two keys would land in the same dict slot.
 
-    只比较原始文本会把 ``1`` 与 ``"1"`` 误判为重复（它们在 Python 里是两个
-    不同的键），又漏掉 ``true``/``True``、``null``/``~``、``1``/``1.0`` 这类
-    写法不同但 safe_load 后相等、会被静默覆盖的键。
+    Comparing raw text would falsely flag ``1`` and ``"1"`` as duplicates
+    (they are two distinct keys in Python), while missing keys like
+    ``true``/``True``, ``null``/``~``, ``1``/``1.0`` that differ in text but
+    are equal after safe_load and would be silently overwritten.
     """
     if isinstance(key_node, yaml.ScalarNode):
         try:
             return loader.construct_object(key_node)
         except yaml.YAMLError:
-            # 未知/自定义标签留给随后的 safe_load 报带路径的错误
+            # Unknown/custom tags are left for the subsequent safe_load to
+            # report with a path
             return key_node.value
     return str(key_node.value)
 
@@ -206,10 +229,13 @@ def _duplicate_yaml_keys(
     prefix: str = "",
     visited: set[int] | None = None,
 ) -> list[str]:
-    """递归收集 YAML 映射节点里的重复键（PyYAML safe_load 静默取最后一个值）.
+    """Recursively collect duplicate keys in a YAML mapping node (PyYAML's
+    safe_load silently keeps the last value).
 
-    运维复制粘贴配置块时常见同文件重复键：静默 last-wins 会让第一个值被无提示
-    地丢弃，与仓库「拒绝静默回退」哲学冲突，故在 safe_load 之前用节点树显式检测。
+    Duplicate keys in the same file are common when operators copy-paste
+    config blocks: silent last-wins drops the first value without notice,
+    conflicting with the repository's "no silent fallback" philosophy, so
+    they are explicitly detected via the node tree before safe_load.
     """
     seen: set[object] = set()
     dups: list[str] = []
@@ -226,82 +252,94 @@ def _duplicate_yaml_keys(
 
 
 def _reject_dup_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """json.loads 的 object_pairs_hook：JSON 行内重复键显式拒绝.
+    """object_pairs_hook for json.loads: explicitly reject duplicate keys
+    within a JSON line.
 
-    json.loads 对重复键静默 last-wins（Python dict 语义），与 YAML 侧的
-    ``_duplicate_yaml_keys`` 同源问题：重复键是配置/数据错误，静默覆盖
-    违反「拒绝静默回退」哲学。
+    json.loads silently applies last-wins to duplicate keys (Python dict
+    semantics) — the same problem as ``_duplicate_yaml_keys`` on the YAML
+    side: duplicate keys are a config/data error, and silent overwriting
+    violates the "no silent fallback" philosophy.
     """
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError(f"重复键: {key}")
+            raise ValueError(f"duplicate key: {key}")
         result[key] = value
     return result
 
 
 def load_yaml(path: str | Path) -> dict:
-    """加载 YAML 文件.
+    """Load a YAML file.
 
-    读取失败（如把目录当作输入文件传入）时抛 ``InputLoadError``，CLI 才能给出
-    清晰错误；否则会泄漏 ``IsADirectoryError``/裸 ``OSError`` traceback
-    （``click.Path(exists=True)`` 允许目录通过校验）。
+    Read failures (e.g. passing a directory as the input file) raise
+    ``InputLoadError`` so the CLI can give a clear error; otherwise an
+    ``IsADirectoryError``/bare ``OSError`` traceback would leak (the
+    ``click.Path(exists=True)`` validation lets directories through).
 
-    统一用 ``utf-8-sig`` 读取：Windows 记事本/Excel 默认会给 UTF-8 文件加 BOM，
-    与 JSONL 侧保持一致地容忍（纯 UTF-8 解码结果不受影响）。
+    Files are read with ``utf-8-sig`` uniformly: Windows Notepad/Excel add a
+    BOM to UTF-8 files by default, and this tolerates it consistently with
+    the JSONL side (pure UTF-8 decoding results are unaffected).
     """
     path = Path(path)
     try:
         text = path.read_text(encoding="utf-8-sig")
         node = yaml.compose(text)
     except yaml.YAMLError as e:
-        raise InputLoadError(f"解析 YAML 失败: {path}: {e}") from e
+        raise InputLoadError(f"failed to parse YAML: {path}: {e}") from e
     except UnicodeDecodeError as e:
-        # 非 UTF-8 内容（如 GBK 编码、二进制垃圾）在读取阶段就会抛
-        # UnicodeDecodeError，它不是 OSError 也不是 YAMLError，会以裸 traceback
-        # 泄漏给用户。这里统一转成带路径的 InputLoadError。
+        # Non-UTF-8 content (e.g. GBK-encoded, binary garbage) raises
+        # UnicodeDecodeError at read time; it is neither OSError nor
+        # YAMLError and would leak a bare traceback to the user. Here it is
+        # uniformly converted into an InputLoadError with the path.
         raise InputLoadError(
-            f"文件不是合法 UTF-8 编码: {path}: {e}{_encoding_hint(path)}"
+            f"file is not valid UTF-8: {path}: {e}{_encoding_hint(path)}"
         ) from e
     except OSError as e:
-        raise InputLoadError(f"无法读取文件: {path}: {e}") from e
+        raise InputLoadError(f"cannot read file: {path}: {e}") from e
     if node is None or node.tag == "tag:yaml.org,2002:null":
-        raise InputLoadError(f"文件为空或内容为 null: {path}")
+        raise InputLoadError(f"file is empty or content is null: {path}")
     if not isinstance(node, yaml.MappingNode):
         raise InputLoadError(
-            f"YAML 顶层应为映射(dict): {path} (实际 {type(node).__name__})"
+            f"YAML top level must be a mapping (dict): {path} (got {type(node).__name__})"
         )
     try:
         dups = _walk_yaml_node(node, yaml.SafeLoader(""))
     except (yaml.YAMLError, ValueError) as e:
-        # 构造阶段除 ConstructorError 外，非法日期/显式 !!int 等标量解析会抛
-        # ValueError（如 2024-13-45）；不包装会丢失文件路径与 YAML 上下文。
-        raise InputLoadError(f"解析 YAML 失败: {path}: {e}") from e
+        # In the construction phase, besides ConstructorError, invalid
+        # dates/explicit !!int and other scalar parsing raise ValueError
+        # (e.g. 2024-13-45); without wrapping, the file path and YAML context
+        # are lost.
+        raise InputLoadError(f"failed to parse YAML: {path}: {e}") from e
     if dups:
-        shown = "、".join(dups[:3])
-        extra = f"（共 {len(dups)} 处）" if len(dups) > 3 else ""
+        shown = ", ".join(dups[:3])
+        extra = f" ({len(dups)} in total)" if len(dups) > 3 else ""
         raise InputLoadError(
-            f"YAML 存在重复键: {path}: {shown}{extra}；PyYAML 会静默取最后一个值，请删除重复项"
+            f"YAML has duplicate keys: {path}: {shown}{extra}; PyYAML silently keeps"
+            " the last value, please remove the duplicates"
         )
     try:
         data = yaml.safe_load(text)
     except (yaml.YAMLError, ValueError) as e:
-        # compose 阶段只做语法解析；未知/自定义标签（如 ``!custom``）要到
-        # safe_load 的 constructor 阶段才会抛 ConstructorError（同属 YAMLError），
-        # 非法日期等标量构造会抛 ValueError，不在这里包装会泄漏裸 traceback。
-        raise InputLoadError(f"解析 YAML 失败: {path}: {e}") from e
-    # 顶层是 MappingNode 不等于构造结果是 dict：``!!set`` 的节点也是 MappingNode，
-    # safe_load 返回 set；此前用 assert，畸形输入会以裸 AssertionError 泄漏，
-    # 而不是带路径的 InputLoadError。
+        # The compose phase only does syntax parsing; unknown/custom tags
+        # (e.g. ``!custom``) only raise ConstructorError in safe_load's
+        # constructor phase (also a YAMLError), and constructing invalid dates
+        # and similar scalars raises ValueError; without wrapping here, a bare
+        # traceback would leak.
+        raise InputLoadError(f"failed to parse YAML: {path}: {e}") from e
+    # The top level being a MappingNode does not mean the constructed result
+    # is a dict: ``!!set`` nodes are MappingNode too, and safe_load returns a
+    # set; an assert was used previously, so malformed input leaked a bare
+    # AssertionError instead of an InputLoadError with the path.
     if not isinstance(data, dict):
         raise InputLoadError(
-            f"YAML 顶层应为映射(dict): {path} (实际 {type(data).__name__})"
+            f"YAML top level must be a mapping (dict): {path} (got {type(data).__name__})"
         )
     return data
 
 
 def _iter_jsonl(path: str | Path) -> list[tuple[int, dict]]:
-    """加载 JSONL 文件，返回 ``(行号, 记录)``，坏行附带文件/行号报错."""
+    """Load a JSONL file, returning ``(line number, record)``; bad lines
+    report errors with file/line numbers."""
     path = Path(path)
     records: list[tuple[int, dict]] = []
     try:
@@ -314,110 +352,123 @@ def _iter_jsonl(path: str | Path) -> list[tuple[int, dict]]:
                     record = json.loads(line, object_pairs_hook=_reject_dup_keys)
                 except json.JSONDecodeError as e:
                     raise InputLoadError(
-                        f"解析 JSONL 失败: {path}:{lineno}: {e.msg}"
+                        f"failed to parse JSONL: {path}:{lineno}: {e.msg}"
                     ) from e
                 except ValueError as e:
-                    # object_pairs_hook 抛出的重复键错误
+                    # Duplicate-key error raised by object_pairs_hook
                     raise InputLoadError(
-                        f"解析 JSONL 失败: {path}:{lineno}: {e}"
+                        f"failed to parse JSONL: {path}:{lineno}: {e}"
                     ) from e
                 if not isinstance(record, dict):
                     raise InputLoadError(
-                        f"JSONL 每行应为对象(dict): {path}:{lineno} "
-                        f"(实际 {type(record).__name__})"
+                        f"each JSONL line must be an object (dict): {path}:{lineno} "
+                        f"(got {type(record).__name__})"
                     )
                 records.append((lineno, record))
     except UnicodeDecodeError as e:
-        # 同 load_yaml：非 UTF-8 内容在逐行解码时抛 UnicodeDecodeError，
-        # 必须转成带路径的 InputLoadError 而不是泄漏裸 traceback。
+        # Same as load_yaml: non-UTF-8 content raises UnicodeDecodeError while
+        # decoding line by line; it must be converted to an InputLoadError
+        # with the path rather than leaking a bare traceback.
         raise InputLoadError(
-            f"文件不是合法 UTF-8 编码: {path}: {e}{_encoding_hint(path)}"
+            f"file is not valid UTF-8: {path}: {e}{_encoding_hint(path)}"
         ) from e
     except OSError as e:
-        raise InputLoadError(f"无法读取文件: {path}: {e}") from e
+        raise InputLoadError(f"cannot read file: {path}: {e}") from e
     return records
 
 
 def load_jsonl(path: str | Path) -> list[dict]:
-    """加载 JSONL 文件，坏行附带文件/行号报错.
+    """Load a JSONL file; bad lines report errors with file/line numbers.
 
-    每一行必须解析为 JSON 对象(dict)。合法 JSON 但非对象（如 ``123``、
-    ``"str"``、``[1,2]``）会在此处以清晰错误拒绝，而不是等到 ``**record``
-    展开时抛 TypeError traceback。
+    Every line must parse to a JSON object (dict). Valid JSON that is not an
+    object (e.g. ``123``, ``"str"``, ``[1,2]``) is rejected here with a clear
+    error instead of raising a TypeError traceback when ``**record`` is
+    expanded later.
 
-    读取失败（如把目录当作输入文件传入）同样抛 ``InputLoadError``，
-    避免泄漏 ``IsADirectoryError`` 等裸 ``OSError`` traceback。
+    Read failures (e.g. passing a directory as the input file) likewise raise
+    ``InputLoadError``, avoiding leaking bare ``IsADirectoryError`` and other
+    ``OSError`` tracebacks.
 
-    用 ``utf-8-sig`` 读取以容忍 UTF-8 BOM：此前用 ``utf-8`` 时，BOM 会留在首行
-    开头导致第一行 JSON 解析失败（``Unexpected UTF-8 BOM``），而同样的文件作为
-    YAML 却能正常加载——Windows 编辑器（记事本/Excel）默认写 BOM，这个不一致
-    会让「看起来完全正常」的 telemetry/traffic 文件莫名报首行错误。
+    Files are read with ``utf-8-sig`` to tolerate a UTF-8 BOM: previously
+    with ``utf-8``, a BOM would remain at the start of the first line and
+    make the first JSON line fail to parse (``Unexpected UTF-8 BOM``), while
+    the same file loaded fine as YAML — Windows editors (Notepad/Excel) write
+    a BOM by default, and this inconsistency would make "perfectly normal"
+    telemetry/traffic files fail inexplicably on the first line.
     """
     return [record for _, record in _iter_jsonl(path)]
 
 
 def load_model_spec(path: str | Path) -> ModelSpec:
-    """加载模型 spec."""
+    """Load the model spec."""
     data = load_yaml(path)
-    return _validate_model(ModelSpec, data, path, "模型配置")
+    return _validate_model(ModelSpec, data, path, "model config")
 
 
 def load_cluster(path: str | Path) -> ClusterSpec:
-    """加载集群配置."""
+    """Load the cluster config."""
     data = load_yaml(path)
-    return _validate_model(ClusterSpec, data, path, "集群配置")
+    return _validate_model(ClusterSpec, data, path, "cluster config")
 
 
 def load_backends(path: str | Path) -> BackendsConfig:
-    """加载后端配置."""
+    """Load the backend config."""
     data = load_yaml(path)
     try:
         return BackendsConfig.from_dict(data)
     except ValidationError as e:
         raise InputLoadError(
-            f"后端配置 字段校验失败: {path}: {_format_validation_error(e)}"
+            f"backend config field validation failed: {path}: {_format_validation_error(e)}"
         ) from e
     except ValueError as e:
-        # 结构错误（未知顶层键、backends 非映射/为空、backend spec 非映射、
-        # 显式 name 与映射键不一致）由 from_dict 抛裸 ValueError，消息里写死
-        # "backends.yaml"；不包装会丢失真实 --backends 路径，与其余 loader
-        # 统一通过 InputLoadError 携带路径的约定不一致。
-        raise InputLoadError(f"后端配置 字段校验失败: {path}: {e}") from e
+        # Structural errors (unknown top-level keys, backends not a
+        # mapping/empty, a backend spec not a mapping, explicit name
+        # inconsistent with the mapping key) are raised by from_dict as bare
+        # ValueErrors whose messages hardcode "backends.yaml"; without
+        # wrapping, the real --backends path is lost, inconsistent with the
+        # other loaders' convention of carrying the path via InputLoadError.
+        raise InputLoadError(f"backend config field validation failed: {path}: {e}") from e
 
 
 def load_traffic(path: str | Path) -> list[TrafficRecord]:
-    """加载流量数据（逐条校验，错误带文件行号）."""
+    """Load traffic data (validated record by record, errors carry file line
+    numbers)."""
     return [
-        _validate_model(TrafficRecord, record, path, "流量数据", lineno)
+        _validate_model(TrafficRecord, record, path, "traffic data", lineno)
         for lineno, record in _iter_jsonl(path)
     ]
 
 
 def load_profiles(path: str | Path) -> ProfilesConfig:
-    """加载运行画像."""
+    """Load runtime profiles."""
     data = load_yaml(path)
-    return _validate_model(ProfilesConfig, data, path, "运行画像")
+    return _validate_model(ProfilesConfig, data, path, "runtime profile")
 
 
 def load_slo(path: str | Path) -> SloConfig:
-    """加载 SLO 配置."""
+    """Load the SLO config."""
     data = load_yaml(path)
-    return _validate_model(SloConfig, data, path, "SLO 配置")
+    return _validate_model(SloConfig, data, path, "SLO config")
 
 
 def load_telemetry(path: str | Path) -> list[TelemetryRecord]:
-    """加载 Telemetry 数据，按真实时刻升序排序.
+    """Load telemetry data, sorted ascending by the actual point in time.
 
-    逐条校验并带上文件行号：一份按窗口采样的 telemetry 动辄上千行，
-    只报「Field required」而不说是第几行时无从定位。时间戳的 ISO 格式由
-    ``TelemetryRecord`` 在校验器里保证，故此处排序不会再遇到解析失败。
+    Records are validated one by one with file line numbers: a
+    window-sampled telemetry file easily has thousands of lines, and
+    reporting only "Field required" without saying which line makes
+    locating impossible. The timestamp's ISO format is guaranteed by
+    ``TelemetryRecord``'s validator, so sorting here will not encounter
+    parse failures.
 
-    决策引擎的「连续窗口」与窗口序号推算都依赖时间顺序，
-    这里统一按解析后的真实时刻排序（而非 ISO 字符串字典序），
-    避免混用不同时区偏移时排序错误。
+    The decision engine's "consecutive windows" logic and window index
+    computation both rely on the time order, so sorting is done by the
+    parsed actual point in time (not the lexicographic order of ISO
+    strings), avoiding wrong order when different timezone offsets are
+    mixed.
     """
     telemetry = [
-        _validate_model(TelemetryRecord, record, path, "Telemetry 数据", lineno)
+        _validate_model(TelemetryRecord, record, path, "telemetry data", lineno)
         for lineno, record in _iter_jsonl(path)
     ]
     telemetry.sort(key=lambda t: _parse_iso_epoch(t.timestamp))
@@ -425,15 +476,17 @@ def load_telemetry(path: str | Path) -> list[TelemetryRecord]:
 
 
 def load_deployment_plan(path: str | Path) -> DeploymentPlan:
-    """加载已有部署方案.
+    """Load an existing deployment plan.
 
-    plan 文件里会附带 ``slo_snapshot`` / ``slo_assumed_constraints`` 键（供 reconcile
-    复用同源阈值，并说明其中哪些其实是内置默认），它们不属于 ``DeploymentPlan``
-    字段，故在构造前先剔除。其余未知字段不再静默忽略：字段名拼写偏差会由
-    ``DeploymentPlan(extra="forbid")`` 在加载期拒绝，避免运维以为改了配置实则回退到
-    默认值。
+    Plan files carry extra ``slo_snapshot`` / ``slo_assumed_constraints``
+    keys (so reconcile can reuse the same-source thresholds and reveal which
+    of them are actually built-in defaults); they are not ``DeploymentPlan``
+    fields, so they are stripped before construction. Other unknown fields
+    are no longer silently ignored: field-name typos are rejected at load
+    time by ``DeploymentPlan(extra="forbid")``, preventing the operator from
+    believing the config changed while it actually fell back to defaults.
     """
     data = load_yaml(path)
     data.pop("slo_snapshot", None)
     data.pop("slo_assumed_constraints", None)
-    return _validate_model(DeploymentPlan, data, path, "部署方案")
+    return _validate_model(DeploymentPlan, data, path, "deployment plan")

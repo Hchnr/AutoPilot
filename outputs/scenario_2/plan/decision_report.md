@@ -68,11 +68,11 @@
 
 ## Decision Rationale
 
-- Why this tp: TP=4，将模型切分到 4 张 GPU，减少单卡显存压力；NVLink 互联支持大 TP 的高效通信；未选择更大 TP（如 TP=8）：其成本约为推荐的 2.0 倍，P95 TTFT 反而变差约 14ms（158.39ms → 171.92ms），性价比不足
-- Why this max_num_seqs: 预估并发过低（4.7），「并发 × 1.5」推导的批量不足下限 16（更小的并发上限会拖低单副本吞吐，不如换 TP/PP 或加卡），故取下限 16
-- Why this pp: PP=1，模型规模在 TP 切分后单卡可容纳，无需流水线
-- Why this precision: 使用 FP8 量化，显存减半且质量损失极小(~0.5%)
-- Why this prefix_cache: 关闭 Prefix Cache，流量 prefix 覆盖率仅 9.33%(需 >30%)，收益有限且增加显存开销
+- Why this tp: TP=4: the model is sharded across 4 GPUs, reducing per-GPU memory pressure; NVLink interconnect supports efficient communication at large TP; A larger TP was not chosen (e.g. TP=8): its cost is about 2.0x the recommendation, P95 TTFT is actually worse by about 14ms (158.39ms → 171.92ms), poor value for money
+- Why this max_num_seqs: Estimated concurrency too low (4.7); the batch derived from "concurrency x 1.5" falls below the floor 16 (a smaller concurrency cap drags down single-replica throughput; switching TP/PP or adding GPUs is better), so the floor 16 is used
+- Why this pp: PP=1: the model fits on a single GPU after TP sharding; no pipeline needed
+- Why this precision: FP8 quantization: halves memory with a negligible quality loss (~0.5%)
+- Why this prefix_cache: Prefix Cache disabled: traffic prefix coverage only 9.33% (needs >30%); limited benefit and extra memory overhead
 
 ## Estimated Latency
 
