@@ -4304,3 +4304,137 @@ class TestCliApplyCanary:
         assert log["mode"] == "single"
         assert log["canary_steps"] == 1
         assert "canary_stage" not in log
+
+    def test_apply_empty_actions_file_clean_error(self, tmp_path):
+        plan, _ = self._write_inputs(tmp_path)
+        actions = tmp_path / "empty.json"
+        actions.write_text("[]", encoding="utf-8")
+        result = CliRunner().invoke(
+            main,
+            [
+                "apply",
+                "--plan", str(plan),
+                "--actions", str(actions),
+                "--output", str(tmp_path / "out"),
+            ],
+        )
+        assert result.exit_code != 0
+        assert "no actions" in result.output
+        assert "Traceback" not in result.output
+
+
+class TestCliRollback:
+    """`autopilot rollback` wiring."""
+
+    def _apply_once(self, tmp_path):
+        plan, actions = TestCliApplyCanary()._write_inputs(tmp_path)
+        out = tmp_path / "out"
+        result = CliRunner().invoke(
+            main,
+            [
+                "apply",
+                "--plan", str(plan),
+                "--actions", str(actions),
+                "--output", str(out),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        return plan, out
+
+    def test_rollback_restores_plan(self, tmp_path):
+        plan, out = self._apply_once(tmp_path)
+        assert yaml.safe_load(plan.read_text(encoding="utf-8"))["replicas"] == 4
+        result = CliRunner().invoke(main, ["rollback", "--output", str(out)])
+        assert result.exit_code == 0, result.output
+        assert "restored" in result.output
+        assert yaml.safe_load(plan.read_text(encoding="utf-8"))["replicas"] == 1
+
+    def test_rollback_without_apply_clean_error(self, tmp_path):
+        result = CliRunner().invoke(
+            main, ["rollback", "--output", str(tmp_path)]
+        )
+        assert result.exit_code != 0
+        assert "nothing was applied" in result.output
+        assert "Traceback" not in result.output
+
+    def test_double_rollback_clean_error(self, tmp_path):
+        plan, out = self._apply_once(tmp_path)
+        first = CliRunner().invoke(main, ["rollback", "--output", str(out)])
+        assert first.exit_code == 0, first.output
+        second = CliRunner().invoke(main, ["rollback", "--output", str(out)])
+        assert second.exit_code != 0
+        assert "already been rolled back" in second.output
+        assert "Traceback" not in second.output
+
+
+class TestEchoUnresolvedSignalBranches:
+    """Remaining disclosure branches of `_echo_unresolved_signals`."""
+
+    def test_kv_unactionable_without_footprint_uses_generic_remedy(self, capsys):
+        """Legacy plans carry no gpu_footprint: the remedy must not reference
+        specific idle-card counts it cannot know."""
+        summary = {
+            "kv_high_unactionable": True,
+            "kv_cache_utilization": {"avg": 0.92},
+        }
+        assert _echo_unresolved_signals(summary, has_actions=False) is True
+        out = capsys.readouterr().out
+        assert "manually evaluate scaling out or moving to a larger-memory GPU pool" in out
+        assert "cards remain idle" not in out
+
+    def test_low_util_at_scale_to_zero_floor_disclosed(self, capsys):
+        summary = {
+            "low_util_unactionable": True,
+            "low_util_floor_replicas": 0,
+        }
+        assert _echo_unresolved_signals(summary, has_actions=False) is True
+        out = capsys.readouterr().out
+        assert "already at the declared minimum of 0 replicas" in out
+
+    def test_scale_down_blocked_by_kv_without_projection_disclosed(self, capsys):
+        """Single replica with scale-to-zero declared: the KV guard suppressed
+        scale-down and no amplification projection exists — say so instead of
+        printing a fabricated percentage."""
+        summary = {
+            "low_util_blocked_by_kv": {
+                "windows": 4,
+                "latest_kv": 0.92,
+                "avg_kv": 0.90,
+                "projected_kv": None,
+            }
+        }
+        assert _echo_unresolved_signals(summary, has_actions=False) is True
+        out = capsys.readouterr().out
+        assert "the only remaining step is scaling to 0" in out
+
+    def test_pending_low_util_without_explanation_points_to_decision_log(
+        self, capsys
+    ):
+        """Threshold reached, nothing suppressed, nothing deferred: the only
+        honest statement is to check the decision log, not stay silent."""
+        summary = {"pending_low_util_windows": 6}
+        assert _echo_unresolved_signals(summary, has_actions=False) is True
+        out = capsys.readouterr().out
+        assert "no scale-down happened this cycle" in out
+        assert "decision_log" in out
+
+    def test_cli_apply_dry_run_echoes_and_writes_nothing(self, tmp_path):
+        """`apply --dry-run` (single-stage) reports the staged change and
+        leaves both the plan and the output directory untouched."""
+        plan, actions = TestCliApplyCanary()._write_inputs(tmp_path)
+        out = tmp_path / "apply_out"
+        result = CliRunner().invoke(
+            main,
+            [
+                "apply",
+                "--plan", str(plan),
+                "--actions", str(actions),
+                "--output", str(out),
+                "--dry-run",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "would set replicas: 1 -> 4" in result.output
+        assert "dry-run: no files written" in result.output
+        assert yaml.safe_load(plan.read_text(encoding="utf-8"))["replicas"] == 1
+        assert not out.exists()

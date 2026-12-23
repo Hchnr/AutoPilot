@@ -2715,6 +2715,58 @@ class TestErrorRateHealth:
         decide_actions(legacy, telemetry, legacy_analysis, constraints=constraints)
         assert "scale_down_capacity_shortfall" not in legacy_analysis
 
+
+class TestPredictiveScaleUp:
+    """Forward-looking scale-up: TTFT inside the 80-100% SLO budget band with a
+    growing queue suggests scaling before the breach; with no spare GPUs it
+    must stop at disclosure instead of emitting an unexecutable suggestion."""
+
+    def test_predictive_scale_up_suggested_before_breach(self, current_plan):
+        # TTFT 700ms of the 800ms budget = 87.5%: approaching, not violating;
+        # the queue grows every window.
+        telemetry = _make_growing_queue_telemetry(ttft=700)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        predictive = [
+            a for a in actions if a.action == "scale_replicas" and "Predictive" in a.reason
+        ]
+        assert len(predictive) == 1
+        assert predictive[0].to_value == current_plan.replicas + 1
+        assert predictive[0].confidence == 0.65
+
+    def test_predictive_scale_up_blocked_by_pool_capacity_discloses(self):
+        # tp=4, replicas=2: one more replica needs 12 GPUs but the pool only
+        # has 8 — the suggestion would be unexecutable, so disclose instead.
+        plan = _build_plan("bf16", "auto").model_copy(update={"gpu_pool_capacity": 8})
+        telemetry = _make_growing_queue_telemetry(ttft=700)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert not any("Predictive" in a.reason for a in actions)
+        blocked = analysis["predictive_scale_up_blocked"]
+        assert blocked["next_total_gpus"] == 12
+        assert blocked["gpus_per_replica"] == 4
+        assert blocked["queue_trend"] == "increasing"
+
+    def test_predictive_scale_up_blocked_by_gpu_budget_discloses(self):
+        plan = _build_plan("bf16", "auto")
+        telemetry = _make_growing_queue_telemetry(ttft=700)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(
+            p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=8
+        )
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert not any("Predictive" in a.reason for a in actions)
+        assert analysis["predictive_scale_up_blocked"]["next_total_gpus"] == 12
+
+    def test_violating_ttft_does_not_double_as_predictive(self, current_plan):
+        """The predictive branch is for the pre-breach band; a window already
+        violating the SLO goes through the reactive path instead."""
+        telemetry = _make_growing_queue_telemetry(ttft=920)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert not any("Predictive" in a.reason for a in actions)
+        assert "predictive_scale_up_blocked" not in analysis
+
     def test_scale_down_with_ample_capacity_is_quiet(self):
         """Contrast: with ample headroom (0.92 -> 0.84), scale-down does not
         mention capacity cost."""

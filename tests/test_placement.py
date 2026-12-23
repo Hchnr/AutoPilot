@@ -108,6 +108,19 @@ class TestAssessMultiPoolPlacement:
             is None
         )
 
+    def test_pool_at_capacity_with_overflow_and_no_same_type_pool(self):
+        # At capacity with real overflow, but no same-type pool exists to
+        # absorb any of it — the advisory must be None, not a split plan.
+        cluster = ClusterSpec(
+            gpu_pools=[_pool("pool-a", 8)]
+        )
+        workload = _workload(concurrency=400.0)
+        recommended = _plan(replicas=4)
+        assert (
+            assess_multi_pool_placement(workload, cluster, recommended, 0.1)
+            is None
+        )
+
     def test_single_pool_no_advisory(self):
         cluster = ClusterSpec(gpu_pools=[_pool("pool-a", 8)])
         workload = _workload(concurrency=60.0)
@@ -141,3 +154,30 @@ class TestAssessMultiPoolPlacement:
             assess_multi_pool_placement(workload, cluster, recommended, 0.1)
             is None
         )
+
+    def test_plan_pool_not_in_cluster_no_advisory(self):
+        # The recommended plan references a pool id the cluster doesn't define:
+        # no placement can be assessed (legacy/foreign plan artifact).
+        cluster = ClusterSpec(gpu_pools=[_pool("pool-a", 8)])
+        workload = _workload(concurrency=400.0)
+        recommended = _plan(pool_id="ghost-pool", replicas=4)
+        assert (
+            assess_multi_pool_placement(workload, cluster, recommended, 0.1)
+            is None
+        )
+
+    def test_too_small_candidate_pool_is_skipped(self):
+        # pool-b holds a single GPU: with tp=2 it cannot absorb even one
+        # replica, so it must not appear in the placements (a fractional
+        # "replica" there would be unexecutable).
+        cluster = ClusterSpec(
+            gpu_pools=[_pool("pool-a", 8), _pool("pool-b", 1, cost=1.5),
+                       _pool("pool-c", 8, cost=2.5)]
+        )
+        workload = _workload(concurrency=400.0)
+        recommended = _plan(replicas=4)
+        placement = assess_multi_pool_placement(workload, cluster, recommended, 0.1)
+        assert placement is not None
+        ids = [p["pool_id"] for p in placement["placements"]]
+        assert "pool-b" not in ids
+        assert "pool-c" in ids  # overflow skips the unusable pool

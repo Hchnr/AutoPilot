@@ -1,6 +1,8 @@
 """Reporter unit tests (covering the plan/reconcile report branches)."""
 import re
 
+import pytest
+
 from autopilot.models import (
     BackendsConfig,
     DeploymentPlan,
@@ -2330,3 +2332,149 @@ def test_confidence_level_matches_profile_lookup_sources():
     assert confidence_level(0.8) == "exact"
     assert confidence_level(0.6) == "interpolated"
     assert confidence_level(0.4) == "scaled"
+
+
+class TestMultiPoolAdvisoryRendering:
+    """The multi-pool placement advisory section of the plan report."""
+
+    def _render_with_placement(self, placement: dict) -> str:
+        from autopilot.reporter.plan_reporter import generate_plan_report as _gen
+
+        result = PlanResult(
+            recommended=_plan(),
+            alternatives=[],
+            memory_details={},
+            multi_pool_placement=placement,
+        )
+        return _gen(result, _workload(), _slo(), _model(), _backends())
+
+    def test_advisory_lists_pool_split(self):
+        report = self._render_with_placement(
+            {
+                "placements": [
+                    {"pool_id": "pool-a", "replicas": 4},
+                    {"pool_id": "pool-b", "replicas": 3},
+                ],
+                "caveat": "cross-pool latency overhead is not modeled",
+            }
+        )
+        assert "## Multi-Pool Placement Advisory" in report
+        assert "`pool-a`: 4 replica(s)" in report
+        assert "`pool-b`: 3 replica(s)" in report
+        assert "cross-pool latency overhead is not modeled" in report
+        assert "Still short" not in report
+
+    def test_advisory_discloses_shortfall(self):
+        report = self._render_with_placement(
+            {
+                "placements": [{"pool_id": "pool-a", "replicas": 4}],
+                "shortfall": 2,
+                "caveat": "cross-pool latency overhead is not modeled",
+            }
+        )
+        assert "Still short 2 replica(s)" in report
+
+    def test_no_advisory_no_section(self):
+        report = self._render_with_placement(None)
+        assert "Multi-Pool Placement Advisory" not in report
+
+
+class TestFormattingRateFallbacks:
+    """format_rate: tiny non-zero rates must not display as 0.00."""
+
+    def test_sub_hundredths_rate_keeps_significant_digits(self):
+        from autopilot.formatting import format_rate
+
+        # 0.004 would round to "0.00"; the six-significant-digit branch covers it
+        assert format_rate(0.004) == "0.004"
+        # below 1e-4 the .15f + strip branch renders it faithfully
+        assert format_rate(0.00005) == "0.00005"
+        # control: normal rates keep two decimals
+        assert format_rate(1.5) == "1.50"
+        assert format_rate(0.0) == "0.00"
+
+    def test_format_number_contrast_fallback_is_stable(self):
+        """Distinct floats that render identically at every contrast precision
+        (beyond float64's representable digits) fall through to the
+        max-decimal render without crashing."""
+        from autopilot.formatting import format_number
+
+        assert format_number(1e17 + 1.0, reference=1e17) == "100000000000000000"
+
+
+class TestMetricsExporterValueGuard:
+    def test_non_numeric_sample_rejected(self):
+        from autopilot.reporter.metrics_exporter import _fmt_value
+
+        with pytest.raises(TypeError, match="Non-numeric sample"):
+            _fmt_value("0.5")
+        with pytest.raises(TypeError, match="Non-numeric sample"):
+            _fmt_value(True)
+
+
+class TestReconcileDisclosureNotes:
+    """Unresolved-signal disclosures that only trigger via decision-engine flags."""
+
+    def test_predictive_scale_up_blocked_note_renders_details(self):
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 5,
+                "predictive_scale_up_blocked": {
+                    "latest_ttft_ms": 700,
+                    "ttft_slo_ms": 800,
+                    "queue_trend": "increasing",
+                    "replicas": 2,
+                    "gpus_per_replica": 4,
+                    "next_total_gpus": 12,
+                },
+            },
+            current_plan={"replicas": 2, "tensor_parallel": 4, "pipeline_parallel": 1},
+        )
+        report = generate_reconcile_report(result)
+        assert "**Predictive scale-up blocked.**" in report
+        assert "87.5% of the 800ms budget" in report
+        assert "would need 12 GPUs" in report
+
+    def test_predictive_note_absent_without_block(self):
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={"status": "analyzed", "windows": 5},
+        )
+        report = generate_reconcile_report(result)
+        assert "Predictive scale-up blocked" not in report
+
+    def test_low_util_at_scale_to_zero_floor_discloses(self):
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 6,
+                "low_util_unactionable": True,
+                "low_util_floor_replicas": 0,
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "already at the declared minimum of 0 replicas" in report
+        assert "not a statement that the deployment is healthy" in report
+
+    def test_scale_down_blocked_by_kv_without_projection_discloses(self):
+        """Single replica + declared scale-to-zero: no amplification projection
+        exists; the note must say the only step left stops serving."""
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 6,
+                "low_util_blocked_by_kv": {
+                    "windows": 4,
+                    "latest_kv": 0.92,
+                    "avg_kv": 0.90,
+                    "projected_kv": None,
+                },
+            },
+        )
+        report = generate_reconcile_report(result)
+        assert "Scale-down suppressed by KV cache pressure" in report
+        assert "92%" in report

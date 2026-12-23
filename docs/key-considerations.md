@@ -319,7 +319,7 @@ Without profiles the system still works (degraded to default values + low-confid
 **Suggestion rejected**: prefix cache's single-threshold check — AI initially checked only `prefix_reuse_rate > 0.3`, which would wrongly enable it in scenario 2 (9% coverage + 50% reuse). Corrected to the coverage × reuse double check.
 
 **Verification strategy**:
-- 1030 unit tests + end-to-end tests, coverage 99% (only the CLI `__main__` entry guard uncovered)
+- 1088 unit tests + end-to-end tests, coverage 99% (only the CLI `__main__` entry guard uncovered)
 - Adversarial tests (empty data, extreme inputs)
 - Fixed-seed property tests (`tests/test_invariants.py`): 40 random config mutations / 40 telemetry sets, uniformly verifying "feasible plans really satisfy SLO/memory/GPU limits", "actions never idle, scale-ups never exceed pool capacity or budget", "no repeated actions within cooldown", "health claims never share a screen with risk signals" — case-by-case tests cover only the scenarios imagined when writing them; property assertions catch later changes
 - Manual review of the decision report's reasoning self-consistency
