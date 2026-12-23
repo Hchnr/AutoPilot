@@ -1,8 +1,11 @@
-"""候选生成与评分阶段的淘汰统计.
+"""Pruning statistics for candidate generation and scoring.
 
-无可行方案时只报「请检查约束条件」是不可操作的：显存放不下、池可用卡数不足、
-质量保持率不达标、SLO 不达标分别对应完全不同的处置动作（换池/加卡/放宽质量或
-SLO）。这里把各环节淘汰的候选数记下来，供无解时给出瓶颈分布。
+When no feasible plan exists, reporting only "please check the constraints" is
+not actionable: insufficient memory, too few GPUs in a pool, quality retention
+below the bar, and SLO violations each call for completely different remediation
+(swap the pool / add GPUs / relax the quality or SLO constraints). This module
+records how many candidates each stage eliminated, so the bottleneck
+distribution can be reported when there is no solution.
 """
 
 from dataclasses import dataclass
@@ -10,9 +13,9 @@ from dataclasses import dataclass
 
 @dataclass
 class CandidateDiagnostics:
-    """各环节淘汰计数（每个候选只计入最先命中的原因）."""
+    """Elimination counts per stage (each candidate is counted only for the first reason that hits)."""
 
-    # 生成阶段
+    # Generation stage
     considered: int = 0
     skipped_tp_indivisible: int = 0
     skipped_layers_indivisible: int = 0
@@ -23,39 +26,39 @@ class CandidateDiagnostics:
     skipped_budget: int = 0
     generated: int = 0
 
-    # 评分阶段
+    # Scoring stage
     rejected_ttft: int = 0
     rejected_itl: int = 0
     rejected_capacity: int = 0
 
     def describe(self) -> str:
-        """把淘汰分布拼成一行可读文本（为 0 的项不出现）."""
+        """Join the elimination distribution into a single readable line (zero-count items are omitted)."""
         parts: list[str] = []
         if self.considered:
-            parts.append(f"共评估 {self.considered} 个组合")
+            parts.append(f"evaluated {self.considered} combinations in total")
         if self.skipped_pool_capacity:
-            parts.append(f"{self.skipped_pool_capacity} 个 TP×PP 超过池可用卡数")
+            parts.append(f"{self.skipped_pool_capacity} with TP×PP exceeding the pool's available GPUs")
         if self.skipped_memory:
             parts.append(
-                f"{self.skipped_memory} 个显存放不下（已尝试压低 max_num_seqs）"
+                f"{self.skipped_memory} that did not fit in memory (lowering max_num_seqs was attempted)"
             )
         if self.skipped_quality:
-            parts.append(f"{self.skipped_quality} 个质量保持率低于下限")
+            parts.append(f"{self.skipped_quality} with quality retention below the floor")
         if self.skipped_budget:
-            parts.append(f"{self.skipped_budget} 个连 1 副本都超出 maximum_gpu_count")
+            parts.append(f"{self.skipped_budget} where even 1 replica exceeds maximum_gpu_count")
         if self.skipped_tp_indivisible:
-            parts.append(f"{self.skipped_tp_indivisible} 个 TP 无法整除 num_kv_heads")
+            parts.append(f"{self.skipped_tp_indivisible} where TP does not divide num_kv_heads")
         if self.skipped_layers_indivisible:
-            parts.append(f"{self.skipped_layers_indivisible} 个 PP 无法整除 num_layers")
+            parts.append(f"{self.skipped_layers_indivisible} where PP does not divide num_layers")
         if self.skipped_fp8_unsupported:
             parts.append(
-                f"{self.skipped_fp8_unsupported} 个要求 fp8 但该 GPU 架构低于 sm_89"
-                "（vLLM 在 sm_80 及以下没有 fp8 kernel）"
+                f"{self.skipped_fp8_unsupported} requiring fp8 but with GPU architecture below sm_89"
+                " (vLLM has no fp8 kernel on sm_80 and below)"
             )
         if self.rejected_ttft:
-            parts.append(f"{self.rejected_ttft} 个 TTFT 超 SLO")
+            parts.append(f"{self.rejected_ttft} with TTFT over the SLO")
         if self.rejected_itl:
-            parts.append(f"{self.rejected_itl} 个 ITL 超 SLO")
+            parts.append(f"{self.rejected_itl} with ITL over the SLO")
         if self.rejected_capacity:
-            parts.append(f"{self.rejected_capacity} 个容量余量低于下限")
-        return "，".join(parts)
+            parts.append(f"{self.rejected_capacity} with capacity headroom below the floor")
+        return "; ".join(parts)

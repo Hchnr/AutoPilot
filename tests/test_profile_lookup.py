@@ -1,4 +1,4 @@
-"""Profile 查询测试."""
+"""Profile lookup tests."""
 
 import pytest
 
@@ -49,10 +49,10 @@ def profiles():
 
 
 class TestProfileLookup:
-    """Profile 查询测试集."""
+    """Profile lookup test suite."""
 
     def test_exact_match(self, profiles):
-        """验证: 精确匹配."""
+        """Verify: exact match."""
         lookup = ProfileLookup(profiles=profiles)
         result = lookup.lookup("H800-80GB", "vllm", "fp8", 4)
         assert result.source == "exact"
@@ -60,33 +60,35 @@ class TestProfileLookup:
         assert result.profile.tp == 4
 
     def test_interpolation(self, profiles):
-        """验证: 同 GPU 不同 TP 插值."""
+        """Verify: interpolation across TPs on the same GPU."""
         lookup = ProfileLookup(profiles=profiles)
         result = lookup.lookup("H800-80GB", "vllm", "bf16", 4)
         assert result.source == "interpolated"
         assert result.confidence < 1.0
-        # 插值结果应在 tp=2 和 tp=8 之间
+        # Interpolated throughput must lie between tp=2 and tp=8
         assert result.profile.maximum_prefill_tokens_per_second > 13000
         assert result.profile.maximum_prefill_tokens_per_second < 40000
 
     def test_missing_falls_to_default(self, profiles):
-        """验证: 完全缺失时返回保守默认."""
+        """Verify: completely missing combos fall back to conservative default."""
         lookup = ProfileLookup(profiles=profiles)
         result = lookup.lookup("UNKNOWN-GPU", "unknown_backend", "int4", 16)
         assert result.source == "default"
         assert result.confidence <= 0.3
 
     def test_low_confidence_on_scaled(self, profiles):
-        """验证: 跨 GPU 缩放时置信度低."""
+        """Verify: cross-GPU scaling yields low confidence."""
         lookup = ProfileLookup(profiles=profiles)
         result = lookup.lookup("L40S-48GB", "vllm", "bf16", 2)
         assert result.confidence < 0.8
 
     def test_repeated_lookup_hits_cache(self, profiles, caplog):
-        """回归: 同一组参数重复查询只统计/只记一条明细，并返回同一份结果.
+        """Regression: repeated lookups with the same arguments are counted/recorded
+        once and return the same result.
 
-        Plan 流程里候选生成器与评分器各查一次同样的 (gpu, backend, precision, tp)，
-        不缓存时同一组合会被降级计数两次、明细里也出现两遍。
+        In the plan flow, the candidate generator and the scorer each look up the
+        same (gpu, backend, precision, tp); without caching, the same combo would
+        be double-counted as degraded and appear twice in the details.
         """
         import logging
 
@@ -99,21 +101,25 @@ class TestProfileLookup:
         assert lookup.degraded_combos["default"] == [
             ("UNKNOWN-GPU", "unknown_backend", "int4", 16)
         ]
-        # 逐组合明细是 DEBUG：WARNING 不应被单次查询触发（否则示例首跑就刷屏）
+        # Per-combo detail is DEBUG: a single lookup must not emit WARNING
+        # (otherwise the sample run would spam the console on first pass)
         details = [
             r
             for r in caplog.records
-            if "保守默认值" in r.getMessage() and r.levelno == logging.DEBUG
+            if "conservative defaults" in r.getMessage() and r.levelno == logging.DEBUG
         ]
         assert len(details) == 1
         assert not [r for r in caplog.records if r.levelno == logging.WARNING]
 
     def test_scaled_pick_is_conservative_on_tie(self):
-        """回归: 跨 GPU 缩放的基准选点在 TP 距离并列时取**吞吐最低**者.
+        """Regression: the cross-GPU scaling baseline picks the **lowest-throughput**
+        profile when TP distances tie.
 
-        并列时取吞吐最高的 profile，等价于用最强 GPU 的实测值外推弱卡：查询
-        L40S-48GB（弱于两者）却拿到 H100 的吞吐 ×0.8，比最保守取值高 3.3 倍，
-        会让 SLO 不可行的配置看起来可行。
+        Ties previously resolved to the highest-throughput profile, equivalent to
+        extrapolating a weaker card from the strongest GPU's measurements: querying
+        L40S-48GB (weaker than both) would get H100 throughput x0.8, 3.3x more
+        optimistic than the most conservative choice, making an SLO-infeasible
+        configuration look feasible.
         """
         lookup = ProfileLookup(
             profiles=ProfilesConfig(
@@ -143,15 +149,17 @@ class TestProfileLookup:
         )
         result = lookup.lookup("L40S-48GB", "vllm", "bf16", 8)
         assert result.source == "scaled"
-        # 取 A100(6000) 而非 H100(20000)，再叠加 0.8 保守惩罚
+        # Takes A100 (6000), not H100 (20000), plus the 0.8 conservative penalty
         assert result.profile.maximum_decode_tokens_per_second == 6000.0 * 0.8
         assert result.profile.maximum_prefill_tokens_per_second == 20000.0 * 0.8
 
     def test_default_profile_uses_shared_penalty_constant(self, unmatched_profiles):
-        """回归: 「无匹配 profile」兜底的通信惩罚必须与模型默认同源.
+        """Regression: the communication penalty used by the "no matching
+        profile" fallback must share the same source as the model default.
 
-        此前这里另写 pcie=1.5，而 RuntimeProfile 默认与文档（PCIe 1.3~1.4）都是
-        1.35，同一概念出现第三套数字，默认档的延迟估算会莫名比文档偏慢 11%。
+        This file previously hardcoded pcie=1.5 while the RuntimeProfile default
+        and the docs (PCIe 1.3~1.4) both use 1.35; a third set of numbers for the same
+        concept made default-tier latency estimates 11% slower than documented.
         """
         result = ProfileLookup(profiles=unmatched_profiles).lookup(
             "H800-80GB", "vllm", "bf16", 1
@@ -161,10 +169,14 @@ class TestProfileLookup:
         assert result.profile.communication_penalty["pcie"] == 1.35
 
     def test_interpolated_penalty_is_not_optimistic(self):
-        """回归: TP 插值后通信惩罚取两档较大值，不得比任一实测档更乐观.
+        """Regression: after TP interpolation, the communication penalty takes
+        the larger of the two tiers and must not be more optimistic than either
+        measured tier.
 
-        此前整体套装取下档，当两档 profile 声明的 pcie 惩罚不同（1.33 vs 1.4）时，
-        插值结果会比上档更乐观，延迟被系统性低估。
+        Previously the whole bundle took the lower tier: when two profiles declared
+        different pcie penalties (1.33 vs 1.4), the interpolated result was more
+        optimistic than the upper tier and latency was systematically
+        underestimated.
         """
         lookup = ProfileLookup(
             profiles=ProfilesConfig(
@@ -200,7 +212,8 @@ class TestProfileLookup:
         assert result.profile.communication_penalty["nvlink"] == 1.0
 
     def test_no_matching_profiles(self, unmatched_profiles):
-        """验证: 画像存在但没有一条匹配时不崩溃，降级到保守默认."""
+        """Verify: profiles exist but none matches — no crash, degrade to
+        conservative default."""
         lookup = ProfileLookup(profiles=unmatched_profiles)
         result = lookup.lookup("H800-80GB", "vllm", "bf16", 4)
         assert result.source == "default"
@@ -209,10 +222,11 @@ class TestProfileLookup:
         assert lookup.default_hits == 1
 
     def test_source_counts_dedup_repeated_lookup(self, unmatched_profiles):
-        """回归: 同一组合重复查询只计一次.
+        """Regression: repeated lookups of the same combo are counted once.
 
-        候选生成器与评分器会各查一次同一组合，按调用次数累计会让无解提示里的
-        「N 个组合没有校准画像」翻倍。
+        The candidate generator and the scorer each look up the same combo;
+        counting per call would double the "N combos lack a calibrated profile"
+        figure in the no-solution hint.
         """
         lookup = ProfileLookup(unmatched_profiles)
         for _ in range(3):
@@ -221,11 +235,14 @@ class TestProfileLookup:
         assert sum(lookup.source_counts.values()) == 1
 
     def test_default_overhead_matches_shared_constant(self, profiles):
-        """回归: 「无匹配 profile」的默认运行时开销须与全局默认同源.
+        """Regression: the default runtime overhead used by the "no matching
+        profile" fallback must share the same source as the global default.
 
-        此前 _default_profile 硬编码 8.0，而候选生成器在未提供 profile_lookup
-        时回退 DEFAULT_RUNTIME_OVERHEAD_GB=7.0：同一个「无数据」场景下，显存
-        可行性/峰值估算会随调用路径（是否传入 lookup）给出两个不同的默认开销。
+        Previously _default_profile hardcoded 8.0 while the candidate generator
+        fell back to DEFAULT_RUNTIME_OVERHEAD_GB=7.0 when no profile_lookup was
+        provided: the same "no data" scenario produced two different default
+        overheads for memory feasibility/peak estimates depending on the call
+        path.
         """
         from autopilot.estimator.memory import DEFAULT_RUNTIME_OVERHEAD_GB
         from autopilot.planner.candidate_generator import (
@@ -237,14 +254,16 @@ class TestProfileLookup:
         result = lookup.lookup("UNKNOWN-GPU", "unknown_backend", "int4", 16)
         assert result.source == "default"
         assert result.profile.runtime_memory_overhead_gb == DEFAULT_RUNTIME_OVERHEAD_GB
-        # 传入 lookup 与不传 lookup 的两条回退路径必须得到同一默认开销
+        # The two fallback paths (with/without lookup) must yield the same default
+        # overhead
         assert _resolve_runtime_overhead(
             _resolve_profile(lookup, "UNKNOWN-GPU", "unknown_backend", "int4", 16)
         ) == _resolve_runtime_overhead(_resolve_profile(None, "UNKNOWN-GPU", "unknown_backend", "int4", 16))
 
     def test_single_config_scales_tp_not_cross_gpu(self):
-        """验证: 同 GPU/后端/精度仅 1 档 profile 时，应按 TP 缩放（高可信）
-        而非落到跨 GPU 缩放（低可信 + 错误地乘 0.8）。"""
+        """Verify: with a single profile for a GPU/backend/precision, scaling
+        should be by TP (high confidence), not cross-GPU scaling (low confidence
+        plus an incorrect 0.8 factor)."""
         profiles = ProfilesConfig(
             profiles=[
                 RuntimeProfile(
@@ -261,17 +280,20 @@ class TestProfileLookup:
         )
         lookup = ProfileLookup(profiles=profiles)
         result = lookup.lookup("H800-80GB", "vllm", "bf16", 4)
-        # 应为 TP 缩放（interpolated, conf=0.7），且 prefill 吞吐按 tp 比放大而非缩小
+        # Should be TP scaling (interpolated, conf=0.7), and prefill throughput
+        # scaled up by the tp ratio, not down
         assert result.source == "interpolated"
         assert result.confidence == 0.7
         assert result.profile.tp == 4
         assert result.profile.maximum_prefill_tokens_per_second > 13000
 
     def test_scale_gpu_accounts_for_target_tp(self):
-        """验证: 跨 GPU 缩放时不同目标 TP 应得到不同吞吐.
+        """Verify: under cross-GPU scaling, different target TPs must yield
+        different throughputs.
 
-        回归: 此前 _scale_gpu 直接对最近 TP 的基准乘 0.8，忽略目标 TP 差异，
-        导致 tp=4 与 tp=8 返回完全相同吞吐。
+        Regression: _scale_gpu previously multiplied the nearest-TP baseline by
+        0.8 directly, ignoring the target TP, so tp=4 and tp=8 returned identical
+        throughput.
         """
         profiles = ProfilesConfig(
             profiles=[
@@ -292,14 +314,16 @@ class TestProfileLookup:
         scaled_tp8 = lookup.lookup("L40S-48GB", "vllm", "fp8", 8)
         assert scaled_tp4.source == "scaled"
         assert scaled_tp8.source == "scaled"
-        # 更大的 TP → 更高 prefill 吞吐（在跨 GPU 惩罚之上叠加 TP 缩放）
+        # Larger TP -> higher prefill throughput (TP scaling stacked on the
+        # cross-GPU penalty)
         assert (
             scaled_tp8.profile.maximum_prefill_tokens_per_second
             > scaled_tp4.profile.maximum_prefill_tokens_per_second
         )
 
     def test_invalid_profile_tp_rejected(self):
-        """验证: tp<1 的 profile 在构造期即被拒绝（避免 _scale_tp 除零）."""
+        """Verify: profiles with tp<1 are rejected at construction time
+        (avoiding division by zero in _scale_tp)."""
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError):
@@ -315,11 +339,12 @@ class TestProfileLookup:
             )
 
     def test_source_confidence_mapping_matches_docs(self, profiles):
-        """回归: source→confidence 映射须与 docs/plan.md §4.6 一致.
+        """Regression: the source→confidence mapping must match docs/plan.md §4.6.
 
-        文档曾把标注写成 fact/estimated/assumed/unverified，与代码实际的
-        exact/interpolated/scaled/default 不符。此用例把四档映射钉死，避免
-        文档或代码再次单方面漂移。
+        The docs once wrote the labels as fact/estimated/assumed/unverified,
+        which did not match the code's actual
+        exact/interpolated/scaled/default. This test pins the four-tier mapping
+        to prevent the docs or the code from drifting again.
         """
         lookup = ProfileLookup(profiles=profiles)
         assert lookup.lookup("H800-80GB", "vllm", "fp8", 4).confidence == 1.0
@@ -344,10 +369,12 @@ class TestProfileLookup:
 
 
 class TestCommunicationPenalty:
-    """communication_penalty 校验.
+    """communication_penalty validation.
 
-    回归: scorer 按 pool.topology 查此字典，未知键（拼写偏差）会被静默忽略，
-    缺失键回退到硬编码 1.2；非正惩罚会算出物理上无意义的非正延迟。
+    Regression: the scorer looks up this dict by pool.topology; unknown keys
+    (typos) were silently ignored, missing keys fell back to a hardcoded 1.2,
+    and non-positive penalties produced physically meaningless non-positive
+    latencies.
     """
 
     def _make(self, penalty):
@@ -381,19 +408,21 @@ class TestCommunicationPenalty:
 
     @pytest.mark.parametrize("bad_key", ["pci-e", "PCIe", "nvlnk", "ib", ""])
     def test_unknown_topology_key_rejected(self, bad_key):
-        """回归: 在覆盖全部已知拓扑的基础上额外含未知键，应由「未知键」分支拒绝.
+        """Regression: an extra unknown key on top of all known topologies must
+        be rejected by the "unknown key" branch.
 
-        注意必须同时给出 nvlink 与 pcie，否则会先命中「缺失键」分支，无法真正
-        验证未知键检测逻辑。
+        Note that both nvlink and pcie must be given; otherwise the "missing
+        key" branch fires first and the unknown-key detection is never tested.
         """
         from pydantic import ValidationError
 
-        with pytest.raises(ValidationError, match="未知拓扑键"):
+        with pytest.raises(ValidationError, match="unknown topology keys"):
             self._make({"nvlink": 1.0, "pcie": 1.35, bad_key: 1.0})
 
     @pytest.mark.parametrize("partial", [{"nvlink": 1.0}, {"pcie": 1.35}])
     def test_incomplete_topology_mapping_rejected(self, partial):
-        """回归: 漏写某拓扑会让该拓扑静默回退到 scorer 硬编码的 1.2 惩罚."""
+        """Regression: omitting a topology would silently fall back to the
+        scorer's hardcoded 1.2 penalty."""
         from pydantic import ValidationError
 
         with pytest.raises(ValidationError):
@@ -401,21 +430,24 @@ class TestCommunicationPenalty:
 
     @pytest.mark.parametrize("factor", [0.0, -1.0, -0.5])
     def test_non_positive_factor_rejected(self, factor):
-        """回归: 非正惩罚因子应被拒绝（物理上会算出非正 TTFT/ITL）.
+        """Regression: non-positive penalties must be rejected (physically
+        they yield non-positive TTFT/ITL).
 
-        同样需覆盖全部已知拓扑，确保命中「非正取值」分支而非缺失键分支。
+        All known topologies must be covered so the "non-positive value"
+        branch fires instead of the missing-key branch.
         """
         from pydantic import ValidationError
 
-        with pytest.raises(ValidationError, match="必须为正"):
+        with pytest.raises(ValidationError, match="must be positive"):
             self._make({"nvlink": factor, "pcie": 1.35})
 
 
 class TestProfilePrecision:
-    """profile.precision 取值校验.
+    """profile.precision value validation.
 
-    回归: ProfileLookup 按 precision 精确匹配，拼写偏差（如 ``FP8``）会让精确
-    匹配静默失败，降级为保守默认（置信度 1.0→0.3、吞吐被严重低估）。
+    Regression: ProfileLookup matches precision exactly; a typo (e.g. ``FP8``)
+    would silently fail the exact match and degrade to the conservative
+    default (confidence 1.0→0.3, throughput severely underestimated).
     """
 
     def _make(self, precision):
@@ -443,19 +475,23 @@ class TestProfilePrecision:
 
 
 class TestCrossGpuCap:
-    """跨 GPU 缩放结果封顶在「同卡实测最优档位」之内.
+    """Cross-GPU scaling results are capped at the best measured tier of the
+    same card.
 
-    回归: 缩放基准来自另一张卡，统一的 ×0.8/×1.2 折扣并不知道目标卡更强还是更弱。
-    查询 L40S-48GB/vllm/bf16 时基准取 H800 的 bf16 实测，折扣后吞吐高于同一张
-    L40S 上实测的 fp8 档位、延迟反而更低（bf16 比 fp8 更快在物理上不可能），
-    会让 bf16 在排序中胜出且多占显存。
+    Regression: the scaling baseline comes from another card, and a uniform
+    x0.8/x1.2 discount cannot know whether the target card is stronger or
+    weaker. Querying L40S-48GB/vllm/bf16 used the H800 bf16 measurement as the
+    baseline; after discounting, the throughput exceeded the measured fp8
+    tier on the same L40S and the latency was lower (bf16 faster than fp8 is
+    physically impossible), letting bf16 win the ranking and consume more
+    memory.
     """
 
     @pytest.fixture
     def profiles(self):
         return ProfilesConfig(
             profiles=[
-                # 基准卡（更强）：bf16 实测
+                # Baseline card (stronger): bf16 measured
                 RuntimeProfile(
                     gpu_type="H800-80GB",
                     backend="vllm",
@@ -467,7 +503,7 @@ class TestCrossGpuCap:
                     base_itl_ms=18,
                     runtime_memory_overhead_gb=7,
                 ),
-                # 目标卡（更弱）：只有 fp8 实测
+                # Target card (weaker): only fp8 measured
                 RuntimeProfile(
                     gpu_type="L40S-48GB",
                     backend="vllm",
@@ -500,7 +536,8 @@ class TestCrossGpuCap:
 
     @pytest.mark.parametrize("tp", [1, 2, 8])
     def test_cap_applies_beyond_measured_tp(self, profiles, tp):
-        """实测档位只有 tp=4：其他 TP 先按 TP 缩放到目标 tp 再封顶，避免跨 TP 比较失真."""
+        """Only tp=4 is measured: other TPs are TP-scaled to the target tp before
+        capping, to avoid distorted cross-TP comparisons."""
         lookup = ProfileLookup(profiles=profiles)
         measured = lookup.lookup("L40S-48GB", "vllm", "fp8", tp)
         estimate = lookup.lookup("L40S-48GB", "vllm", "bf16", tp)
@@ -511,17 +548,19 @@ class TestCrossGpuCap:
         assert estimate.profile.base_ttft_ms >= measured.profile.base_ttft_ms
 
     def test_overhead_not_lower_than_measured(self, profiles):
-        """运行时开销是「卡 + 后端」属性：估算值不应低于同卡实测值."""
+        """Runtime overhead is a "card + backend" property: the estimate must
+        not be lower than the measured value on the same card."""
         lookup = ProfileLookup(profiles=profiles)
         estimate = lookup.lookup("L40S-48GB", "vllm", "bf16", 4)
         assert estimate.profile.runtime_memory_overhead_gb >= 5
 
     def test_cap_skipped_without_same_card_measurement(self, profiles):
-        """目标卡没有任何实测档位时不做封顶，保留原有跨 GPU 缩放行为."""
+        """When the target card has no measured tier, skip the cap and keep the
+        original cross-GPU scaling behavior."""
         lookup = ProfileLookup(profiles=profiles)
         estimate = lookup.lookup("A100-40GB", "vllm", "bf16", 4)
         assert estimate.source == "scaled"
-        # 基准 H800 bf16 24000 × 0.8，没有同卡实测值可封顶
+        # Baseline H800 bf16 24000 x 0.8; no same-card measurement to cap against
         assert estimate.profile.maximum_prefill_tokens_per_second == pytest.approx(
             24000 * 0.8
         )
@@ -530,7 +569,8 @@ class TestCrossGpuCap:
 def test_lookup_with_no_matching_profile_falls_back_to_conservative_default(
     unmatched_profiles,
 ):
-    """回归: 没有一条画像匹配时走保守默认回退（source=default），不抛异常."""
+    """Regression: when no profile matches, fall back to the conservative
+    default (source=default) without raising."""
     lookup = ProfileLookup(unmatched_profiles)
     result = lookup.lookup(
         gpu_type="H800-80GB", backend="vllm", precision="bf16", tp=4
@@ -540,19 +580,21 @@ def test_lookup_with_no_matching_profile_falls_back_to_conservative_default(
 
 
 def test_empty_profiles_rejected():
-    """回归: 空画像列表在模型边界即被拒绝.
+    """Regression: an empty profile list is rejected at the model boundary.
 
-    空列表不会报错，却让每次查询都降级到保守默认，最终只表现为「无可行方案」，
-    用户会去换池/加卡而不是补画像。
+    An empty list does not error, but silently degrades every lookup to the
+    conservative default, surfacing only as "no feasible plan" — the user
+    would switch pools/add cards instead of completing the profiles.
     """
     from pydantic import ValidationError
 
-    with pytest.raises(ValidationError, match="profiles 不能为空"):
+    with pytest.raises(ValidationError, match="profiles must not be empty"):
         ProfilesConfig(profiles=[])
 
 
 def test_degradation_warning_none_when_every_lookup_is_exact(profiles):
-    """回归: 全部精确命中时不应有汇总告警（正常路径保持安静）."""
+    """Regression: no aggregate warning when every lookup is an exact hit
+    (the happy path stays quiet)."""
     lookup = ProfileLookup(profiles=profiles)
     lookup.lookup("H800-80GB", "vllm", "fp8", 4)
     lookup.lookup("H800-80GB", "vllm", "bf16", 2)
@@ -561,29 +603,33 @@ def test_degradation_warning_none_when_every_lookup_is_exact(profiles):
 
 
 def test_degradation_warning_aggregates_combinations(profiles):
-    """回归: 多组合降级聚合成一条，给出缺口规模与待补示例.
+    """Regression: multiple degraded combos are aggregated into one message,
+    stating the gap size and examples to fill.
 
-    逐组合打 WARNING 时，示例场景首跑就会刷出十几行，且看不出该补哪几条画像；
-    汇总里应给出组合数、涉及的 gpu/backend/precision 种类和示例。
+    Emitting one WARNING per combo would print a dozen lines on the sample
+    scenario's first run, with no clue which profiles to add; the summary
+    must state the combo count, the gpu/backend/precision kinds involved,
+    and examples.
     """
     lookup = ProfileLookup(profiles=profiles)
     for tp in (1, 2, 4, 8):
-        # 同一种配置的 4 个 tp：无任何 sglang 画像 → 保守默认
+        # 4 tp values of the same config: no sglang profiles at all -> conservative default
         lookup.lookup("H800-80GB", "sglang", "fp8", tp)
-    # 另一种配置的降级来源不同：跨 GPU 缩放
+    # A different config degraded for a different reason: cross-GPU scaling
     lookup.lookup("L40S-48GB", "vllm", "bf16", 4)
 
     message = lookup.degradation_warning()
     assert message is not None
-    assert "4 个组合" in message  # 保守默认 4 个
-    assert "1 个组合" in message  # 跨 GPU 缩放 1 个
-    assert "涉及 2 种 gpu/backend/precision" in message
+    assert "4 combos" in message  # 4 conservative defaults
+    assert "1 combos" in message  # 1 cross-GPU scaling
+    assert "involving 2 gpu/backend/precision kinds" in message
     assert "H800-80GB/sglang/fp8" in message
     assert "L40S-48GB/vllm/bf16" in message
 
 
 def test_degradation_warning_caps_samples(profiles):
-    """回归: 汇总里示例条数有上限，不会因为缺很多画像而重新变成长日志."""
+    """Regression: the number of examples in the summary is capped so a large
+    number of missing profiles does not turn it back into a long log."""
     lookup = ProfileLookup(profiles=profiles)
     for precision in ("fp8", "bf16", "int8", "int4"):
         lookup.lookup("H800-80GB", "sglang", precision, 4)

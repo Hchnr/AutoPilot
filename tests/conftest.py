@@ -1,4 +1,4 @@
-"""跨测试文件共享的 fixture."""
+"""Fixtures shared across test files."""
 
 import pytest
 
@@ -7,13 +7,16 @@ from autopilot.models.profile import ProfilesConfig, RuntimeProfile
 
 @pytest.fixture
 def unmatched_profiles() -> ProfilesConfig:
-    """一份与任何被测集群都不匹配的画像.
+    """A profile set that matches none of the clusters under test.
 
-    用于覆盖「查不到 profile → 保守默认」的降级路径：空画像列表在加载边界就被
-    拒绝（``ProfilesConfig.validate_non_empty``），因此用一张不存在的 GPU 型号 +
-    不存在的后端名来制造同样的降级。后端名取 ``ghost-runtime``：跨 GPU 缩放只
-    比较 backend/precision，用 vllm/sglang 会命中缩放档（confidence 0.5）而不是
-    默认档（0.3），测不到想测的分支。
+    Covers the "no profile found -> conservative default" degradation path:
+    an empty profile list is rejected at the loading boundary
+    (``ProfilesConfig.validate_non_empty``), so a nonexistent GPU model +
+    nonexistent backend name is used to produce the same degradation. The
+    backend name is ``ghost-runtime``: cross-GPU scaling only compares
+    backend/precision, so vllm/sglang would hit the scaling tier
+    (confidence 0.5) instead of the default tier (0.3), missing the branch
+    under test.
     """
     return ProfilesConfig(
         profiles=[

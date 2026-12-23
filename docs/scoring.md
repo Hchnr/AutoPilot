@@ -1,65 +1,66 @@
-# 候选方案生成与评分
+# Candidate Generation and Scoring
 
-## 候选方案生成
+## Candidate Generation
 
-### 搜索空间
+### Search space
 
-生成器穷举以下笛卡尔积：
+The generator enumerates the following Cartesian product:
 
 ```
-GPU 池 × 后端 × 精度 × TP × PP × KV Cache 精度
+GPU pool × backend × precision × TP × PP × KV cache dtype
 ```
 
-以示例输入为例（2 GPU 池；vllm 支持 2 精度 × 4 TP × 2 PP × 2 KV，sglang 支持 2 精度 × 4 TP × 1 PP × 2 KV），剪枝前共产生 2 × (32 + 16) = 96 个原始组合。
+Using the example inputs (2 GPU pools; vllm supports 2 precisions × 4 TP × 2 PP × 2 KV, sglang supports 2 precisions × 4 TP × 1 PP × 2 KV), a total of 2 × (32 + 16) = 96 raw combinations are produced before pruning.
 
-> 注：`max_num_seqs` / `max_num_batched_tokens` 是由 workload 与显存推导的**确定性函数**（见下节），不是搜索维度；TP/PP/精度/副本数等才构成搜索空间。
+> Note: `max_num_seqs` / `max_num_batched_tokens` are **deterministic functions** derived from workload and memory (see below), not search dimensions; only TP/PP/precision/replica count form the search space.
 
-### 剪枝规则（硬约束）
+### Pruning rules (hard constraints)
 
-每个组合逐一检查，任一不满足即淘汰：
+Each combination is checked one by one; any failure eliminates it:
 
-| 规则 | 原因 |
+| Rule | Reason |
 |------|------|
-| `num_kv_heads % TP == 0` | GQA 要求 KV Head 均匀分布到各 TP rank |
-| `num_layers % PP == 0` | Pipeline 各阶段必须等层数 |
-| `TP × PP ≤ pool.count` | 不能超过可用 GPU 数 |
-| `总显存 ≤ GPU 显存 × 0.95` | 必须装得下 |
-| `质量保持率 ≥ 阈值` | bf16/fp16 视为无损；fp8 ≈0.995、int8 ≈0.99、int4 ≈0.96；再叠加**生效** KV dtype 的额外损失（`auto` 跟随权重精度，fp8 权重 + auto 与显式 fp8 同按 0.995×0.998 判定）。reconcile 的 fp8 KV 切换门禁与并发下限兜底复用同一套合并保持率（权重精度 × 目标 KV dtype），不得只看 KV 单项系数 |
-| `总 GPU 数 ≤ max_gpu_count` | SLO 定义的资源预算 |
+| `num_kv_heads % TP == 0` | GQA requires KV heads to be evenly distributed across TP ranks |
+| `num_layers % PP == 0` | Pipeline stages must have equal layer counts |
+| `TP × PP ≤ pool.count` | Cannot exceed available GPUs |
+| `total memory ≤ GPU memory × 0.95` | Must fit |
+| `quality retention ≥ threshold` | bf16/fp16 treated as lossless; fp8 ≈0.995, int8 ≈0.99, int4 ≈0.96; additionally the loss of the **effective** KV dtype applies (`auto` follows the weight precision; fp8 weights + auto is judged as 0.995×0.998, same as explicit fp8). The reconcile fp8-KV switch gate and the concurrency floor fallback reuse the same merged retention rate (weight precision × target KV dtype); the KV factor alone must not be used |
+| `total GPUs ≤ max_gpu_count` | Resource budget defined by the SLO |
 
-### Batch 参数选择
+### Batch parameter selection
 
-通过剪枝的候选方案，根据 workload 计算 batch 参数：
+Candidates that pass pruning get batch parameters computed from the workload:
 
-- **max_num_seqs**：分两步决定，先按 workload 估一个上限，再按显存实际放得下收敛
-  1. `_decide_max_num_seqs`：`min(max(estimated_concurrency × 1.5, 16), 显存档位上限)`
-     - 下限 16：并发估算偏低时给出保守的最小批处理容量
-     - 显存档位上限：256（≥80GB）、128（≥48GB）、64（其他）
-  2. `_fit_max_num_seqs`：显存占用随 `max_num_seqs` 单调不减，故先按上一步的决策值试算；
-     放不下则在 `[16, 决策值)` 上二分出「实际放得下的最大并发」，并在日志与产物中记录
-     「受显存约束从原定的 X 收敛到 Y」（报告里的这句说明就来自这里）；连下限 16 都放不下时
-     才剪掉该 `(pool, backend, precision, TP, PP, KV dtype)` 组合
-  - 之所以要第二步：高并发 + 长上下文时档位上限估得偏大，旧实现会直接丢弃整个组合，
-    从而误报「无可行方案」，而实际上把并发压低就能跑
-- **max_num_batched_tokens**：`max(min(input_p90 × max_num_seqs × 0.5, 16384), 2048)`
-  - 限制在 2048 到 16384 之间
-- **enable_prefix_cache**：仅当 prefix 覆盖率 > 30%、复用率 > 30%，**且**后端声明支持
+- **max_num_seqs**: decided in two steps — first estimate a ceiling from the workload, then converge to what actually fits in memory
+  1. `_decide_max_num_seqs`: `min(max(estimated_concurrency × 1.5, 16), memory tier ceiling)`
+     - Floor 16: a conservative minimum batch capacity when the concurrency estimate is low
+     - Memory tier ceiling: 256 (≥80GB), 128 (≥48GB), 64 (other)
+  2. `_fit_max_num_seqs`: memory footprint is monotonically non-decreasing in `max_num_seqs`, so first try the step-1 value;
+     if it does not fit, binary-search `[16, decision value)` for the "maximum concurrency that actually fits" and log/record
+     "converged from planned X to Y due to memory constraints" (the report's wording comes from here);
+     only when even the floor 16 does not fit is the `(pool, backend, precision, TP, PP, KV dtype)` combination pruned
+  - Why the second step exists: with high concurrency + long context the tier ceiling overestimates, and the old
+    implementation discarded the whole combination, falsely reporting "no feasible plan" — when in fact
+    lowering the concurrency makes it run
+- **max_num_batched_tokens**: `max(min(input_p90 × max_num_seqs × 0.5, 16384), 2048)`
+  - Clamped between 2048 and 16384
+- **enable_prefix_cache**: only when prefix coverage > 30% and reuse rate > 30%, **and** the backend declares
   `features.prefix_cache`
-- **enable_chunked_prefill**：当输入 P90 > 2048 tokens，**且**后端声明支持
+- **enable_chunked_prefill**: when input P90 > 2048 tokens, **and** the backend declares
   `features.chunked_prefill`
-  - 例外一（强制打开）：分块关闭时一次前向必须装下整条 prompt，若上面推出的
-    `max_num_batched_tokens` < `max_model_len`，vLLM 会直接拒绝启动——此时无论输入
-    多短都打开分块（chunk 压到预算以内），保证推荐方案自身可启动
-  - 例外二（预算按窗口定容）：后端不支持分块时无法靠分块救场，改为把
-    `max_num_batched_tokens` 抬到 `max_model_len`（预算是被窗口定容的下界，且不参与
-    延迟/吞吐打分，因此不影响候选的分数与容量结论）
-- **prefill_chunk_size**：按输入 P50 选择分块大小
-  - 常规负载：P50 > 4096 → 4096，> 2048 → 2048，否则 1024
-  - prefill-heavy 负载（单请求输入长、TTFT 易被长输入阻塞）下调一档：P50 > 4096 → 2048，否则 1024
+  - Exception 1 (forced on): with chunking off, a single forward pass must hold the entire prompt; if the derived
+    `max_num_batched_tokens` < `max_model_len`, vLLM refuses to start — so chunking is turned on regardless of how
+    short the inputs are (the chunk is squeezed within the budget), guaranteeing the recommended plan itself can start
+  - Exception 2 (budget sized to the window): when the backend does not support chunking there is no chunking escape
+    hatch, so `max_num_batched_tokens` is raised to `max_model_len` (the budget is a lower bound sized by the window
+    and does not participate in latency/throughput scoring, so it does not affect candidate scores or capacity conclusions)
+- **prefill_chunk_size**: chunk size selected by input P50
+  - Regular workloads: P50 > 4096 → 4096, > 2048 → 2048, otherwise 1024
+  - Prefill-heavy workloads (long per-request inputs, TTFT easily blocked by long inputs) drop one tier: P50 > 4096 → 2048, otherwise 1024
 
-### 副本数估算
+### Replica count estimation
 
-副本数同时满足两个口径，取二者较大值：
+The replica count must satisfy two bases simultaneously; take the larger:
 
 ```
 needed_by_concurrency = floor(estimated_concurrency × (1 + headroom) × burst_ratio / max_num_seqs) + 1
@@ -68,75 +69,70 @@ needed_by_throughput  = ceil(max(peak_rps × output_p50 / decode_tps,
 needed_replicas       = max(needed_by_concurrency, needed_by_throughput)
 ```
 
-两个口径缺一不可。并发口径只看「同时在跑的请求数」，而评分阶段判定容量余量用的是**吞吐**：长输入但并发低、输出短的负载（6 rps、输入 P90 4k、输出 25 token）按并发只要 1 个副本，单副本的 prefill 吞吐却达不到 `minimum_capacity_headroom`，该组合会在评分阶段被整条淘汰——池子里明明还有卡可以靠加副本满足，结果要么报「无法生成任何可行部署方案」，要么退而选择评分更差的组合。实测 8×H800-80GB 上该 trace：只按并发时推荐 TP=8 / 1 副本（评分 0.661、confidence 0.70、预估 TTFT 338ms），补上吞吐口径后推荐 TP=4 / 2 副本（评分 0.732、confidence 1.00、预估 TTFT 269ms），两者总价相同。
+Both bases are indispensable. The concurrency basis only counts "requests running simultaneously", while the scoring stage evaluates capacity headroom using **throughput**: for workloads with long inputs but low concurrency and short outputs (6 rps, input P90 4k, output 25 tokens) the concurrency basis needs only 1 replica, yet a single replica's prefill throughput cannot reach `minimum_capacity_headroom`, so the whole combination gets eliminated at the scoring stage — even though the pool still has GPUs that more replicas could use; the result is either "no feasible deployment plan can be generated", or falling back to a worse-scoring combination. Measured on 8×H800-80GB with that trace: using only the concurrency basis recommended TP=8 / 1 replica (score 0.661, confidence 0.70, estimated TTFT 338ms); after adding the throughput basis it recommends TP=4 / 2 replicas (score 0.732, confidence 1.00, estimated TTFT 269ms), both at the same total price.
 
-吞吐口径只在 profile 来自实测 / 插值 / 缩放（`source != "default"`）时启用：`default` 是保守猜测（prefill 仅 5000 tok/s），按猜测值放大副本数会让没有 profile 的 GPU 成本虚高，那种情形仍由评分阶段用同一份猜测 profile 判定容量余量。
+The throughput basis applies only when the profile comes from measurement / interpolation / scaling (`source != "default"`): `default` is a conservative guess (prefill only 5000 tok/s); scaling replica counts by a guessed value would inflate costs for GPUs without profiles — in that case the scoring stage still evaluates capacity headroom with the same guessed profile.
 
-结果限制在 `[1, pool.count / (TP × PP)]` 范围内，并受 `max_gpu_count` 进一步约束。
+The result is clamped to `[1, pool.count / (TP × PP)]` and further constrained by `max_gpu_count`.
 
-#### 延迟兜底：先加副本，再淘汰
+#### Latency fallback: add replicas first, eliminate later
 
-上面的口径反推的是「满足容量余量目标」的副本数，延迟（TTFT/ITL）在评分阶段才判定。
-于是当 SLO 实际由延迟绑定时——例如放宽 `minimum_capacity_headroom` 让反推的副本数
-变少、每副本并发升高——旧实现会把整条组合直接淘汰，哪怕池里还有卡、加一个副本就能
-达标。实测：scenario_1 流量放大 20 倍、单池 8 卡，`minimum_capacity_headroom: 0.20`
-推荐 TP=1 / 8 副本（P95 TTFT 770ms）；改成配置允许的 `0.0` 后副本数降到 7、
-TTFT 涨到 864ms 超 800ms 的 SLO，工具报「无法生成任何可行部署方案」——
-**放宽约束反而让方案消失**，而满足 SLO 的 8 副本就在同一个池里。
+The formulas above reverse-engineer the replica count that "meets the capacity headroom target"; latency (TTFT/ITL) is only evaluated at the scoring stage. So when the SLO is actually latency-bound — e.g., relaxing `minimum_capacity_headroom` reduces the derived replica count and raises per-replica concurrency — the old implementation eliminated the whole combination outright, even when GPUs remained in the pool and one more replica would suffice. Measured: scenario_1 traffic scaled 20×, single pool of 8 GPUs, `minimum_capacity_headroom: 0.20` recommends TP=1 / 8 replicas (P95 TTFT 770ms); after changing to the allowed `0.0`, the replica count drops to 7, TTFT rises to 864ms exceeding the 800ms SLO, and the tool reports "no feasible deployment plan can be generated" — **relaxing a constraint made the plan disappear**, while the 8-replica plan satisfying the SLO sits in the same pool.
 
-因此评分阶段一旦发现 TTFT 或 ITL 超 SLO，先在 `[replicas + 1, min(pool.count, max_gpu_count) / (TP × PP)]`
-内逐个加副本并重算延迟，取**满足 SLO 的最小副本数**；加满上限仍不满足才淘汰
-（此时瓶颈真的是池/额度，诊断里的「TTFT 超 SLO」才成立）。被抬高的副本数会写进
-产物的 `Why this replicas`，说明它「从按容量余量推导的 N 个提到 M 个」，否则读者会
-以为副本数仍由容量推导，换池或调 SLO 后无法解释它为何变化。
+Therefore, once the scoring stage finds TTFT or ITL violating the SLO, it first adds replicas one at a time within `[replicas + 1, min(pool.count, max_gpu_count) / (TP × PP)]`, recomputing latency and taking the **minimum replica count that satisfies the SLO**; only when the upper limit is exhausted and it still fails is the combination eliminated (at that point the bottleneck truly is the pool/quota, and the "TTFT exceeds SLO" diagnosis is valid). The raised replica count is written into the plan's `Why this replicas`, stating that it "was raised from the capacity-headroom-derived N to M"; otherwise readers would assume the replica count still comes from capacity, and could not explain why it changes after switching pools or adjusting the SLO.
 
-## 评分
+## Scoring
 
-### 基于 Profile 的延迟估算
+### Profile-based latency estimation
 
-通过 Profile Lookup 引擎估算每个候选方案的预期延迟：
+The expected latency of each candidate is estimated through the Profile Lookup engine:
 
-1. **精确匹配**（置信度 1.0）— 有对应 GPU/后端/精度/TP 的 profile
-2. **TP 插值**（置信度 0.7）— 同 GPU/后端/精度，不同 TP → 线性插值
-3. **跨 GPU 缩放**（置信度 0.5）— 不同 GPU 类型 → 先按 TP 缩放再叠加 0.8× 保守惩罚，
-   结果按「不得优于同卡已实测档位」封顶（详见 `_cap_by_measured`）
-4. **默认值**（置信度 0.3）— 无相关 profile → 保守假设
+1. **Exact match** (confidence 1.0) — a profile exists for the corresponding GPU/backend/precision/TP
+2. **TP interpolation** (confidence 0.7) — same GPU/backend/precision, different TP → linear interpolation
+3. **Cross-GPU scaling** (confidence 0.5) — different GPU type → scale by TP first, then apply a 0.8× conservative penalty;
+   the result is capped at "no better than the best measured tier on that card" (see `_cap_by_measured`)
+4. **Default values** (confidence 0.3) — no relevant profile → conservative assumptions
 
-延迟估算包含：
+Latency estimation:
+
 ```
-批内并发 = min(每副本并发, max_num_seqs)
-排队轮次 = ceil(每副本并发 / max_num_seqs)
-TTFT = (base_ttft + input_p90 / 最大 prefill 吞吐 × 1000) × 通信惩罚 × 负载因子 × 排队轮次
-ITL  = base_itl × 通信惩罚 × 负载因子
+in-batch concurrency = min(per-replica concurrency, max_num_seqs)
+queuing rounds       = ceil(per-replica concurrency / max_num_seqs)
+TTFT = (base_ttft + input_p90 / max prefill throughput × 1000) × communication penalty × load factor × queuing rounds
+ITL  = base_itl × communication penalty × load factor
 ```
 
-其中：
-- `通信惩罚` = 1.0（NVLink）或 1.3-1.4（PCIe）
-- `负载因子` = 1 + 0.1 × max(0, 批内并发 - 10)
-- `最大 prefill 吞吐` 取自 profile 的 `maximum_prefill_tokens_per_second`（已含 TP 效率），
-  使 TTFT 估算与 profile 的吞吐字段自洽，不再使用无物理依据的线性外推。
-- `max_num_seqs` 是**每副本的批次上限**（候选生成阶段正是拿它当每副本容量估算副本数），
-  所以并发必须分成「批内并发」与「排队轮次」两部分：批次不会被撑到超过上限，
-  批内退化到上限即饱和；超出的请求不是被同时处理，而是等下一轮调度，因此只放大 TTFT
-  （ITL 反映批内单步耗时，饱和在上限）。否则估算会宣称「每副本并发 45 > 批次上限 20」
-  的方案 TTFT 仍在 SLO 内。
+where:
+- `communication penalty` = 1.0 (NVLink) or 1.3-1.4 (PCIe)
+- `load factor` = 1 + 0.1 × max(0, in-batch concurrency - 10)
+- `max prefill throughput` comes from the profile's `maximum_prefill_tokens_per_second` (already TP-adjusted),
+  making the TTFT estimate consistent with the profile's throughput field instead of using a physically
+  unfounded linear extrapolation.
+- `max_num_seqs` is the **per-replica batch ceiling** (candidate generation uses exactly it as per-replica capacity
+  when estimating replica counts), so concurrency must be split into "in-batch concurrency" and "queuing rounds":
+  the batch is never pushed beyond the ceiling, and in-batch degradation saturates at the ceiling; excess requests
+  are not processed simultaneously but wait for the next scheduling round, hence only TTFT is amplified
+  (ITL reflects per-step in-batch latency and saturates at the ceiling). Otherwise the estimate would claim that a
+  plan with "per-replica concurrency 45 > batch ceiling 20" still has TTFT within the SLO.
 
-- `每副本并发` 的分母取**峰值并发** `max(peak_concurrency, estimated_concurrency)`，而不是
-  平均负载下的 `estimated_concurrency`。SLO 承诺要对最坏时刻成立，而容量余量本来就用
-  `peak_rps` 规划，若延迟估算改用平均并发，突发流量下 TTFT 会被低估近一个数量级
-  （实测：平时 1 rps、2 分钟 15 rps 的 trace，平均并发 8.3、峰值并发 66.1，
-  旧口径算出 174ms「在 SLO 内」，按峰值排队后约 835ms 已超 800ms）。
-  旧产物或手工构造的 `WorkloadSummary` 没有 `peak_concurrency`（默认 0）时回退到
-  `estimated_concurrency`，行为与此前一致。
+- The denominator of `per-replica concurrency` uses **peak concurrency** `max(peak_concurrency, estimated_concurrency)`,
+  not the average-load `estimated_concurrency`. An SLO promise must hold at the worst moment, and capacity headroom
+  is already planned with `peak_rps`; if latency estimation switched to average concurrency, TTFT under bursty traffic
+  would be underestimated by nearly an order of magnitude (measured: a trace with 1 rps normally and 15 rps for 2
+  minutes has average concurrency 8.3 and peak concurrency 66.1; the old basis computed 174ms "within SLO", while
+  queuing at peak yields ~835ms, already over 800ms).
+  When legacy artifacts or hand-crafted `WorkloadSummary` lack `peak_concurrency` (default 0), fall back to
+  `estimated_concurrency`, matching previous behavior.
 
-- 画像查找的键是 `(gpu_type, backend, precision, tp)`，**没有 `pp` 维度**：`PP>1` 的候选
-  拿到的是单卡单段画像，TTFT/ITL 与吞吐都不含流水线 bubble。计划仍会评估这类候选（单卡装
-  不下、TP 又不可切时它是唯一出路），但报告必须在 `## Estimated Latency` 与
-  `Confidence Assessment` 声明这一点，容量余量按「上界」对待，不能当成实测外推。
+- The profile lookup key is `(gpu_type, backend, precision, tp)` with **no `pp` dimension**: candidates with `PP>1`
+  get the single-card, single-stage profile, and their TTFT/ITL and throughput exclude the pipeline bubble. The plan
+  still evaluates such candidates (when the model does not fit on one card and TP cannot split, it is the only way
+  out), but the report must state this in `## Estimated Latency` and `Confidence Assessment`, and treat capacity
+  headroom as an "upper bound", not measured extrapolation.
 
-### 容量余量
+### Capacity headroom
 
-容量余量同时考虑 prefill 与 decode 两个瓶颈，取两者中更紧的一侧：
+Capacity headroom considers both the prefill and decode bottlenecks, taking the tighter side:
 
 ```
 decode_capacity  = maximum_decode_tokens_per_second × replicas
@@ -147,84 +143,89 @@ headroom = min((decode_capacity-decode_demand)/decode_capacity,
                (prefill_capacity-prefill_demand)/prefill_capacity)
 ```
 
-### 评分函数
+### Scoring function
 
-通过延迟和余量硬约束的候选方案进入评分：
+Candidates passing the latency and headroom hard constraints enter scoring:
 
 ```python
-cost_score     = 1 / (1 + hourly_cost / 100)      # 成本越低 → 分越高
-headroom_score = min(capacity_headroom, 1.0)       # 余量越大 → 分越高
-latency_score  = (ttft_margin + itl_margin) / 2    # SLO 余量越大 → 分越高
+cost_score     = 1 / (1 + hourly_cost / 100)      # lower cost → higher score
+headroom_score = min(capacity_headroom, 1.0)       # larger headroom → higher score
+latency_score  = (ttft_margin + itl_margin) / 2    # larger SLO margin → higher score
 ```
 
-最终加权分数取决于优化目标：
+The final weighted score depends on the optimization objective:
 
-| 目标 | cost | headroom | latency | confidence |
+| Objective | cost | headroom | latency | confidence |
 |------|------|----------|---------|------------|
 | minimize_hourly_cost | 0.5 | 0.2 | 0.2 | 0.1 |
 | maximize_goodput | 0.2 | 0.3 | 0.4 | 0.1 |
 
-权重仅由 `objective.primary` 决定。`objective.secondary` 用于**同分候选的次要排序**：
-当两方案综合分相同时，`secondary=minimize_hourly_cost` 偏好成本更低者，
-`secondary=maximize_goodput` 偏好余量更大者。
+Weights are determined solely by `objective.primary`. `objective.secondary` is used for **secondary ordering of tied candidates**:
+when two plans have the same composite score, `secondary=minimize_hourly_cost` prefers the cheaper one,
+and `secondary=maximize_goodput` prefers the one with more headroom.
 
-> 延迟敏感负载（`is_latency_sensitive`）会从 cost 权重中让渡 0.05 给 latency
-> （仅当 cost 权重 > 0 时），因此实际生效权重可能与该表略有差异。
+> Latency-sensitive workloads (`is_latency_sensitive`) shift 0.05 from the cost weight to latency
+> (only when the cost weight > 0), so the effective weights may differ slightly from the table.
 
-### 排序与去重
+### Ranking and deduplication
 
-候选按以下优先级排序（全部降序）：
+Candidates are ranked by the following priorities (all descending):
 
-1. 综合分 `score`
-2. 显存余量 `memory_headroom = (gpu_memory - peak_memory) / gpu_memory`（同分时更安全者优先）
-3. secondary objective（打破残余平局）
+1. Composite score `score`
+2. Memory headroom `memory_headroom = (gpu_memory - peak_memory) / gpu_memory` (ties prefer the safer)
+3. Secondary objective (breaks remaining ties)
 
-排序后去除**实际行为等价**的重复候选：`kv_cache_dtype=auto` 在 fp8 权重下等价于 `fp8`，
-这类仅 KV dtype 写法不同、其余配置与估算完全一致的候选只保留排名最高者。
+After ranking, candidates that are **behaviorally equivalent** are deduplicated: `kv_cache_dtype=auto` is equivalent to `fp8` with fp8 weights; for candidates differing only in KV dtype notation while all other configuration and estimates are identical, only the top-ranked one is kept.
 
-### 决策理由生成
+### Rationale generation
 
-每个方案附带可读的决策解释：
-- 为什么选这个 TP 值（显存压力、通信拓扑）
-- 为什么不选更大的 TP（更大 TP 的成本倍数 vs TTFT 改善，仅当存在更大 TP 候选时）。
-  对照口径分两种：**存在同副本数的更大 TP 方案**时用它，此时总卡数
-  （副本数 × TP × PP）的差异只来自 TP，成本倍数与延迟改善才真能归因给 TP；
-  **只有副本数不同的更大 TP 方案**时，成本/延迟差里混着副本数的影响，理由必须
-  写明「N 副本 vs 推荐 M 副本」「差异含副本数影响、不代表 TP 自身代价」，并给出
-  容量余量对比。此前不加区分地写「其成本约为推荐的 0.6 倍，P95 TTFT 未见改善，
-  性价比不足」——实测该对比是 TP=2/7 副本（21.0/h）对 TP=4/2 副本（12.0/h），
-  便宜 40% 的方案被扣上「性价比不足」，真正让它落选的是容量余量（47% vs 74%）。
-  同副本数但总卡数不变（PP 更小）时同样不断言「性价比不足」，改说「综合得分更低」。
-  延迟差的方向也必须与产物里的估算值一致：先取整再判方向，差值不足 1ms 写「未见
-  改善」（不写「仅改善约 0ms」），更大 TP 的 TTFT 反而更差时写「反而变差约 Nms
-  （A → B）」——实测 scenario_2 推荐 TP=4（158.39ms）对同副本的 TP=8（171.92ms），
-  旧文案写「未见改善」，读者会以为两者持平，实际是成本翻倍且延迟倒退 14ms。
-  括号内两端与报告其余数值一样保留必要小数：若按整数取整，800.6ms 对 801.4ms
-  会写成「变差约 1ms（801ms → 801ms）」，两端相同却声称变差。
+Each plan carries a readable decision explanation:
+- Why this TP value (memory pressure, communication topology)
+- Why not a larger TP (cost multiple of larger TP vs. TTFT improvement, only when larger-TP candidates exist).
+  Two comparison bases: when a **larger-TP plan with the same replica count exists**, that one is used — then the
+  difference in total GPUs (replicas × TP × PP) comes only from TP, and the cost multiple and latency improvement
+  can genuinely be attributed to TP; when **only larger-TP plans with different replica counts exist**, the
+  cost/latency differences mix in the replica-count effect, so the rationale must state "N replicas vs.
+  recommended M replicas", "differences include the replica-count effect and do not represent the intrinsic cost of
+  TP", and give the capacity headroom comparison. Previously it wrote indiscriminately "its cost is about 0.6× the
+  recommendation, P95 TTFT shows no improvement, poor value for money" — but that comparison was actually TP=2/7
+  replicas (21.0/h) against TP=4/2 replicas (12.0/h): a plan 40% cheaper was labeled "poor value", when what really
+  disqualified it was capacity headroom (47% vs 74%). When the replica count is the same and total GPUs unchanged
+  (smaller PP), "poor value" is likewise not asserted; instead it says "lower composite score". The direction of the
+  latency difference must also match the plan's estimated values: round first, then judge direction; if the
+  difference is under 1ms write "no visible improvement" (not "improved by about 0ms"); if the larger TP's TTFT is
+  worse, write "worse by about Nms (A → B)" — measured on scenario_2, the recommended TP=4 (158.39ms) vs. the
+  same-replica-count TP=8 (171.92ms) was previously described as "no visible improvement", leading readers to think
+  they were equal when in fact cost doubled and latency regressed 14ms.
+  As with all other report numbers, both ends in parentheses keep necessary decimals: with integer rounding,
+  800.6ms vs. 801.4ms would be written "worse by about 1ms (801ms → 801ms)", claiming regression while both ends
+  are identical.
 
-- 为什么选这个 PP 值（层数可容纳 vs pipeline 开销）
-- 为什么选这个精度（成本 vs 质量权衡）
-- 为什么启用/关闭 Prefix Cache（区分覆盖率与复用率，指向真正的瓶颈）
-- 为什么是这个 `max_num_seqs`：分两种情形显式区分——按「预估并发 × 1.5」推导
-  （并受单卡显存档位上限 64/128/256 约束），或**被显存从原定值收敛**（写明
-  原定值 → 实际值、TP/PP、生效 KV dtype）。收敛此前只存在于候选生成期的 INFO
-  日志里，产物（yaml/json/report）不体现，运维看到远小于并发推导值的批量时无法
-  判断它是按流量推导还是被显存压下来，也无法解释同一 workload 换池后批量为何突变。
-- 未触发收敛时，理由只点名**真正生效的那条约束**：`并发 × 1.5` 不足 16 时写明
-  「不足下限 16，故取下限」；推导值超过档位上限时写明「超过 XGB 单卡显存档位上限
-  N」；两者都没触及时写明「未触及档位上限」。此前固定写「按预估并发 X × 1.5 的
-  批量余量取 N（并受 Y GB 档位上限约束）」，但三个示例场景的并发是 1.1/4.7/1.8，
-  `× 1.5` 后只有 1/6/2，16 实际来自下限，80GB 档位上限 256 也完全没生效——两条
-  约束都被写进理由，等于没告诉运维任何事情。
-  理由中也不复述乘法等式：`int(并发 × 1.5)` 是向下取整，并发本身是浮点估算值，
-  写死「4.7 × 1.5 = N」会与读者心算的 7.05 对不上。
+- Why this PP value (layer divisibility vs. pipeline overhead)
+- Why this precision (cost vs. quality trade-off)
+- Why prefix cache is on/off (distinguishing coverage from reuse rate, pointing to the real bottleneck)
+- Why this `max_num_seqs`: two cases are explicitly distinguished — derived from "estimated concurrency × 1.5"
+  (bounded by the per-card memory tier ceiling 64/128/256), or **converged by memory from the planned value**
+  (stating planned value → actual value, TP/PP, effective KV dtype). Convergence previously existed only as an INFO
+  log at candidate-generation time and was invisible in artifacts (yaml/json/report); operators seeing a batch far
+  below the concurrency-derived value could not tell whether it came from traffic or was squeezed by memory, nor
+  explain why the batch changes abruptly when the same workload switches pools.
+- When convergence did not trigger, the rationale names only **the constraint that actually took effect**: when
+  `concurrency × 1.5` falls short of 16, state "below the floor of 16, so the floor is used"; when the derived value
+  exceeds the tier ceiling, state "exceeds the N-tier ceiling for XGB cards"; when neither applies, state "the tier
+  ceiling was not reached". Previously it always wrote "batch headroom of N taken from estimated concurrency
+  X × 1.5 (bounded by the Y GB tier ceiling)", but the three example scenarios have concurrency 1.1/4.7/1.8,
+  giving 1/6/2 after `× 1.5` — 16 actually came from the floor, and the 80GB tier ceiling of 256 never took effect —
+  so listing both constraints told the operator nothing.
+  The rationale also does not restate the multiplication: `int(concurrency × 1.5)` floors, and concurrency itself
+  is a floating-point estimate; hardcoding "4.7 × 1.5 = N" would not match a reader's mental 7.05.
 
-## 输出
+## Output
 
-方案按分数降序排列。最高分方案为 `recommended`，后续 1-3 个为 `alternatives`。每个方案包含：
-- 完整配置参数
-- 预估延迟（TTFT、ITL）
-- 预估成本（每小时、每月）
-- 容量余量百分比
-- 置信度分数
-- 决策理由（rationale）
+Plans are ordered by score descending. The top-scoring plan is `recommended`; the next 1-3 are `alternatives`. Each plan includes:
+- Full configuration parameters
+- Estimated latency (TTFT, ITL)
+- Estimated cost (hourly, monthly)
+- Capacity headroom percentage
+- Confidence score
+- Decision rationale

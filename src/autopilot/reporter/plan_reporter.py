@@ -1,4 +1,4 @@
-"""Plan 报告生成器."""
+"""Plan report generator."""
 
 import math
 
@@ -20,23 +20,27 @@ from autopilot.models.slo import assumed_constraint_fields
 
 
 def _format_formula_operand(value: float) -> str:
-    """端到端公式操作数保留 15 位有效数字，确保读者复算能还原展示结果.
+    """Keep 15 significant digits for end-to-end formula operands so readers can reproduce the displayed result.
 
-    默认 ``:g`` 只保留 6 位有效数字：158.3884 + 16.30384 × 799 会被印成
-    「158.388 + 16.3038 × 799」，读者复算与展示结果相差 0.04ms；token 数若
-    走两位小数的 ``format_number``，799.333 会变成 799.33，乘上 ITL 后误差
-    更大。``.15g`` 既保留足够精度，也照旧去掉整数的小数点并清理浮点噪声。
+    The default ``:g`` keeps only 6 significant digits: 158.3884 + 16.30384 × 799
+    would print as "158.388 + 16.3038 × 799", making the reader's recomputation
+    differ from the displayed result by 0.04ms; if token counts go through the
+    two-decimal ``format_number``, 799.333 becomes 799.33, amplifying the error
+    when multiplied by ITL. ``.15g`` keeps enough precision, still drops the
+    decimal point on integers, and cleans up float noise.
     """
     return f"{value:.15g}"
 
 
 def _exceeds_p99_budget(value: float, budget: float) -> bool:
-    """估算 P99 端到端延迟是否明确超过声明预算（阈值上的浮点误差视为达标）.
+    """Whether the estimated P99 end-to-end latency clearly exceeds the declared budget (float noise at the threshold counts as compliant).
 
-    e2e = P95 TTFT + P95 ITL × (P99 output - 1) 由画像插值/放大后的浮点相乘相加
-    得到，恰好落在预算上时可能带 1e-12 级噪声（如 12285.000000000002 对预算
-    12285）。严格 ``>`` 会输出「12285ms > p99_e2e_ms = 12285.0ms」这条自相矛盾
-    的告警；与规划器 ``_within_limit`` / reconcile 延迟门禁共用同一容差口径。
+    e2e = P95 TTFT + P95 ITL × (P99 output - 1) is computed from floats
+    multiplied/added after profile interpolation/upscaling, and may carry
+    ~1e-12 noise when it lands exactly on the budget (e.g. 12285.000000000002
+    against a budget of 12285). A strict ``>`` would emit the self-contradictory
+    warning "12285ms > p99_e2e_ms = 12285.0ms"; it shares the same tolerance as
+    the planner's ``_within_limit`` / the reconcile latency gate.
     """
     if value <= budget:
         return False
@@ -44,12 +48,15 @@ def _exceeds_p99_budget(value: float, budget: float) -> bool:
 
 
 def scale_out_allowance(plan: DeploymentPlan, slo: SloConfig) -> tuple[int, str]:
-    """算出本方案还能加多少个副本的「额度」以及额度由谁决定.
+    """Compute how many more replicas this plan can still add ("allowance") and who determines it.
 
-    「加副本」这条建议并非总能执行：推荐方案自己可能已经吃满额度。此时报告开头
-    那两行 `Total GPUs: 8` 与 `GPU Pool Capacity: 8 GPUs` 就和「add replicas」
-    直接打架——池里再没有卡，加副本只能先扩池或抬 `maximum_gpu_count`。返回
-    （还能新增的卡数, 决定额度的名字），供报告与 CLI 共用，避免两边口吻不一。
+    The "add replicas" advice is not always executable: the recommended plan
+    itself may already have consumed the allowance. In that case the two lines
+    at the top of the report — `Total GPUs: 8` and `GPU Pool Capacity: 8 GPUs` —
+    directly contradict "add replicas": no cards remain in the pool, so adding
+    replicas requires expanding the pool or raising `maximum_gpu_count` first.
+    Returns (GPUs that can still be added, name of the limiting constraint),
+    shared by the report and the CLI to keep the wording consistent.
     """
     used = plan.replicas * plan.tensor_parallel * plan.pipeline_parallel
     allowance = slo.constraints.maximum_gpu_count
@@ -61,13 +68,16 @@ def scale_out_allowance(plan: DeploymentPlan, slo: SloConfig) -> tuple[int, str]
 
 
 def confidence_level(confidence: float) -> str:
-    """把方案置信度映射到与 ProfileLookup 来源一致的四档.
+    """Map plan confidence onto the four tiers consistent with ProfileLookup origins.
 
-    ``exact``（精确匹配 / 1.0）、``interpolated``（同卡插值或外推 / 0.7）、
-    ``scaled``（跨 GPU 缩放 / 0.5）、``default``（保守默认 / 0.3）。
+    ``exact`` (exact match / 1.0), ``interpolated`` (same-GPU interpolation or
+    extrapolation / 0.7), ``scaled`` (cross-GPU scaling / 0.5), ``default``
+    (conservative default / 0.3).
 
-    报告文案与 CLI 摘要共用这一处阈值：两边各写一份 0.8/0.6/0.4 时，调阈值必然
-    漏改一处，终端和报告会对同一份方案给出不同档位。
+    The report wording and the CLI summary share these thresholds in one place:
+    if each side wrote its own 0.8/0.6/0.4, changing a threshold would
+    inevitably miss one copy and the terminal and report would assign
+    different tiers to the same plan.
     """
     if confidence >= 0.8:
         return "exact"
@@ -78,7 +88,7 @@ def confidence_level(confidence: float) -> str:
     return "default"
 
 
-#: 约束字段 → (报告展示名, 单位)；顺序与报告 Resource Constraints 一致
+#: Constraint field → (display name in report, unit); order matches the report's Resource Constraints section
 _CONSTRAINT_FIELDS: tuple[tuple[str, str, str], ...] = (
     ("p95_ttft_ms", "P95 TTFT", "ms"),
     ("p95_itl_ms", "P95 ITL", "ms"),
@@ -90,15 +100,19 @@ _CONSTRAINT_FIELDS: tuple[tuple[str, str, str], ...] = (
 
 
 def assumed_constraints(slo: SloConfig) -> list[str]:
-    """列出 slo.yaml 未显式声明、因而取内置默认值的约束（含生效数值）.
+    """List constraints not explicitly declared in slo.yaml and therefore using built-in defaults (with the effective values).
 
-    ``SloConstraints`` 的字段默认值让「没写」与「写成默认值」在产物里长得一样：
-    报告一律写成 ``SLO: P95 TTFT ≤ 800ms``，读者会当成自己声明的目标，实际却是
-    内置默认。真实 SLO 更宽松时方案被过度预留（多买卡），更严格时方案本身不达标
-    而报告仍在自夸满足 SLO——两种都需要读者知道「这个数字不是你要的」。
+    The field defaults of ``SloConstraints`` make "not written" and "written as
+    the default" look identical in artifacts: a report that always says
+    ``SLO: P95 TTFT ≤ 800ms`` lets readers assume that is their declared target
+    when it is actually a built-in default. If the real SLO is looser, the plan
+    is over-provisioned (buying more GPUs); if stricter, the plan itself misses
+    the SLO while the report still claims compliance — in both cases readers
+    need to know "this number is not what you asked for".
     """
-    # 「没写」的判定收在 models/slo.py 一处：reconcile 侧「快照里哪些阈值其实
-    # 是内置默认」读的是同一个函数，避免两边口径漂移。
+    # The "not written" determination lives in one place, models/slo.py: the
+    # reconcile side reads the same function for "which snapshot thresholds are
+    # actually built-in defaults", preventing the two sides from drifting.
     assumed_fields = set(assumed_constraint_fields(slo))
     assumed: list[str] = []
     for name, label, unit in _CONSTRAINT_FIELDS:
@@ -122,7 +136,7 @@ def generate_plan_report(
     model: ModelSpec,
     backends: BackendsConfig,
 ) -> str:
-    """生成 decision_report.md."""
+    """Generate decision_report.md."""
     plan = result.recommended
     lines = []
 
@@ -146,10 +160,13 @@ def generate_plan_report(
         f"Peak RPS: {format_rate(workload.peak_rps)}"
     )
     if workload.rps_span_unknown:
-        # 观测跨度不足 1 秒（含所有记录同时间戳/只有一条记录）时，RPS 是「记录数 /
-        # 1 秒」的假设值，不是测量值：直接写成 "Average RPS: N" 会让运维以为这是
-        # 实测吞吐，进而按它采购；毫秒级跨度若按实测折算，2 条请求会变成 2000 rps，
-        # 方案直接判无解，而真正原因只是 trace 太短。
+        # When the observation span is under 1 second (all records share one
+        # timestamp, or there is a single record), RPS is an assumed "record
+        # count / 1 second" value, not a measurement: writing "Average RPS: N"
+        # directly would make operators treat it as measured throughput and buy
+        # hardware accordingly; a millisecond-scale span converted as measured
+        # would turn 2 requests into 2000 rps and make the plan infeasible when
+        # the only real issue is that the trace is too short.
         lines.append(
             "- ⚠️ **RPS basis is assumed, not measured**: the trace's observation span "
             "is shorter than 1 second (records may even share one timestamp), so no "
@@ -160,9 +177,11 @@ def generate_plan_report(
             "with real per-request timestamps covering at least a few minutes before "
             "acting on this plan."
         )
-    # 候选生成器把 KV cache 的上下文长度取 min(P99 input + P99 output, max_model_len)，
-    # 即超过上下文窗口的部分被静默截掉：这类请求在后端根本跑不完一整轮（会被截断
-    # 或拒绝），方案的延迟/吞吐只对「装得下」的那部分流量成立，必须说明。
+    # The candidate generator caps the KV cache context at min(P99 input + P99
+    # output, max_model_len), silently dropping anything beyond the context
+    # window: those requests cannot complete a full pass in the backend (they
+    # are truncated or rejected), so the plan's latency/throughput only hold for
+    # the traffic that fits — this must be stated.
     p99_context = workload.input_tokens_p99 + workload.output_tokens_p99
     if p99_context > model.max_model_len:
         lines.append(
@@ -185,8 +204,10 @@ def generate_plan_report(
         f"{ASSUMED_PREFILL_MS_PER_TOKEN:g}ms prefill per token — an assumption, not a "
         "measurement; see Unverified Assumptions)"
     )
-    # 延迟/SLO 按峰值并发估算，而上面一行是平均并发。两个数字都写出来，读者才
-    # 不会以为「Estimated concurrency 8.3」就是 SLO 判定的分母（突发时差 7.9 倍）。
+    # Latency/SLO are estimated from peak concurrency while the line above is
+    # average concurrency. Both numbers must be shown, or readers will assume
+    # "Estimated concurrency 8.3" is the denominator of the SLO checks (it can
+    # differ by 7.9x under burst).
     if workload.peak_concurrency > workload.estimated_concurrency:
         lines.append(
             f"- Peak concurrency: {workload.peak_concurrency:.1f} at peak RPS "
@@ -224,8 +245,10 @@ def generate_plan_report(
     lines.append(
         f"- Min capacity headroom: {format_percent(slo.constraints.minimum_capacity_headroom)}"
     )
-    # 「没写」与「写成默认值」必须能区分：下面这行是唯一说明上面几个数字里
-    # 哪些其实来自内置默认、并不是用户这次声明的目标。
+    # "Not written" and "written as the default" must be distinguishable: the
+    # line below is the only place explaining which of the numbers above
+    # actually come from built-in defaults rather than the user's declared
+    # targets.
     assumed = assumed_constraints(slo)
     if assumed:
         lines.append(
@@ -238,7 +261,8 @@ def generate_plan_report(
     # Recommended Configuration
     lines.append("## Recommended Configuration\n")
     lines.append(f"- GPU Pool: {plan.gpu_pool} ({plan.gpu_type})")
-    # 池容量是 reconcile 扩容的物理上限（与 SLO 的 GPU 预算取小），必须可见
+    # Pool capacity is the physical ceiling for reconcile scale-out (the min of
+    # it and the SLO GPU budget) and must be visible.
     if plan.gpu_pool_capacity is not None:
         lines.append(f"- GPU Pool Capacity: {plan.gpu_pool_capacity} GPUs")
     lines.append(f"- Backend: {plan.backend}")
@@ -278,9 +302,11 @@ def generate_plan_report(
         lines.append(
             f"- KV cache per token: {result.memory_details.get('kv_cache_per_token_bytes', 0):.0f} bytes"
         )
-    # KV/峰值的估算口径：按 trace 的 P99 上下文预留，而模型可以接受 max_model_len
-    # 那么长的请求。不写出这个数字，「峰值显存 56.5GB、余量 29%」会被当成最坏情况
-    # 的上界，而几条长上下文请求就能把余量吃光（见下面的显式告警）。
+    # KV/peak memory sizing basis: reserved on the trace's P99 context, while
+    # the model can accept requests up to max_model_len. Without stating this
+    # number, "peak memory 56.5GB, headroom 29%" would be taken as a worst-case
+    # bound, though a few long-context requests can exhaust the headroom (see
+    # the explicit warning below).
     if plan.kv_sizing_context_tokens is not None:
         lines.append(
             f"- KV cache sizing context: {plan.kv_sizing_context_tokens} tokens per "
@@ -309,8 +335,10 @@ def generate_plan_report(
         f"- Required minimum: {format_percent(slo.constraints.minimum_capacity_headroom)}"
     )
     lines.append(f"- Estimated memory headroom: {plan.estimated_memory_headroom:.2%}")
-    # 型号名里的显存与 memory_gb 矛盾时，上面的峰值显存/余量是按 memory_gb 算的，
-    # 而吞吐 / 延迟按 gpu_type 查画像：两份数字描述的不是同一张卡。
+    # When the memory in the GPU model name contradicts memory_gb, the peak
+    # memory/headroom above are computed from memory_gb while throughput /
+    # latency come from the gpu_type profile: the two figures describe
+    # different cards.
     gpu_memory_gb = result.memory_details.get("gpu_memory_gb")
     declared_gb = declared_memory_gb(plan.gpu_type)
     if (
@@ -335,10 +363,12 @@ def generate_plan_report(
     lines.append(f"- Total GPUs: {total_gpus}")
     lines.append(f"- Estimated hourly cost: ${plan.estimated_hourly_cost:.2f}")
     lines.append(f"- Estimated monthly cost: ${plan.estimated_hourly_cost * 720:.0f}")
-    # 单价填 0（on-prem / 尚未询价）时三行成本全是 0：读起来像「免费」，实际是
-    # 「没有价格」。同一份 0 还会让 minimize_hourly_cost 目标在所有候选上取同一个
-    # 常数，排名退化为只看延迟 / 吞吐 / 质量——不点明的话，报告里「最省钱」这句话
-    # 和它下面的成本列互相印证，恰好是最容易被当真的错误结论。
+    # When the per-GPU price is 0 (on-prem / not yet quoted), all three cost
+    # lines are 0: it reads as "free" when the truth is "no price". The same 0
+    # also makes minimize_hourly_cost assign an identical constant to every
+    # candidate, degrading the ranking to latency / throughput / quality only —
+    # if this is not called out, the "cheapest" claim in the report corroborates
+    # the cost column below it, the most easily believed wrong conclusion.
     if plan.estimated_hourly_cost <= 0:
         lines.append(
             "- ⚠️ **Cost is unknown, not free**: the GPU pool's "
@@ -367,12 +397,15 @@ def generate_plan_report(
         f"- P95 ITL: {format_number(plan.estimated_p95_itl_ms)}ms "
         f"(SLO: {slo.constraints.p95_itl_ms}ms)"
     )
-    # 端到端延迟 = 首 token 等待 + 其余 token 的间隔之和。SLO 里声明的
-    # p99_e2e_ms 从不参与候选过滤，此前的报告也没有任何一行提及它，于是运维会
-    # 认为「SLO 三条都被检查了」。实测 scenario_3（输出 P99 2977 token）：TTFT
-    # 277ms + ITL 16ms × 2976 ≈ 47.9s，远超声明的 30s，报告却只字未提。
-    # 这里按 P99 输出长度推算一个可对照的估计值，超出声明的预算时明确告警，
-    # 而不是假装它「由 TTFT/ITL 间接覆盖」。
+    # End-to-end latency = first-token wait plus the sum of intervals of the
+    # remaining tokens. p99_e2e_ms declared in the SLO never participates in
+    # candidate filtering, and the previous report never mentioned it, so
+    # operators would believe "all three SLOs are checked". Measured on
+    # scenario_3 (P99 output 2977 tokens): TTFT 277ms + ITL 16ms × 2976 ≈ 47.9s,
+    # far above the declared 30s, with no mention in the report. Here we derive
+    # a comparable estimate from the P99 output length and warn clearly when it
+    # exceeds the declared budget, instead of pretending it is "indirectly
+    # covered by TTFT/ITL".
     e2e_p99_ms = plan.estimated_p95_ttft_ms + plan.estimated_p95_itl_ms * max(
         workload.output_tokens_p99 - 1.0, 0.0
     )
@@ -383,19 +416,25 @@ def generate_plan_report(
         f"{_format_formula_operand(plan.estimated_p95_itl_ms)} × "
         f"{_format_formula_operand(max(workload.output_tokens_p99 - 1.0, 0.0))})"
     )
-    # 操作数与结果都用保留必要小数的写法而非 :.0f：结果若取整展示，
-    # 8237.12 会印成 8237ms，与下一行越线告警的 8237.12ms > 8000ms 自相矛盾；
-    # 操作数若取整（如 ITL 16.3038 → 16），读者按「158 + 16 × 3942」复算会得
-    # 63230 而非 64429——公式存在的意义就是可复核，操作数必须能复现结果。
-    # 只在用户显式写了 p99_e2e_ms 时告警：默认值（10000ms）不是任何人的预算，
-    # 拿它去否定方案只会刷出一条无从处置的警告。
+    # Both operands and result use the format that keeps necessary decimals
+    # rather than :.0f: rounding the result would print 8237.12 as 8237ms,
+    # self-contradicting the next line's breach warning of
+    # 8237.12ms > 8000ms; rounding the operands (e.g. ITL 16.3038 → 16) makes a
+    # reader recomputing "158 + 16 × 3942" get 63230 instead of 64429 — the
+    # whole point of the formula is that it is checkable, so the operands must
+    # reproduce the result.
+    # Only warn when the user explicitly wrote p99_e2e_ms: the default value
+    # (10000ms) is nobody's budget, and using it to reject a plan would just
+    # produce an unactionable warning.
     declared_e2e = "p99_e2e_ms" in slo.constraints.model_fields_set
     if declared_e2e and _exceeds_p99_budget(
         e2e_p99_ms, slo.constraints.p99_e2e_ms
     ):
-        # 「加副本」只在额度没吃满时可执行：池里还剩几张卡，直接看本方案的
-        # replicas × TP × PP 与额度之差。吃满时仍写「add replicas」，读者照做会
-        # 撞上同一份报告里的 `Total GPUs: 8` / `GPU Pool Capacity: 8 GPUs`。
+        # "Add replicas" is only executable while the allowance is not
+        # exhausted: how many cards remain in the pool is the difference
+        # between this plan's replicas × TP × PP and the allowance. Writing
+        # "add replicas" even when exhausted would collide with the same
+        # report's `Total GPUs: 8` / `GPU Pool Capacity: 8 GPUs`.
         spare, limit_name = scale_out_allowance(plan, slo)
         if spare >= plan.tensor_parallel * plan.pipeline_parallel:
             remedy = "Either add replicas / a faster pool to cut per-token latency, or "
@@ -415,10 +454,13 @@ def generate_plan_report(
             f"budget. {remedy}"
             "raise p99_e2e_ms if the budget was never meant to bind"
         )
-    # Profile 的键是 (gpu_type, backend, precision, tp)，没有 pp 维度：PP>1 的方案拿到的是
-    # 「单卡单段」画像，TTFT/ITL/吞吐都不含流水线 bubble（docs/key-considerations.md
-    # 记录的损失约 (PP-1)/PP）。不声明时，读者会把 55.5% 的容量余量、433ms 的 TTFT 当成
-    # PP=2 拓扑的实测外推，而这两项其实只是单段画像的直接搬用。
+    # Profile keys are (gpu_type, backend, precision, tp) with no pp dimension:
+    # a PP>1 plan gets a "single-card single-stage" profile whose TTFT/ITL/
+    # throughput exclude pipeline bubbles (docs/key-considerations.md records a
+    # loss of about (PP-1)/PP). Without declaring this, readers would treat the
+    # 55.5% capacity headroom and the 433ms TTFT as measured extrapolations of
+    # the PP=2 topology, when they are just a direct reuse of a single-stage
+    # profile.
     if plan.pipeline_parallel > 1:
         lines.append(
             "- ⚠️ **PP="
@@ -437,11 +479,15 @@ def generate_plan_report(
     # Alternatives
     lines.append("## Alternatives\n")
     if not result.alternatives:
-        # 只有一个可行方案时旧报告仍渲染表头，读者看到的是「只有表头的空表」，
-        # 无法区分「其余候选都被硬约束淘汰」与「报告生成出错/数据缺失」。
+        # With only one feasible plan the old report still rendered the table
+        # header, leaving readers staring at an empty table with only a header,
+        # unable to distinguish "all other candidates were eliminated by hard
+        # constraints" from "report generation failed / data missing".
         lines.append(
-            "除推荐方案外没有其他可行方案：其余候选均因 SLO、显存、质量保持率或 GPU 预算"
-            "约束被淘汰，或因行为等价于推荐方案而被去重。"
+            "No other feasible plan exists besides the recommended one: all other "
+            "candidates were eliminated by SLO, memory, quality-retention or GPU-budget "
+            "constraints, or deduplicated for being behaviorally equivalent to the "
+            "recommended plan."
         )
         lines.append("")
     else:
@@ -453,9 +499,11 @@ def generate_plan_report(
         )
         for i, alt in enumerate(result.alternatives, 1):
             tradeoff = _describe_tradeoff(plan, alt)
-            # `auto` 在行为上等价于权重精度对应的 KV dtype（见 estimator.memory 的
-            # PRECISION_BYTES 解析链），报告直接展示裸 `auto` 会让运维无法从备选表
-            # 看出实际显存占用，故以 `auto(→实际dtype)` 形式标注。
+            # `auto` is behaviorally equivalent to the KV dtype matching the
+            # weight precision (see the PRECISION_BYTES resolution chain in
+            # estimator.memory); showing the bare `auto` in the report would
+            # prevent operators from reading the actual memory footprint off the
+            # alternatives table, so annotate it as `auto(→actual dtype)`.
             kv_display = alt.kv_cache_dtype
             if kv_display == "auto":
                 kv_display = f"auto(→{alt.precision})"
@@ -471,9 +519,11 @@ def generate_plan_report(
     lines.append("## Confidence Assessment\n")
     level = confidence_level(plan.confidence)
     if level == "exact":
-        # 「exact」只意味着 (gpu, backend, precision, TP) 这一格有实测画像；PP>1 时
-        # 该画像描述的是单段部署，把它写成 "for this configuration" 会让读者以为
-        # PP=2 拓扑也被校准过（实测：PP=2 方案标 High confidence 1.00）。
+        # "exact" only means the (gpu, backend, precision, TP) cell has a
+        # measured profile; for PP>1 that profile describes a single-stage
+        # deployment, and writing "for this configuration" would suggest the
+        # PP=2 topology is also calibrated (measured: a PP=2 plan labeled High
+        # confidence 1.00).
         suffix = (
             f", but it describes the TP={plan.tensor_parallel} single-stage topology: "
             f"PP={plan.pipeline_parallel} pipeline behaviour is not separately calibrated "
@@ -491,9 +541,11 @@ def generate_plan_report(
             "or extrapolated from this GPU's measured profiles"
         )
     elif level == "scaled":
-        # 0.5 来自跨 GPU 类型缩放（ProfileLookup 的 scaled 级）：数字是别的 GPU 的
-        # 实测值乘以保守惩罚，此前统称「interpolated from similar configurations」，
-        # 会让读者以为数据来自同款 GPU 的插值。
+        # 0.5 comes from cross-GPU-type scaling (ProfileLookup's scaled tier):
+        # the numbers are another GPU's measurements times a conservative
+        # penalty. Previously both tiers were labeled "interpolated from similar
+        # configurations", making readers think the data came from interpolating
+        # the same GPU's measurements.
         lines.append(
             f"- **Medium confidence** ({plan.confidence:.2f}): Profile scaled from a "
             "different GPU type's measurements (0.8x penalty applied), "
@@ -511,8 +563,9 @@ def generate_plan_report(
         "- Activation memory is assumed negligible relative to model weights and KV cache"
     )
     lines.append("- CUDA graph memory is included in runtime overhead estimate")
-    # KV 与峰值显存按 trace 的 P99 上下文预留，而不是按 max_model_len：不声明
-    # 会让「峰值显存 + 显存余量」被当成最坏情况的上界。
+    # KV and peak memory are reserved on the trace's P99 context, not on
+    # max_model_len: without declaring this, "peak memory + memory headroom"
+    # would be taken as a worst-case bound.
     lines.append(
         "- KV cache is sized on the trace's P99 context (see Memory Estimation), not on "
         "max_model_len: longer requests need proportionally more KV, so the peak-memory "
@@ -522,8 +575,9 @@ def generate_plan_report(
     lines.append(
         "- Communication penalty factors are based on historical profiles, not measured for this specific deployment"
     )
-    # 并发与 max_num_seqs 都由「单 token 服务时间」推出，而这个服务时间没有任何实测
-    # 依据；不声明会让人把 max_num_seqs 当成按实测并发算出的结论。
+    # Concurrency and max_num_seqs are both derived from a "per-token serving
+    # time" that has no measured basis; without declaring this, readers would
+    # take max_num_seqs as a conclusion computed from measured concurrency.
     lines.append(
         f"- Per-token serving time is assumed to be {ASSUMED_DECODE_MS_PER_TOKEN:g}ms/token "
         f"for decode plus {ASSUMED_PREFILL_MS_PER_TOKEN:g}ms/token for prefill, not measured "
@@ -532,17 +586,20 @@ def generate_plan_report(
         "higher, the true concurrency and the batch size needed to serve it are larger than "
         "reported, and throughput/SLO estimates below are optimistic"
     )
-    # p99_e2e_ms 只在报告里被推算对照，从不参与候选过滤：声明在 SLO 里的字段
-    # 若不加这句，读者会以为「三条 SLO 都被当作硬约束检查过」。
+    # p99_e2e_ms is only derived for comparison in the report and never
+    # participates in candidate filtering: without this line, readers would
+    # believe "all three SLOs were enforced as hard constraints" for a field
+    # declared in the SLO.
     lines.append(
         "- End-to-end latency is derived, not measured: the figure above multiplies "
         f"P95 ITL by the trace's P99 output length ({format_number(workload.output_tokens_p99)} "
         "tokens) and adds P95 TTFT. p99_e2e_ms in slo.yaml is never used to reject "
         "candidates, so a plan can pass every checked constraint and still miss it"
     )
-    # backends.yaml 里的 version 只是用户的声明，AutoPilot 从不去看实际部署
-    # 的后端版本：声明后产物里没有任何痕迹，运维会以为「>=0.6.0」被校验过。
-    # 这里对方案实际用到的后端逐个披露「声明了但没有校验」。
+    # The version in backends.yaml is only a user declaration; AutoPilot never
+    # inspects the deployed backend version: nothing in the artifacts records
+    # the check, and operators would believe ">=0.6.0" was verified. Disclose
+    # "declared but not verified" for each backend the plan actually uses.
     declared_versions = []
     used_backends = dict.fromkeys(
         [plan.backend, *(a.backend for a in result.alternatives)]
@@ -565,8 +622,10 @@ def generate_plan_report(
             "- Latency estimates are based on interpolated, cross-GPU scaled, or "
             "default profiles and may differ from actual performance"
         )
-    # 约束缺省值会直接决定候选淘汰与卡数：真实 SLO 更宽松时方案过度预留，
-    # 更严格时推荐方案本身就不达标。后果写清楚，读者才知道要不要重跑。
+    # Constraint defaults directly determine candidate elimination and GPU
+    # count: if the real SLO is looser the plan is over-provisioned, and if it
+    # is stricter the recommended plan itself misses the SLO. Spell out the
+    # consequences so readers know whether to re-run.
     if assumed:
         lines.append(
             "- Constraints missing from slo.yaml fall back to built-in defaults ("
@@ -597,9 +656,11 @@ def generate_plan_report(
         )
     lines.append("")
 
-    # P/D 分离建议（advisory）：负载单相主导且集群 >= 2 池时给出两池分配的提示。
-    # 建议不改变推荐方案本身，报告必须明说 KV 传输开销未建模，否则读者会把
-    # advisory 当成可执行方案。
+    # P/D disaggregation advisory: when the load is dominated by one phase and
+    # the cluster has >= 2 pools, hint at a two-pool split. The advisory does
+    # not change the recommended plan itself, and the report must state that
+    # KV-transfer overhead is not modeled, otherwise readers will treat the
+    # advisory as an executable plan.
     advisory = result.disaggregation_advisory
     if advisory:
         lines.append("## P/D Disaggregation Advisory\n")
@@ -612,8 +673,10 @@ def generate_plan_report(
         )
         lines.append("")
 
-    # 多池放置建议（advisory）：池打满且同 GPU 类型还有别的池时，给出溢出
-    # 副本放置。建议不改推荐方案本身，必须明示路由开销未建模。
+    # Multi-pool placement advisory: when a pool is full and other pools share
+    # the same GPU type, suggest where to place overflow replicas. The advisory
+    # does not change the recommended plan itself and must disclose that routing
+    # overhead is not modeled.
     placement = result.multi_pool_placement
     if placement:
         lines.append("## Multi-Pool Placement Advisory\n")
@@ -634,12 +697,14 @@ def generate_plan_report(
 
 
 def _describe_tradeoff(recommended: DeploymentPlan, alternative: DeploymentPlan) -> str:
-    """描述备选方案相对于推荐方案的权衡.
+    """Describe the alternative's trade-offs relative to the recommended plan.
 
-    延迟必须同时看 TTFT 和 ITL：备选的 batch 上限更大时典型表现为「TTFT 更低
-    （排队波次更少）但 ITL 更高（单批更大）」，只拿 TTFT 当作「lower latency」
-    会在同一张表里既说它延迟更低、又（在推荐方案上下文里）回避它逐 token 更慢
-    的事实。两项同向时仍可用概括词；混合时必须拆开写。
+    Latency must consider both TTFT and ITL: when the alternative has a larger
+    batch limit the typical pattern is "lower TTFT (fewer queueing waves) but
+    higher ITL (larger batches)". Treating TTFT alone as "lower latency" would
+    both claim lower latency and, in the recommended plan's context, avoid the
+    fact that it is slower per token. Summaries remain fine when both metrics
+    move the same direction; mixed directions must be spelled out separately.
     """
     parts = []
     if alternative.estimated_hourly_cost > recommended.estimated_hourly_cost:
@@ -656,7 +721,8 @@ def _describe_tradeoff(recommended: DeploymentPlan, alternative: DeploymentPlan)
     elif ttft_higher and itl_higher:
         parts.append("higher latency")
     elif ttft_lower or ttft_higher or itl_lower or itl_higher:
-        # 方向混合或只有单侧差异：逐项写，不用「latency」一笔带过
+        # Mixed directions or one-sided difference: write per metric instead of
+        # glossing over with "latency"
         if ttft_lower:
             parts.append("lower TTFT")
         elif ttft_higher:

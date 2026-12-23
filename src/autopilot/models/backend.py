@@ -1,131 +1,148 @@
-"""推理后端能力定义."""
+"""Inference backend capability definitions."""
 
 from pydantic import ConfigDict, field_validator
 
 from autopilot.models.base import StrictInputModel
 
-# 权重精度与 KV cache dtype 的合法取值（单一来源，供模型/后端/部署方案共用）。
-# 未知取值（如拼写错误 "f8"、"int-4"）会让显存估算静默回退到 2 字节、质量惩罚
-# 与 KV 切换判断失真，因此统一在加载边界拒绝，避免各处重复定义导致漂移。
+# Valid values for weight precision and KV cache dtype (single source of truth,
+# shared by model/backend/deployment plan). Unknown values (e.g. typos like
+# "f8", "int-4") would silently fall back to 2-byte estimates and distort
+# quality penalties and KV cache switching decisions, so they are uniformly
+# rejected at the load boundary to avoid drift from duplicated definitions.
 VALID_PRECISIONS = {"bf16", "fp16", "fp8", "int8", "int4"}
-# auto 表示跟随权重精度，故比 precision 多一个取值
+# "auto" means follow the weight precision, hence one more value than precision
 VALID_KV_CACHE_DTYPES = {"auto", "bf16", "fp16", "fp8", "int8", "int4"}
-# features 里被候选生成器真正读取的键（单一来源）。拼写偏差（如 "prefix_cach"）
-# 会让 .get(key, False) 静默返回 False，即「用户以为开了、方案里关闭」；
-# 声明了但没人读的键（如 cuda_graph）同样是空承诺，故两者都在加载期拒绝。
+# Keys inside `features` that the candidate generator actually reads (single
+# source of truth). A typo (e.g. "prefix_cach") would make .get(key, False)
+# silently return False, i.e. "the user thought it was enabled but the plan
+# has it off"; declared-but-never-read keys (e.g. cuda_graph) are empty
+# promises too, so both are rejected at load time.
 SUPPORTED_BACKEND_FEATURES = {"prefix_cache", "chunked_prefill"}
 
 
 class BackendSpec(StrictInputModel):
-    """单个推理后端的能力声明.
+    """Capability declaration for a single inference backend.
 
-    禁止未知字段：字段名拼写偏差（如 ``tp_value``）会被静默忽略并回退到
-    默认值（如 ``supported_kv_cache_dtypes`` 回退 ``["auto"]``），
-    导致候选搜索空间被悄悄收窄却不报错。
+    Unknown fields are forbidden: a field-name typo (e.g. ``tp_value``) would
+    be silently ignored and fall back to the default (e.g.
+    ``supported_kv_cache_dtypes`` falling back to ``["auto"]``), quietly
+    narrowing the candidate search space without any error.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     name: str
-    # 版本下限只是声明：AutoPilot 不检查实际部署的后端版本，因此不提供默认值
-    # （曾默认 ">=0.1.0"，等于替用户凭空声明了一个版本），声明后在 plan 报告的
-    # Unverified Assumptions 中如实披露「未校验」。
+    # The version lower bound is declarative only: AutoPilot does not check the
+    # actual deployed backend version, so there is no default value (it used
+    # to default to ">=0.1.0", which effectively invented a version on the
+    # user's behalf). Once declared, it is disclosed honestly as "unverified"
+    # in the plan report's Unverified Assumptions section.
     version: str | None = None
     supported_precisions: list[str]
     supported_kv_cache_dtypes: list[str] = ["auto"]
     tp_values: list[int]
     pp_values: list[int]
     features: dict[str, bool] = {}
-    # 保留字段：仅作文档化声明，当前代码不解析具体表达式（例如
-    # "tp * pp <= gpu_count" 实际由候选生成器硬编码实现）
+    # Reserved field: documentation only; the current code does not parse
+    # the concrete expression (e.g. "tp * pp <= gpu_count" is actually
+    # hardcoded in the candidate generator)
     constraints: list[str] = []
 
     @field_validator("tp_values", "pp_values")
     @classmethod
     def validate_positive_parallelism(cls, v: list[int]) -> list[int]:
-        """TP/PP 必须为正整数：候选生成器会据此做整除/取模，0 会导致除零."""
+        """TP/PP values must be positive integers: the candidate generator
+        divides/modulos with them, and 0 would cause division by zero."""
         if not v:
-            raise ValueError("TP/PP 取值列表不能为空")
+            raise ValueError("TP/PP value list must not be empty")
         for x in v:
             if x < 1:
-                raise ValueError(f"TP/PP 取值必须 >= 1，实际: {x}")
+                raise ValueError(f"TP/PP values must be >= 1, got: {x}")
         dupes = sorted({x for x in v if v.count(x) > 1})
         if dupes:
             raise ValueError(
-                f"TP/PP 取值列表不能重复，重复: {dupes}"
-                "（重复项会生成完全相同的候选，挤占备选方案名额）"
+                f"TP/PP value list must not contain duplicates, duplicates: {dupes}"
+                " (duplicates generate identical candidates, crowding out the plan slots)"
             )
         return v
 
     @field_validator("supported_precisions")
     @classmethod
     def validate_non_empty_precisions(cls, v: list[str]) -> list[str]:
-        """精度必须为已知取值.
+        """Precisions must be known values.
 
-        候选生成器取「模型精度 ∩ 后端精度」：后端精度拼写偏差（如 ``FP8``）
-        会让交集为空，从而静默丢弃所有对应候选（甚至完全无方案），
-        故在加载边界拒绝未知取值。
+        The candidate generator computes "model precision ∩ backend
+        precision": a typo in a backend precision (e.g. ``FP8``) makes the
+        intersection empty, silently dropping all corresponding
+        candidates (possibly leaving no plan at all), so unknown values
+        are rejected at the load boundary.
         """
         if not v:
-            raise ValueError("supported_precisions 不能为空")
+            raise ValueError("supported_precisions must not be empty")
         for p in v:
             if p not in VALID_PRECISIONS:
                 raise ValueError(
-                    f"不支持的精度: {p}, 可选: {VALID_PRECISIONS}"
+                    f"unsupported precision: {p}, allowed: {VALID_PRECISIONS}"
                 )
         dupes = sorted({p for p in v if v.count(p) > 1})
         if dupes:
             raise ValueError(
-                f"supported_precisions 不能重复，重复: {dupes}"
-                "（重复项会生成完全相同的候选，挤占备选方案名额）"
+                f"supported_precisions must not contain duplicates, duplicates: {dupes}"
+                " (duplicates generate identical candidates, crowding out the plan slots)"
             )
         return v
 
     @field_validator("features")
     @classmethod
     def validate_features(cls, v: dict[str, bool]) -> dict[str, bool]:
-        """features 只接受候选生成器真正读取的键.
+        """`features` only accepts keys the candidate generator actually reads.
 
-        候选生成器用 ``features.get("prefix_cache", False)`` 判定能力，所以拼写
-        偏差（``prefix_cach``）会被静默当成「不支持」，方案里凭空去掉前缀缓存；
-        而从未被读取的键（``cuda_graph``、``in_flight_batching``）让人以为这些
-        能力已被计入估算。两种情况都只在加载期报错才不会误导。
+        The candidate generator uses ``features.get("prefix_cache", False)``
+        to decide capability, so a typo (``prefix_cach``) would silently be
+        treated as "unsupported", removing prefix caching from the plan
+        out of thin air; keys that are never read (``cuda_graph``,
+        ``in_flight_batching``) give the false impression those
+        capabilities were factored into the estimates. Both cases must
+        error at load time to avoid misleading users.
         """
         unknown = sorted(set(v) - SUPPORTED_BACKEND_FEATURES)
         if unknown:
             raise ValueError(
-                f"不支持的 feature: {unknown}, 可选: {sorted(SUPPORTED_BACKEND_FEATURES)}"
-                "（features 只允许候选生成器会读取的键，拼写偏差会静默关闭该能力，"
-                "未被读取的键则是空承诺）"
+                f"unsupported feature: {unknown}, allowed: {sorted(SUPPORTED_BACKEND_FEATURES)}"
+                " (features only allows keys the candidate generator reads; a typo"
+                " silently disables the capability, and unread keys are empty promises)"
             )
         return v
 
     @field_validator("supported_kv_cache_dtypes")
     @classmethod
     def validate_kv_cache_dtypes(cls, v: list[str]) -> list[str]:
-        """KV dtype 必须为已知取值，否则显存估算与质量惩罚会静默失效."""
+        """KV dtype must be a known value, otherwise memory estimation and
+        quality penalties silently misbehave."""
         if not v:
-            raise ValueError("supported_kv_cache_dtypes 不能为空")
+            raise ValueError("supported_kv_cache_dtypes must not be empty")
         for d in v:
             if d not in VALID_KV_CACHE_DTYPES:
                 raise ValueError(
-                    f"不支持的 KV cache dtype: {d}, 可选: {VALID_KV_CACHE_DTYPES}"
+                    f"unsupported KV cache dtype: {d}, allowed: {VALID_KV_CACHE_DTYPES}"
                 )
         dupes = sorted({d for d in v if v.count(d) > 1})
         if dupes:
             raise ValueError(
-                f"supported_kv_cache_dtypes 不能重复，重复: {dupes}"
-                "（重复项会生成完全相同的候选，挤占备选方案名额）"
+                f"supported_kv_cache_dtypes must not contain duplicates, duplicates: {dupes}"
+                " (duplicates generate identical candidates, crowding out the plan slots)"
             )
         return v
 
 
 class BackendsConfig(StrictInputModel):
-    """所有后端配置.
+    """All backend configurations.
 
-    禁止未知顶层字段：顶层键拼写偏差（如把 ``backends`` 写成 ``backend``）会让
-    配置被静默忽略、得到空后端集合，最终报出「无法生成任何可行部署方案」这类
-    与实际原因无关的错误。这里在加载边界直接拒绝。
+    Unknown top-level fields are forbidden: a top-level key typo (e.g.
+    writing ``backends`` as ``backend``) would leave the config silently
+    ignored, yielding an empty backend set and eventually producing
+    misleading errors like "no feasible deployment plan can be
+    generated". Rejected directly at the load boundary here.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -134,61 +151,72 @@ class BackendsConfig(StrictInputModel):
 
     @classmethod
     def from_dict(cls, data: dict) -> "BackendsConfig":
-        """从 YAML dict 构建，自动为每个 backend 注入 name 字段.
+        """Build from a YAML dict, automatically injecting `name` for each backend.
 
-        结构非法时抛出清晰的 ``ValueError``：
+        Raises a clear ``ValueError`` for structurally invalid input:
 
-        - 顶层含未知键（如 ``backend`` 拼写偏差）或缺少 ``backends``
-        - ``backends`` 非映射，或某个后端配置非映射（如 ``vllm:`` 留空）
-        - ``backends`` 为空（无后端可选，下游必然无法生成方案）
-        - 某个后端配置里显式写的 ``name`` 与映射键不一致（名称取自映射键，
-          显式 ``name`` 会被静默忽略）
+        - unknown top-level keys (e.g. the typo ``backend``) or missing ``backends``
+        - ``backends`` is not a mapping, or a backend config is not a
+          mapping (e.g. ``vllm:`` left empty)
+        - ``backends`` is empty (no backends to choose from; downstream
+          would inevitably fail to generate a plan)
+        - a backend config explicitly declares ``name`` inconsistent
+          with its mapping key (the name comes from the mapping key;
+          an explicit ``name`` would be silently ignored)
 
-        此前这些情况会以裸 ``AttributeError``/``TypeError`` 崩溃或静默产生空
-        后端集合，导致真实使用打印 traceback 或与原因无关的错误。
+        Previously these cases crashed with a bare
+        ``AttributeError``/``TypeError`` or silently produced an empty
+        backend set, leaking tracebacks or unrelated errors in real use.
         """
         unknown = sorted(str(k) for k in set(data) - {"backends"})
         if unknown:
             raise ValueError(
-                f"含未知顶层字段: {unknown}，仅支持 ['backends']"
-                "（请检查是否把 backends 拼写错误）"
+                f"unknown top-level fields: {unknown}, only ['backends'] is supported"
+                " (please check whether 'backends' is misspelled)"
             )
         raw = data.get("backends")
         if raw is None:
-            raise ValueError("缺少 'backends' 字段")
+            raise ValueError("missing required field 'backends'")
         if not isinstance(raw, dict):
             raise ValueError(
-                f"backends 应为「名称 -> 后端配置」的映射(dict)，"
-                f"实际 {type(raw).__name__}"
+                f"backends must be a mapping (name -> backend config), "
+                f"got {type(raw).__name__}"
             )
         if not raw:
-            raise ValueError("backends 为空，至少需要声明一个推理后端")
+            raise ValueError("backends is empty; at least one inference backend must be declared")
         backends = {}
         for name, spec in raw.items():
             if not isinstance(spec, dict):
                 raise ValueError(
-                    f"backend {name!r} 的配置应为映射(dict)，"
-                    f"实际 {type(spec).__name__}"
+                    f"config for backend {name!r} must be a mapping (dict), "
+                    f"got {type(spec).__name__}"
                 )
-            # YAML 的 ``1:`` / ``true:`` 会被解析为非字符串键；``BackendSpec(**spec)``
-            # 遇到非字符串关键字会直接抛 TypeError（"keywords must be strings"），
-            # CLI 只捕获 RuntimeError/ValueError，会向用户泄漏裸 traceback，故在此拒绝。
+            # YAML's ``1:`` / ``true:`` are parsed as non-string keys;
+            # ``BackendSpec(**spec)`` raises TypeError directly on
+            # non-string keywords ("keywords must be strings"), and the
+            # CLI only catches RuntimeError/ValueError, which would leak
+            # a bare traceback to the user, hence the explicit rejection here.
             non_str_keys = [k for k in spec if not isinstance(k, str)]
             if non_str_keys:
                 raise ValueError(
-                    f"backend {name!r} 的配置含非字符串字段名: "
+                    f"config for backend {name!r} contains non-string field names: "
                     f"{sorted(repr(k) for k in non_str_keys)}"
-                    "（YAML 中如 1:、true: 会解析为非字符串键，请检查缩进或改写为字符串键）"
+                    " (in YAML, values like 1: or true: parse as non-string keys;"
+                    " check indentation or rewrite them as string keys)"
                 )
-            # 方案里的 backend 名称取自映射键；若 spec 又显式写了不同的 name，
-            # 旧实现用 ``{**spec, "name": name}`` 把它静默覆盖掉，用户以为生效的
-            # 后端名会被无声忽略（与本文件「禁止静默忽略」的取向矛盾），故在加载边界拒绝。
+            # The backend name in a plan comes from the mapping key; if the
+            # spec also declares a different `name`, the old implementation
+            # silently overwrote it via ``{**spec, "name": name}``. The backend
+            # name the user thought was in effect would be silently ignored
+            # (contradicting this file's "no silent fallback" philosophy), so
+            # it is rejected at the load boundary.
             declared = spec.get("name")
             if declared is not None and declared != name:
                 raise ValueError(
-                    f"backend {name!r} 的配置里声明了 name={declared!r}，"
-                    "与映射键不一致；部署方案里的 backend 名称取自映射键，"
-                    "显式 name 会被忽略。请删除 name，或改为与映射键一致"
+                    f"config for backend {name!r} declares name={declared!r}, "
+                    "which is inconsistent with the mapping key; the backend name"
+                    " in a deployment plan comes from the mapping key, and an"
+                    " explicit name is ignored. Remove name or make it match the key"
                 )
             backends[name] = BackendSpec(**{**spec, "name": name})
         return cls(backends=backends)

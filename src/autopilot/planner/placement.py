@@ -46,14 +46,14 @@ def assess_multi_pool_placement(
     recommended: DeploymentPlan,
     minimum_capacity_headroom: float,
 ) -> dict | None:
-    """池已打满且同 GPU 类型还有别的池时，给出溢出副本的放置建议."""
+    """When the pool is at capacity and other pools of the same GPU type exist, suggest where to place the overflow replicas."""
     pool = _pool_by_id(cluster, recommended.gpu_pool)
     if pool is None:
         return None
 
     gpus_per_replica = recommended.tensor_parallel * recommended.pipeline_parallel
     capacity = pool.count // gpus_per_replica
-    # 池未打满：推荐方案本身装得下，无需拆分。
+    # Pool not at capacity: the recommended plan itself fits, no split needed.
     if recommended.replicas < capacity:
         return None
 

@@ -1,4 +1,4 @@
-"""Loader 健壮性测试."""
+"""Robustness tests for the loader."""
 
 import json
 import re
@@ -19,33 +19,33 @@ from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 
 
 class TestLoadYaml:
-    """YAML 加载容错."""
+    """YAML loading fault tolerance."""
 
     def test_empty_file_raises(self, tmp_path):
         p = tmp_path / "empty.yaml"
         p.write_text("", encoding="utf-8")
-        with pytest.raises(InputLoadError, match="为空"):
+        with pytest.raises(InputLoadError, match="is empty"):
             load_yaml(p)
 
     def test_null_file_raises(self, tmp_path):
         p = tmp_path / "null.yaml"
         p.write_text("null\n", encoding="utf-8")
-        with pytest.raises(InputLoadError, match="为空"):
+        with pytest.raises(InputLoadError, match="is empty"):
             load_yaml(p)
 
     def test_non_mapping_raises(self, tmp_path):
         p = tmp_path / "list.yaml"
         p.write_text("- a\n- b\n", encoding="utf-8")
-        with pytest.raises(InputLoadError, match="映射"):
+        with pytest.raises(InputLoadError, match="mapping"):
             load_yaml(p)
 
     def test_yaml_set_root_rejected_as_non_mapping(self, tmp_path):
-        """回归: ``!!set`` 的根节点也是 MappingNode，能通过 compose 阶段检查，
-        但 safe_load 构造结果是 set。此前用 assert 收尾会泄漏裸 AssertionError，
-        而不是带文件路径的 InputLoadError。"""
+        """Regression: a ``!!set`` root node is also a MappingNode, passes the compose
+        stage check, but safe_load constructs a set. Previously ending with assert
+        leaked a bare AssertionError instead of an InputLoadError with the file path."""
         p = tmp_path / "set.yaml"
         p.write_text("!!set\n? a\n? b\n", encoding="utf-8")
-        with pytest.raises(InputLoadError, match="顶层应为映射") as exc_info:
+        with pytest.raises(InputLoadError, match="top level must be a mapping") as exc_info:
             load_yaml(p)
         assert str(p) in str(exc_info.value)
         assert "set" in str(exc_info.value)
@@ -53,74 +53,79 @@ class TestLoadYaml:
     def test_bad_syntax_reports_path(self, tmp_path):
         p = tmp_path / "bad.yaml"
         p.write_text("a: [1, 2\n", encoding="utf-8")
-        with pytest.raises(InputLoadError, match="解析 YAML 失败"):
+        with pytest.raises(InputLoadError, match="failed to parse YAML"):
             load_yaml(p)
 
     def test_unsupported_yaml_tag_raises_input_load_error(self, tmp_path):
-        """回归: 未知/自定义标签在 safe_load 构造阶段抛 ConstructorError，
-        此前只包裹了 compose 阶段，会泄漏裸 traceback；应转为带路径的 InputLoadError."""
+        """Regression: unknown/custom tags raise ConstructorError during the safe_load
+        construction stage. Previously only the compose stage was wrapped, leaking a
+        bare traceback; it must become an InputLoadError carrying the path."""
         p = tmp_path / "custom_tag.yaml"
         p.write_text("a: !custom value\n", encoding="utf-8")
-        with pytest.raises(InputLoadError, match="解析 YAML 失败") as exc_info:
+        with pytest.raises(InputLoadError, match="failed to parse YAML") as exc_info:
             load_yaml(p)
         assert str(p) in str(exc_info.value)
 
     def test_invalid_yaml_timestamp_value_reports_path(self, tmp_path):
-        """回归: 非法日期标量在 safe_load 构造阶段抛 ValueError，而非 YAMLError.
+        """Regression: an invalid date scalar raises ValueError during the safe_load
+        construction stage, not YAMLError.
 
-        此前只捕获 yaml.YAMLError，CLI 最终只打印「month must be in 1..12」，
-        既没有「解析 YAML 失败」也没有文件路径，用户无从定位是哪份配置写错了日期。
+        Previously only yaml.YAMLError was caught, so the CLI finally printed just
+        "month must be in 1..12" — neither "failed to parse YAML" nor the file path —
+        leaving users unable to tell which config file contains the bad date.
         """
         p = tmp_path / "bad_date.yaml"
         p.write_text("max_model_len: 2024-13-45\n", encoding="utf-8")
-        with pytest.raises(InputLoadError, match="解析 YAML 失败") as exc_info:
+        with pytest.raises(InputLoadError, match="failed to parse YAML") as exc_info:
             load_yaml(p)
         assert str(p) in str(exc_info.value)
 
     def test_invalid_yaml_timestamp_key_reports_path(self, tmp_path):
-        """回归: 重复键检测阶段构造非法日期键同样抛 ValueError，须转为 InputLoadError."""
+        """Regression: constructing an invalid date key during duplicate-key detection also raises ValueError and must become an InputLoadError."""
         p = tmp_path / "bad_date_key.yaml"
         p.write_text("2024-02-30: value\n", encoding="utf-8")
-        with pytest.raises(InputLoadError, match="解析 YAML 失败") as exc_info:
+        with pytest.raises(InputLoadError, match="failed to parse YAML") as exc_info:
             load_yaml(p)
         assert str(p) in str(exc_info.value)
 
     def test_invalid_explicit_int_scalar_reports_path(self, tmp_path):
-        """回归: 显式 !!int 非法值在构造阶段抛 ValueError，须转为 InputLoadError."""
+        """Regression: an explicit invalid !!int value raises ValueError during construction and must become an InputLoadError."""
         p = tmp_path / "bad_int.yaml"
         p.write_text("a: !!int abc\n", encoding="utf-8")
-        with pytest.raises(InputLoadError, match="解析 YAML 失败") as exc_info:
+        with pytest.raises(InputLoadError, match="failed to parse YAML") as exc_info:
             load_yaml(p)
         assert str(p) in str(exc_info.value)
 
     def test_valid_yaml_timestamp_still_loads(self, tmp_path):
-        """对照: 合法日期标量不应被上述包装误拒."""
+        """Control: valid date scalars must not be wrongly rejected by the wrapping above."""
         p = tmp_path / "good_date.yaml"
         p.write_text("release_date: 2024-02-29\n", encoding="utf-8")
         assert load_yaml(p)["release_date"].isoformat() == "2024-02-29"
 
     def test_self_referential_yaml_alias_does_not_crash(self, tmp_path):
-        """回归: 自引用别名（``a: &x [*x]``）是合法 YAML，但 compose 会把别名
-        解析成同一个 Node 对象，重复键遍历此前无限递归抛 RecursionError（CLI
-        只捕获 RuntimeError/ValueError，直接泄漏裸 traceback）。"""
+        """Regression: a self-referencing alias (``a: &x [*x]``) is valid YAML, but compose
+        resolves the alias into the same Node object, so the duplicate-key traversal
+        previously recursed infinitely and raised RecursionError (the CLI only catches
+        RuntimeError/ValueError, leaking a bare traceback)."""
         p = tmp_path / "recursive_alias.yaml"
         p.write_text("a: &x [*x]\n", encoding="utf-8")
         data = load_yaml(p)
         assert data["a"][0] is data["a"]
 
     def test_duplicate_key_inside_anchored_mapping_still_detected(self, tmp_path):
-        """对照: 给遍历加 visited 去重后，锚点映射内部的重复键仍必须报错."""
+        """Control: with visited-set dedup added to the traversal, duplicate keys inside an anchored mapping must still be reported."""
         p = tmp_path / "anchor_dup.yaml"
         p.write_text(
             "defaults: &d\n  replicas: 1\n  replicas: 2\ncopy: *d\n",
             encoding="utf-8",
         )
-        with pytest.raises(InputLoadError, match="重复键.*defaults.replicas"):
+        with pytest.raises(InputLoadError, match="duplicate keys.*defaults.replicas"):
             load_yaml(p)
 
     def test_nested_alias_reuse_does_not_blow_up(self, tmp_path):
-        """回归: 多层别名复用会让节点被重复遍历（无 visited 时呈指数级展开），
-        现每个节点只检查一次；此配置按旧实现会遍历 2^22 个节点而卡死."""
+        """Regression: reusing aliases across layers made nodes traversed repeatedly
+        (exponential blowup without a visited set); now each node is checked once.
+        Under the old implementation this config would traverse 2^22 nodes and hang."""
         lines = ["a0: &a0 [1, 2]"]
         for i in range(1, 23):
             lines.append(f"a{i}: &a{i} [*a{i - 1}, *a{i - 1}]")
@@ -143,24 +148,25 @@ class TestLoadYaml:
     def test_top_level_non_string_key_reports_clean_error(
         self, tmp_path, loader_fn_name, source, non_str_line
     ):
-        """回归: YAML 顶层出现非字符串键时，``Model(**data)`` 会在 pydantic 之前
-        抛 TypeError: keywords must be strings，CLI 只捕获 RuntimeError/ValueError
-        会向用户泄漏裸 traceback。改走 model_validate 后应统一报带路径的 InputLoadError."""
+        """Regression: when the YAML top level has non-string keys, ``Model(**data)`` raises
+        "TypeError: keywords must be strings" before pydantic gets involved; the CLI
+        only catches RuntimeError/ValueError and leaks a bare traceback. After switching
+        to model_validate it must uniformly raise an InputLoadError carrying the path."""
         import autopilot.loader as loader_module
 
         loader_fn = getattr(loader_module, loader_fn_name)
         p = tmp_path / "config.yaml"
         text = Path(source).read_text(encoding="utf-8").rstrip("\n")
         p.write_text(f"{text}\n{non_str_line}", encoding="utf-8")
-        with pytest.raises(InputLoadError, match="字段校验失败") as exc_info:
+        with pytest.raises(InputLoadError, match="field validation failed") as exc_info:
             loader_fn(p)
         assert str(p) in str(exc_info.value)
-        assert "键必须是字符串" in str(exc_info.value)
+        assert "keys must be strings" in str(exc_info.value)
         assert "1" in str(exc_info.value)
 
 
 class TestLoadJsonl:
-    """JSONL 加载容错."""
+    """JSONL loading fault tolerance."""
 
     def test_bad_line_reports_lineno(self, tmp_path):
         p = tmp_path / "t.jsonl"
@@ -175,14 +181,14 @@ class TestLoadJsonl:
 
     @pytest.mark.parametrize("line", ["123", '"str"', "[1, 2]", "true", "null"])
     def test_non_object_line_rejected(self, tmp_path, line):
-        """回归: 合法 JSON 但非对象(dict)的行应报清晰错误，而非 TypeError traceback."""
+        """Regression: a line that is valid JSON but not an object (dict) must produce a clear error, not a TypeError traceback."""
         p = tmp_path / "t.jsonl"
         p.write_text(line + "\n", encoding="utf-8")
-        with pytest.raises(InputLoadError, match="应为对象"):
+        with pytest.raises(InputLoadError, match=r"must be an object \(dict\)"):
             load_jsonl(p)
 
     def test_non_object_line_in_traffic_reports_clean_error(self, tmp_path):
-        """回归: traffic 含非对象行时，load_traffic 应报 InputLoadError 而非 TypeError."""
+        """Regression: when traffic contains a non-object line, load_traffic must raise InputLoadError rather than TypeError."""
         from autopilot.loader import load_traffic
 
         p = tmp_path / "traffic.jsonl"
@@ -191,7 +197,7 @@ class TestLoadJsonl:
             load_traffic(p)
 
     def test_non_object_line_in_telemetry_reports_clean_error(self, tmp_path):
-        """回归: telemetry 含非对象行时，load_telemetry 应报 InputLoadError."""
+        """Regression: when telemetry contains a non-object line, load_telemetry must raise InputLoadError."""
         from autopilot.loader import load_telemetry
 
         p = tmp_path / "telemetry.jsonl"
@@ -201,53 +207,56 @@ class TestLoadJsonl:
 
 
 class TestDirectoryInputRejected:
-    """回归: 把目录当作输入文件传入时给出清晰错误，而非裸 OSError traceback.
+    """Regression: passing a directory as the input file must give a clear error,
+    not a bare OSError traceback.
 
-    ``click.Path(exists=True)`` 允许目录通过校验，若 loader 不处理 OSError，
-    用户会看到 ``IsADirectoryError`` traceback 而非友好的 Error 提示。
+    ``click.Path(exists=True)`` lets directories pass validation; if the loader
+    does not handle OSError, the user sees an ``IsADirectoryError`` traceback
+    instead of a friendly Error message.
     """
 
     def test_load_jsonl_duplicate_key_rejected(self, tmp_path):
-        """回归: JSONL 行内重复键不得静默 last-wins（与 YAML 重复键同源哲学）."""
+        """Regression: duplicate keys within a JSONL line must not silently last-win (same philosophy as YAML duplicate keys)."""
         p = tmp_path / "dup.jsonl"
         p.write_text(
             '{"timestamp": "2026-01-01T00:00:00Z", "output_tokens": 100, "output_tokens": 999}\n',
             encoding="utf-8",
         )
-        with pytest.raises(InputLoadError, match="重复键: output_tokens"):
+        with pytest.raises(InputLoadError, match="duplicate key: output_tokens"):
             load_jsonl(p)
 
     def test_load_yaml_directory_raises_input_load_error(self, tmp_path):
-        with pytest.raises(InputLoadError, match="无法读取文件"):
+        with pytest.raises(InputLoadError, match="cannot read file"):
             load_yaml(tmp_path)
 
     def test_load_jsonl_directory_raises_input_load_error(self, tmp_path):
-        with pytest.raises(InputLoadError, match="无法读取文件"):
+        with pytest.raises(InputLoadError, match="cannot read file"):
             load_jsonl(tmp_path)
 
     def test_load_yaml_non_utf8_raises_input_load_error(self, tmp_path):
-        """回归: 非 UTF-8 文件（GBK/二进制垃圾）应给出清晰错误.
+        """Regression: a non-UTF-8 file (GBK/binary garbage) must give a clear error.
 
-        此前读取阶段抛出的 UnicodeDecodeError 既不是 OSError 也不是 YAMLError，
-        未被捕获，会以裸 traceback 泄漏给用户。
+        Previously the UnicodeDecodeError raised during reading is neither OSError
+        nor YAMLError; uncaught, it leaked to the user as a bare traceback.
         """
         p = tmp_path / "gbk.yaml"
         p.write_bytes("约束: 中文".encode("gbk"))
-        with pytest.raises(InputLoadError, match="不是合法 UTF-8 编码"):
+        with pytest.raises(InputLoadError, match="not valid UTF-8"):
             load_yaml(p)
 
     def test_load_jsonl_non_utf8_raises_input_load_error(self, tmp_path):
         p = tmp_path / "gbk.jsonl"
         p.write_bytes('{"时间": 1}'.encode("gbk"))
-        with pytest.raises(InputLoadError, match="不是合法 UTF-8 编码"):
+        with pytest.raises(InputLoadError, match="not valid UTF-8"):
             load_jsonl(p)
 
     def test_load_jsonl_with_utf8_bom_tolerated(self, tmp_path):
-        """回归: 带 UTF-8 BOM 的 JSONL 应正常加载.
+        """Regression: JSONL with a UTF-8 BOM must load normally.
 
-        Windows 记事本/Excel 默认给 UTF-8 文件加 BOM；此前用 utf-8 读取会把 BOM
-        留在首行，首行 JSON 解析失败并报「Unexpected UTF-8 BOM」，而同样文件作为
-        YAML 却能读——同一个 BOM 两类输入行为不一致。
+        Windows Notepad/Excel add a BOM to UTF-8 files by default; previously reading
+        with utf-8 left the BOM on the first line, the first JSON line failed to parse
+        with "Unexpected UTF-8 BOM", while the same file loaded fine as YAML — the same
+        BOM behaved inconsistently across the two input types.
         """
         p = tmp_path / "bom.jsonl"
         content = '{"timestamp": "2026-01-01T00:00:00Z"}\n{"timestamp": "2026-01-01T00:05:00Z"}\n'
@@ -258,23 +267,26 @@ class TestDirectoryInputRejected:
         ]
 
     def test_load_yaml_duplicate_top_level_key_rejected(self, tmp_path):
-        """回归: YAML 重复键不得静默 last-wins.
+        """Regression: YAML duplicate keys must not silently last-win.
 
-        PyYAML safe_load 对重复键静默取最后一个值——复制粘贴配置块时第一个值
-        被无提示丢弃，与仓库「拒绝静默回退」哲学冲突。
+        PyYAML safe_load silently keeps the last value for duplicate keys — when
+        copy-pasting config blocks the first value is dropped without any notice,
+        conflicting with the repo's "no silent fallback" philosophy.
         """
         p = tmp_path / "dup.yaml"
         p.write_text("gpu_pool: pool-a\ngpu_pool: pool-b\n", encoding="utf-8")
-        with pytest.raises(InputLoadError, match="重复键"):
+        with pytest.raises(InputLoadError, match="duplicate keys"):
             load_yaml(p)
 
     def test_load_yaml_distinct_key_types_not_misreported_as_duplicate(
         self, tmp_path
     ):
-        """回归: 1 与 "1" 在 safe_load 后是两个不同的键，不得误报重复键.
+        """Regression: 1 and "1" are two distinct keys after safe_load and must not be
+        falsely reported as duplicates.
 
-        此前去重用 ``str(key_node.value)``，不同标量类型折成同一文本后被拒绝，
-        而错误文案还声称「PyYAML 会静默取最后一个值」——实际两个值都保留了。
+        Dedup previously used ``str(key_node.value)``, folding different scalar types
+        into the same text and rejecting them, while the error message even claimed
+        "PyYAML will silently keep the last value" — in fact both values were kept.
         """
         p = tmp_path / "typed.yaml"
         p.write_text('1: a\n"1": b\n', encoding="utf-8")
@@ -292,14 +304,15 @@ class TestDirectoryInputRejected:
     def test_load_yaml_semantically_duplicate_keys_rejected(
         self, tmp_path, text, display
     ):
-        """回归: 写法不同但 safe_load 后相等的键会静默覆盖，必须按解析值判重.
+        """Regression: keys written differently but equal after safe_load silently
+        override each other; dedup must compare parsed values.
 
-        此前只比较原始文本，true/True、null/~、1/1.0、false/0 这些键全部漏检，
-        safe_load 静默取最后一个值。
+        Previously only raw text was compared, so true/True, null/~, 1/1.0 and
+        false/0 all slipped through while safe_load silently kept the last value.
         """
         p = tmp_path / "semantic_dup.yaml"
         p.write_text(text, encoding="utf-8")
-        with pytest.raises(InputLoadError, match=f"重复键.*{display}"):
+        with pytest.raises(InputLoadError, match=f"duplicate keys.*{display}"):
             load_yaml(p)
 
     def test_load_yaml_duplicate_nested_key_rejected(self, tmp_path):
@@ -312,10 +325,10 @@ class TestDirectoryInputRejected:
             load_yaml(p)
 
     def test_load_yaml_duplicate_key_inside_sequence_rejected(self, tmp_path):
-        """回归: 序列项内嵌套映射的重复键也须被检测（第 599 轮修复的补漏）."""
+        """Regression: duplicate keys in mappings nested inside sequence items must also be detected (gap fixed after round 599)."""
         p = tmp_path / "seq_dup.yaml"
         p.write_text("pool:\n  - name: A\n    name: B\n", encoding="utf-8")
-        with pytest.raises(InputLoadError, match="重复键"):
+        with pytest.raises(InputLoadError, match="duplicate keys"):
             load_yaml(p)
 
     def test_load_yaml_unique_keys_still_load(self, tmp_path):
@@ -329,31 +342,33 @@ class TestDirectoryInputRejected:
         assert load_yaml(p) == {"gpu_pool": "pool-a"}
 
     def test_utf16_bom_error_names_the_encoding(self, tmp_path):
-        """回归: Windows 记事本「Unicode」保存的文件应提示具体编码.
+        """Regression: files saved by Windows Notepad as "Unicode" must hint at the
+        specific encoding.
 
-        此前只报 ``'utf-8' codec can't decode byte 0xff in position 0``，
-        用户无法判断这是编码问题、也不知道该另存为 UTF-8。
+        Previously it only reported ``'utf-8' codec can't decode byte 0xff in
+        position 0``; the user could not tell it was an encoding issue nor that
+        the file should be re-saved as UTF-8.
         """
         p = tmp_path / "utf16.yaml"
-        p.write_bytes('{"a": 1}\n'.encode("utf-16"))  # 自动带 UTF-16LE BOM
+        p.write_bytes('{"a": 1}\n'.encode("utf-16"))  # automatically includes a UTF-16LE BOM
         for loader in (load_yaml, load_jsonl):
-            with pytest.raises(InputLoadError, match="UTF-16 编码，请另存为 UTF-8"):
+            with pytest.raises(InputLoadError, match="UTF-16 encoded; please save it as UTF-8"):
                 loader(p)
 
     def test_utf32_bom_error_names_the_encoding(self, tmp_path):
         p = tmp_path / "utf32.yaml"
         p.write_bytes('{"a": 1}\n'.encode("utf-32"))
-        with pytest.raises(InputLoadError, match="UTF-32 编码，请另存为 UTF-8"):
+        with pytest.raises(InputLoadError, match="UTF-32 encoded; please save it as UTF-8"):
             load_yaml(p)
 
     def test_cr_only_line_endings_supported(self, tmp_path):
-        """回归: 旧式 \\r 单换行（Classic Mac）应能按行切分."""
+        """Regression: old-style \\r line endings (Classic Mac) must still split into lines."""
         p = tmp_path / "cr.jsonl"
         p.write_bytes(b'{"a": 1}\r{"a": 2}\r')
         assert load_jsonl(p) == [{"a": 1}, {"a": 2}]
 
     def test_cli_plan_non_utf8_input_no_traceback(self, tmp_path):
-        """端到端: 非 UTF-8 的 --model 文件报友好错误而非 traceback."""
+        """End-to-end: a non-UTF-8 --model file must report a friendly error, not a traceback."""
         from click.testing import CliRunner
 
         from autopilot.cli import main
@@ -376,11 +391,11 @@ class TestDirectoryInputRejected:
             ],
         )
         assert result.exit_code != 0
-        assert "不是合法 UTF-8 编码" in result.output
+        assert "not valid UTF-8" in result.output
         assert "Traceback" not in result.output
 
     def test_cli_plan_directory_input_no_traceback(self, tmp_path):
-        """端到端: 目录作为 --model 传入时 CLI 报友好错误而非 traceback."""
+        """End-to-end: passing a directory as --model must make the CLI report a friendly error, not a traceback."""
         from click.testing import CliRunner
 
         from autopilot.cli import main
@@ -401,12 +416,12 @@ class TestDirectoryInputRejected:
             ],
         )
         assert result.exit_code != 0
-        assert "无法读取文件" in result.output
+        assert "cannot read file" in result.output
         assert "Traceback" not in result.output
 
 
 class TestTelemetryOrdering:
-    """Telemetry 加载后按时间升序排序."""
+    """Telemetry is sorted by time in ascending order after loading."""
 
     def test_sorted_by_timestamp(self, tmp_path):
         p = tmp_path / "telem.jsonl"
@@ -423,30 +438,32 @@ class TestTelemetryOrdering:
         assert telemetry[0].timestamp < telemetry[1].timestamp
 
     def test_mixed_timezone_offsets_ordered_chronologically(self, tmp_path):
-        """验证: 混用不同时区偏移时按真实时刻排序，而非 ISO 字符串字典序.
+        """Verify: records mixing timezone offsets are ordered by real instant, not by
+        ISO string lexicographic order.
 
-        回归: 早期按字符串排序，'10:00+08:00'(=02:00Z) 会被排在 '03:00Z' 之后，
-        导致窗口序号倒序，破坏「连续窗口」判定与 cooldown 回填。
+        Regression: early versions sorted by string, so '10:00+08:00' (=02:00Z) came
+        after '03:00Z', reversing window indices and breaking consecutive-window
+        detection and cooldown backfill.
         """
         p = tmp_path / "telem.jsonl"
         rows = [
-            # 真实时刻 03:00Z（更晚）
+            # real instant 03:00Z (later)
             '{"timestamp": "2026-06-20T03:00:00Z", "request_rate": 1, '
             '"p95_ttft_ms": 100, "p95_itl_ms": 10, "gpu_utilization": 0.5, '
             '"kv_cache_utilization": 0.5}',
-            # 真实时刻 02:00Z（更早），但字符串更大
+            # real instant 02:00Z (earlier), but the string sorts higher
             '{"timestamp": "2026-06-20T10:00:00+08:00", "request_rate": 1, '
             '"p95_ttft_ms": 100, "p95_itl_ms": 10, "gpu_utilization": 0.5, '
             '"kv_cache_utilization": 0.5}',
         ]
         p.write_text("\n".join(rows) + "\n", encoding="utf-8")
         telemetry = load_telemetry(p)
-        # 首个应为真实更早的 +08:00 记录
+        # the first must be the genuinely earlier +08:00 record
         assert telemetry[0].timestamp.endswith("+08:00")
         assert telemetry[1].timestamp.endswith("Z")
 
     def test_invalid_timestamp_reports_error(self, tmp_path):
-        """验证: 非法时间戳给出带文件名与行号的清晰错误，而非裸 ValueError."""
+        """Verify: an invalid timestamp must give a clear error with file name and line number, not a bare ValueError."""
         p = tmp_path / "telem.jsonl"
         p.write_text(
             '{"timestamp": "not-a-date", "request_rate": 1, "p95_ttft_ms": 100, '
@@ -457,13 +474,15 @@ class TestTelemetryOrdering:
             load_telemetry(p)
         msg = str(excinfo.value)
         assert f"{p}:1" in msg
-        assert "时间戳不是合法的 ISO 8601 时间" in msg
+        assert "timestamp is not a valid ISO 8601 time" in msg
 
     def test_timestamp_error_points_to_offending_line(self, tmp_path):
-        """回归: 坏时间戳在第 2 行时报错必须指向第 2 行，而不是只给文件名.
+        """Regression: when the bad timestamp is on line 2, the error must point at
+        line 2, not just name the file.
 
-        此前时间戳格式错误要等到加载后的排序阶段才暴露，报错只有文件路径，
-        上千行 telemetry 里无法定位是哪一条。
+        Previously a malformed timestamp only surfaced during the post-load sort
+        stage with just the file path, making it impossible to locate the record
+        among thousands of telemetry lines.
         """
         p = tmp_path / "telem.jsonl"
         good = (
@@ -480,8 +499,8 @@ class TestTelemetryOrdering:
         assert f"{p}:2" in str(excinfo.value)
 
     def test_timestamp_validation_applies_to_model_construction(self):
-        """校验器在模型边界生效：手工构造（非文件路径）同样拒绝坏时间戳."""
-        with pytest.raises(ValidationError, match="时间戳不是合法的 ISO 8601 时间"):
+        """Validators take effect at the model boundary: manual construction (not via file path) must also reject bad timestamps."""
+        with pytest.raises(ValidationError, match="timestamp is not a valid ISO 8601 time"):
             TelemetryRecord(
                 timestamp="2026/01/01 00:00",
                 request_rate=1,
@@ -493,7 +512,7 @@ class TestTelemetryOrdering:
 
 
 class TestSloValidation:
-    """SLO 约束边界校验."""
+    """SLO constraint boundary validation."""
 
     def test_zero_ttft_rejected(self, tmp_path):
         p = tmp_path / "slo.yaml"
@@ -503,16 +522,18 @@ class TestSloValidation:
             encoding="utf-8",
         )
         with pytest.raises(
-            InputLoadError, match="constraints.p95_ttft_ms: 应大于 0"
+            InputLoadError, match="constraints.p95_ttft_ms: should be greater than 0"
         ):
             load_slo(p)
 
     def test_capacity_headroom_of_one_rejected(self, tmp_path):
-        """回归: headroom=1.0 要求「目标利用率 0」，任何有流量的 trace 都无解.
+        """Regression: headroom=1.0 demands "target utilization 0", which is unsolvable
+        for any trace with traffic.
 
-        该取值此前被放行，结果每个候选组合都在评分阶段被判「容量余量低于下限」，
-        最终只报「无法生成任何可行部署方案」——用户会去加卡/换池，而真正要改的是
-        SLO 里这个永远达不到的预留比例。
+        This value was previously accepted, so every candidate combination was judged
+        "capacity headroom below the minimum" during scoring and the final output was
+        just "no feasible deployment plan can be generated" — users would add cards or
+        switch pools, when the real fix is this unreachable reserve ratio in the SLO.
         """
         p = tmp_path / "slo.yaml"
         p.write_text(
@@ -522,15 +543,17 @@ class TestSloValidation:
         )
         with pytest.raises(
             InputLoadError,
-            match="constraints.minimum_capacity_headroom: 不能取 1.0（100% 余量）",
+            match=r"constraints.minimum_capacity_headroom: cannot be 1\.0 \(100% headroom\)",
         ):
             load_slo(p)
 
     def test_partial_slo_uses_same_defaults_as_reconcile_fallback(self, tmp_path):
-        """回归: 只写 objective 的 slo.yaml 与「完全没 SLO」必须用同一套默认阈值.
+        """Regression: a slo.yaml that only sets objective and "no SLO at all" must use
+        the same set of default thresholds.
 
-        此前是两套：SloConstraints 默认 1000/50，而 reconcile 无 SLO 时回退到
-        800/45，终端与报告却统一宣称「内置默认阈值（TTFT 800ms / ITL 45ms）」。
+        Previously there were two sets: SloConstraints defaulted to 1000/50, while
+        reconcile without an SLO fell back to 800/45 — yet the terminal and reports
+        uniformly claimed "built-in default thresholds (TTFT 800ms / ITL 45ms)".
         """
         p = tmp_path / "slo.yaml"
         p.write_text(
@@ -542,7 +565,7 @@ class TestSloValidation:
         assert constraints.p95_itl_ms == DEFAULT_P95_ITL_MS == 45.0
 
     def test_capacity_headroom_below_one_accepted(self, tmp_path):
-        """0.99 这类「极保守但可达」的余量必须仍然可加载（只有 1.0 不可达）."""
+        """Extremely conservative but achievable headrooms like 0.99 must still load (only 1.0 is unreachable)."""
         p = tmp_path / "slo.yaml"
         p.write_text(
             "objective:\n  primary: minimize_hourly_cost\n"
@@ -553,12 +576,14 @@ class TestSloValidation:
 
 
 class TestNonFiniteValuesRejected:
-    """回归: 输入边界必须拒绝 ±Inf/NaN，避免静默污染下游判断.
+    """Regression: input boundaries must reject ±Inf/NaN to avoid silently poisoning
+    downstream decisions.
 
-    JSON 允许 ``Infinity``、YAML 允许 ``.inf``/``.nan``，而 ``ge``/``gt`` 这类
-    区间边界拦不住 ``+Inf``（``inf >= 0`` 恒真）。一条 ``p95_itl_ms=Infinity``
-    会让分析摘要输出 ``avg=inf`` 并把上升趋势误报为 ``decreasing``；SLO 的
-    ``p95_ttft_ms: .inf`` 则让 TTFT 硬约束恒成立，静默关闭约束。
+    JSON allows ``Infinity`` and YAML allows ``.inf``/``.nan``, while interval
+    bounds like ``ge``/``gt`` cannot stop ``+Inf`` (``inf >= 0`` is always true).
+    A single ``p95_itl_ms=Infinity`` makes the analysis summary print ``avg=inf``
+    and misreport the rising trend as ``decreasing``; SLO's ``p95_ttft_ms: .inf``
+    makes the TTFT hard constraint always pass, silently disabling it.
     """
 
     def test_telemetry_infinity_rejected(self, tmp_path):
@@ -570,7 +595,7 @@ class TestNonFiniteValuesRejected:
             encoding="utf-8",
         )
         with pytest.raises(
-            InputLoadError, match="p95_itl_ms: 应为有限数值（不接受 NaN/Inf）"
+            InputLoadError, match=r"p95_itl_ms: expected a finite number \(NaN/Inf not accepted\)"
         ):
             load_telemetry(p)
 
@@ -583,7 +608,7 @@ class TestNonFiniteValuesRejected:
             encoding="utf-8",
         )
         with pytest.raises(
-            InputLoadError, match="request_rate: 应为有限数值（不接受 NaN/Inf）"
+            InputLoadError, match=r"request_rate: expected a finite number \(NaN/Inf not accepted\)"
         ):
             load_telemetry(p)
 
@@ -596,12 +621,12 @@ class TestNonFiniteValuesRejected:
         )
         with pytest.raises(
             InputLoadError,
-            match="constraints.p95_ttft_ms: 应为有限数值（不接受 NaN/Inf）",
+            match=r"constraints.p95_ttft_ms: expected a finite number \(NaN/Inf not accepted\)",
         ):
             load_slo(p)
 
     def test_cluster_infinite_memory_rejected(self):
-        """``memory_gb: .inf`` 会让显存可行性判断恒成立，必须加载期拒绝."""
+        """``memory_gb: .inf`` makes the VRAM feasibility check always pass; it must be rejected at load time."""
         from autopilot.models import GpuPool
 
         with pytest.raises(ValidationError):
@@ -615,7 +640,7 @@ class TestNonFiniteValuesRejected:
             )
 
     def test_profile_infinite_throughput_rejected(self):
-        """``..._tokens_per_second: .inf`` 会让容量余量算成 nan 并绕过硬约束."""
+        """``..._tokens_per_second: .inf`` makes capacity headroom compute to nan and bypass the hard constraint."""
         from autopilot.models import RuntimeProfile
 
         with pytest.raises(ValidationError):
@@ -632,7 +657,7 @@ class TestNonFiniteValuesRejected:
 
 
 class TestClusterPoolIds:
-    """GPU 池 id 唯一性校验."""
+    """GPU pool id uniqueness validation."""
 
     def _cluster(self, ids):
         from autopilot.models import ClusterSpec, GpuPool
@@ -656,26 +681,26 @@ class TestClusterPoolIds:
         assert len(c.gpu_pools) == 2
 
     def test_duplicate_ids_rejected(self):
-        """回归: 重复池 id 会让 next() 反查静默只取第一个，应加载期拒绝."""
+        """Regression: duplicate pool ids make next() reverse lookups silently take only the first; must be rejected at load time."""
         with pytest.raises(ValidationError):
             self._cluster(["a", "a"])
 
     def test_empty_pools_rejected(self, tmp_path):
-        """回归: 空 gpu_pools 会让候选空间为空，只报「无法生成任何可行部署方案」."""
+        """Regression: empty gpu_pools makes the candidate space empty, yielding only "no feasible deployment plan can be generated"."""
         from autopilot.loader import load_cluster
         from autopilot.models import ClusterSpec
 
-        with pytest.raises(ValidationError, match="gpu_pools 不能为空"):
+        with pytest.raises(ValidationError, match="gpu_pools must not be empty"):
             ClusterSpec(gpu_pools=[])
 
         p = tmp_path / "cluster.yaml"
         p.write_text("gpu_pools: []\n")
-        with pytest.raises(InputLoadError, match="gpu_pools 不能为空"):
+        with pytest.raises(InputLoadError, match="gpu_pools must not be empty"):
             load_cluster(p)
 
 
 class TestGpuPoolTopology:
-    """GPU 池互联拓扑取值校验."""
+    """GPU pool interconnect topology value validation."""
 
     def _pool(self, topology):
         from autopilot.models import GpuPool
@@ -695,16 +720,18 @@ class TestGpuPoolTopology:
 
     @pytest.mark.parametrize("bad", ["NVLink", "nvlnk", "ib", ""])
     def test_unknown_topology_rejected(self, bad):
-        """回归: 拼写偏差会静默回退到 1.2 通信惩罚，扭曲延迟估算，应加载期拒绝."""
+        """Regression: a typo silently falls back to the 1.2 communication penalty, distorting latency estimates; must be rejected at load time."""
         with pytest.raises(ValidationError):
             self._pool(bad)
 
 
 class TestGpuPoolMemoryTypeConsistency:
-    """型号名里的显存与 memory_gb 矛盾要能被识别出来.
+    """A VRAM size embedded in the model name that contradicts memory_gb must be
+    detectable.
 
-    显存可行性 / max_num_seqs / 显存余量按 memory_gb 算，而吞吐与延迟画像按
-    gpu_type 查：两者不是同一张卡时，产物里的「装得下」对应的是另一块卡。
+    VRAM feasibility / max_num_seqs / memory headroom are computed from memory_gb,
+    while throughput and latency profiles are looked up by gpu_type: when the two
+    are not the same card, the "it fits" in the artifacts refers to another card.
     """
 
     def _pool(self, gpu_type, memory_gb):
@@ -740,9 +767,9 @@ class TestGpuPoolMemoryTypeConsistency:
         [
             ("H800-80GB", 80, False),
             ("L40S-48GB", 48.0, False),
-            ("L40S-48GB", 80, True),  # 复制 H800 池只改了型号名
+            ("L40S-48GB", 80, True),  # copied the H800 pool, changing only the model name
             ("H800-80GB", 40, True),
-            ("custom-accelerator", 80, False),  # 名字里没有容量，无从判断
+            ("custom-accelerator", 80, False),  # no capacity in the name, cannot judge
         ],
     )
     def test_conflict_detection(self, gpu_type, memory_gb, conflict):
@@ -751,7 +778,7 @@ class TestGpuPoolMemoryTypeConsistency:
 
 
 class TestConfigUnknownFields:
-    """配置模型禁止未知字段（拼写偏差不应被静默忽略并回退默认值）."""
+    """Config models must forbid unknown fields (typos must not be silently ignored with defaults falling back)."""
 
     def test_gpu_pool_unknown_field_rejected(self):
         from autopilot.models import GpuPool
@@ -761,7 +788,7 @@ class TestConfigUnknownFields:
                 id="a",
                 gpu_type="H800-80GB",
                 count=8,
-                memory_g=80,  # 拼写偏差
+                memory_g=80,  # typo
                 topology="nvlink",
                 hourly_cost_per_gpu=3.5,
             )
@@ -778,7 +805,7 @@ class TestConfigUnknownFields:
                             "tp_values": [1],
                             "pp_values": [1],
                             "features": {"prefix_cache": True},
-                            "feature": {"chunked_prefill": True},  # 拼写偏差
+                            "feature": {"chunked_prefill": True},  # typo
                         }
                     }
                 }
@@ -797,17 +824,18 @@ class TestConfigUnknownFields:
                 maximum_decode_tokens_per_second=3600,
                 base_ttft_ms=150,
                 base_itl_ms=18,
-                runtime_memory_overhead=7.0,  # 拼写偏差（缺 _gb）
+                runtime_memory_overhead=7.0,  # typo (missing _gb)
             )
 
     def test_cluster_spec_unknown_field_rejected(self):
-        """回归: cluster.yaml 顶层键拼写偏差（gpu_pool）会被静默忽略成空池列表，
-        报出与原因无关的错误，应加载期拒绝."""
+        """Regression: a top-level key typo in cluster.yaml (gpu_pool) is silently ignored
+        as an empty pool list and produces an unrelated error; must be rejected at
+        load time."""
         from autopilot.models import ClusterSpec
 
         with pytest.raises(ValidationError):
             ClusterSpec(
-                gpu_pool=[  # 拼写偏差（应为 gpu_pools）
+                gpu_pool=[  # typo (should be gpu_pools)
                     {
                         "id": "a",
                         "gpu_type": "H800-80GB",
@@ -820,13 +848,14 @@ class TestConfigUnknownFields:
             )
 
     def test_profiles_config_unknown_field_rejected(self):
-        """回归: runtime_profiles.yaml 顶层键拼写偏差（profile）会被静默忽略成空
-        列表，使全部查询降级为保守默认，应加载期拒绝."""
+        """Regression: a top-level key typo in runtime_profiles.yaml (profile) is silently
+        ignored as an empty list, degrading all lookups to conservative defaults; must
+        be rejected at load time."""
         from autopilot.models import ProfilesConfig
 
         with pytest.raises(ValidationError):
             ProfilesConfig(
-                profile=[  # 拼写偏差（应为 profiles）
+                profile=[  # typo (should be profiles)
                     {
                         "gpu_type": "H800-80GB",
                         "backend": "vllm",
@@ -842,7 +871,7 @@ class TestConfigUnknownFields:
 
 
 class TestModelSpecParameterCount:
-    """参数量字符串解析与加载期校验."""
+    """Parameter-count string parsing and load-time validation."""
 
     def _make(self, **kw):
         from autopilot.models.model_spec import ModelSpec
@@ -869,13 +898,13 @@ class TestModelSpecParameterCount:
 
     @pytest.mark.parametrize("bad", ["7B-instruct", "1,000B", "abc", ""])
     def test_invalid_rejected_at_load(self, bad):
-        """非法参数量应加载期即报错，而非推迟到候选生成阶段."""
+        """An invalid parameter count must error at load time, not be deferred to candidate generation."""
         with pytest.raises(ValidationError):
             self._make(parameter_count=bad)
 
     @pytest.mark.parametrize("bad", ["0B", "0", "0.0B"])
     def test_zero_param_count_rejected(self, bad):
-        """回归: 0 参数模型物理不存在，按 0 估算会让所有候选显存虚宽."""
+        """Regression: a 0-parameter model does not physically exist; estimating with 0 makes every candidate VRAM look falsely roomy."""
         with pytest.raises(ValidationError):
             self._make(parameter_count=bad)
 
@@ -883,69 +912,79 @@ class TestModelSpecParameterCount:
         "bad", ["0.0000000001B", "0.0000000009", "0.0000000005b"]
     )
     def test_sub_one_param_count_rejected_after_truncation(self, bad):
-        """回归: 正数十亿级参数量乘 1e9 后被 int() 截断成 0，仍能绕过 >0 校验.
+        """Regression: a positive billion-scale parameter count truncated by int() to 0
+        after multiplying by 1e9 could still bypass the >0 check.
 
-        例如 0.0000000001B = 0.1 个参数，billion > 0 通过，但 param_count 取整
-        为 0，与显式写 0B 的结果完全相同（权重显存按 0 算、所有候选显存虚宽）。
-        现要求取整后的整数参数量至少为 1；恰好 1 个参数的边界仍可加载。
+        E.g. 0.0000000001B = 0.1 parameters: billion > 0 passes, but param_count
+        rounds to 0, exactly the same as writing 0B explicitly (weight memory
+        computed as 0, every candidate VRAM falsely roomy). Now the rounded
+        integer parameter count must be at least 1; the exactly-1-parameter
+        boundary still loads.
         """
         with pytest.raises(ValidationError):
             self._make(parameter_count=bad)
 
     def test_one_param_count_boundary_still_accepted(self):
-        """对照: 0.000000001B 恰好换算为 1 个参数，不应被「不足 1」拒绝."""
+        """Control: 0.000000001B converts to exactly 1 parameter and must not be rejected as "less than 1"."""
         spec = self._make(parameter_count="0.000000001B")
         assert spec.param_count == 1
 
     @pytest.mark.parametrize("bad", ["9" * 400, "1" + "0" * 300])
     def test_overflowing_param_count_rejected_at_load(self, bad):
-        """回归: 极长数字字符串能通过正则并加载, 直到 plan 才 OverflowError.
+        """Regression: extremely long digit strings passed the regex and loaded, only to
+        hit OverflowError at plan time.
 
-        ``"9"*400`` 被 float() 解析为 inf 仍通过 ``billion <= 0`` 校验；
-        ``"1" + "0"*300`` 本身有限但与 1e9 相乘变 inf。两者在读取
-        ``param_count`` 时都会以裸 ``OverflowError: cannot convert float
-        infinity to integer`` 崩溃，而不是在加载边界给出参数数量错误。现要求
-        解析结果与换算后的十亿倍都有限，加载期即拒绝；405B 超大但合法的对照
-        仍可正常解析。
+        ``"9"*400`` parses via float() to inf yet passes the ``billion <= 0`` check;
+        ``"1" + "0"*300`` is finite itself but becomes inf when multiplied by 1e9.
+        Both crashed with a bare ``OverflowError: cannot convert float infinity to
+        integer`` when reading ``param_count`` instead of a parameter-count error at
+        the loading boundary. Now both the parsed value and the billion-scaled result
+        must be finite or be rejected at load time; the huge-but-valid 405B control
+        still parses normally.
         """
         with pytest.raises(ValidationError):
             self._make(parameter_count=bad)
 
     def test_unknown_field_rejected(self):
-        """回归: 字段名拼写偏差（num_layer）会被静默忽略并回退默认，应加载期拒绝."""
+        """Regression: a field name typo (num_layer) is silently ignored with the default falling back; must be rejected at load time."""
         with pytest.raises(ValidationError):
             self._make(num_layer=64)
 
     @pytest.mark.parametrize("bad", ["FP8", "bf-16", "fp8 ", "f16", ""])
     def test_unknown_precision_rejected(self, bad):
-        """回归: 模型精度拼写偏差会让「模型精度 ∩ 后端精度」交集为空，
-        静默丢弃所有对应候选（甚至完全无方案），应加载期拒绝.
+        """Regression: a model precision typo makes the "model precisions ∩ backend
+        precisions" intersection empty, silently dropping all matching candidates
+        (or leaving no plan at all); must be rejected at load time.
         """
         with pytest.raises(ValidationError):
             self._make(supported_precisions=[bad])
 
     def test_empty_supported_precisions_rejected_at_load(self):
-        """回归: 空精度列表曾静默通过加载，plan 阶段才报「无可行方案」.
+        """Regression: an empty precision list used to pass loading silently and only at
+        plan time report "no feasible plan".
 
-        模型精度 ∩ 后端精度恒为空，真实原因是 model.yaml 没声明任何可用精度，
-        却让用户去排查显存/SLO；现与其他非空列表校验一致在加载期拒绝。
+        Model precisions ∩ backend precisions is always empty; the real cause is that
+        model.yaml declared no usable precision, yet users were sent off debugging
+        VRAM/SLO. Now it is rejected at load time, consistent with other non-empty
+        list validations.
         """
-        with pytest.raises(ValidationError, match="supported_precisions 不能为空"):
+        with pytest.raises(ValidationError, match="supported_precisions must not be empty"):
             self._make(supported_precisions=[])
-        # 正常非空列表仍通过
+        # control: a normal non-empty list still passes
         assert self._make(supported_precisions=["bf16"]).supported_precisions == ["bf16"]
 
     def test_duplicate_model_precisions_rejected(self):
-        """回归: 模型重复声明精度会让交集遍历重复产出相同候选."""
-        with pytest.raises(ValidationError, match="supported_precisions 不能重复"):
+        """Regression: a model declaring duplicate precisions makes the intersection traversal emit identical candidates repeatedly."""
+        with pytest.raises(ValidationError, match="supported_precisions must not contain duplicates"):
             self._make(supported_precisions=["bf16", "bf16"])
 
 
 class TestModelHeadDivisibility:
-    """attention head / KV head 整除约束的加载期校验.
+    """Load-time validation of the attention head / KV head divisibility constraint.
 
-    回归: 若 head 关系不整除，head_dim 会静默向下取整，导致 KV 显存与 flash
-    attention 假设被低估，且不会报错。这里验证加载期即拒绝。
+    Regression: when the head relation does not divide evenly, head_dim was silently
+    rounded down, underestimating KV memory and the flash attention assumptions
+    without any error. This verifies rejection at load time.
     """
 
     def _make(self, **kw):
@@ -969,16 +1008,16 @@ class TestModelHeadDivisibility:
 
     def test_hidden_size_not_divisible_by_heads_rejected(self):
         with pytest.raises(ValidationError):
-            self._make(hidden_size=5130)  # 5130 / 40 不整除
+            self._make(hidden_size=5130)  # 5130 / 40 does not divide evenly
 
     def test_attention_heads_not_divisible_by_kv_heads_rejected(self):
-        # 40 不能被 7 整除，但 hidden_size 仍能被 40 整除
+        # 40 is not divisible by 7, but hidden_size is still divisible by 40
         with pytest.raises(ValidationError):
             self._make(num_kv_heads=7)
 
 
 class TestBackendParallelismValidation:
-    """后端 TP/PP 取值的加载期校验."""
+    """Load-time validation of backend TP/PP values."""
 
     def _load(self, tp_values, pp_values=None):
         from autopilot.models import BackendsConfig
@@ -1001,7 +1040,7 @@ class TestBackendParallelismValidation:
 
     @pytest.mark.parametrize("bad_tp", [[0], [1, 0], [], [-1]])
     def test_invalid_tp_rejected(self, bad_tp):
-        """TP=0 会导致候选生成器取模除零，应在加载期拒绝."""
+        """TP=0 causes a modulo-by-zero in the candidate generator; must be rejected at load time."""
         with pytest.raises(ValidationError):
             self._load(bad_tp)
 
@@ -1014,16 +1053,18 @@ class TestBackendParallelismValidation:
         "tp, pp", [([1, 2, 2], [1]), ([1], [1, 1])]
     )
     def test_duplicate_parallelism_rejected(self, tp, pp):
-        """回归: 重复的 TP/PP 取值会生成完全相同的候选并挤占备选方案."""
-        with pytest.raises(ValidationError, match="不能重复"):
+        """Regression: duplicate TP/PP values generate identical candidates that crowd out alternatives."""
+        with pytest.raises(ValidationError, match="must not contain duplicates"):
             self._load(tp, pp)
 
 
 class TestBackendPrecisions:
-    """后端 supported_precisions 取值校验.
+    """Backend supported_precisions value validation.
 
-    回归: 候选生成器取「模型精度 ∩ 后端精度」，后端精度拼写偏差（如 ``FP8``）
-    会让交集为空，静默丢弃所有对应候选，故应在加载边界拒绝未知取值。
+    Regression: the candidate generator takes "model precisions ∩ backend
+    precisions"; a backend precision typo (e.g. ``FP8``) empties the intersection
+    and silently drops all matching candidates, so unknown values must be rejected
+    at the loading boundary.
     """
 
     def _load(self, precisions):
@@ -1057,23 +1098,23 @@ class TestBackendPrecisions:
             self._load([])
 
     def test_duplicate_precisions_rejected(self):
-        """回归: 重复精度会让候选生成器对同一精度生成重复候选."""
-        with pytest.raises(ValidationError, match="不能重复"):
+        """Regression: duplicate precisions make the candidate generator emit duplicate candidates for the same precision."""
+        with pytest.raises(ValidationError, match="must not contain duplicates"):
             self._load(["bf16", "bf16"])
 
 
 class TestTrafficRecordBounds:
-    """流量记录数值边界（系统边界输入校验）."""
+    """Traffic record numeric boundaries (system-boundary input validation)."""
 
     def test_negative_tokens_rejected(self, tmp_path):
-        """回归: 负数 token 会污染百分位/并发估算，应在加载期拒绝."""
+        """Regression: negative token counts poison percentile/concurrency estimates; must be rejected at load time."""
         p = tmp_path / "traffic.jsonl"
         p.write_text('{"timestamp_ms": 1, "input_tokens": -1, "output_tokens": 5}\n')
         from autopilot.loader import load_traffic
 
         with pytest.raises(
             InputLoadError,
-            match="input_tokens: 应大于等于 0",
+            match="input_tokens: should be greater than or equal to 0",
         ):
             load_traffic(p)
 
@@ -1086,7 +1127,7 @@ class TestTrafficRecordBounds:
 
     @pytest.mark.parametrize("bad", ["interactiv", "Interactive", "urgent", ""])
     def test_unknown_priority_rejected(self, tmp_path, bad):
-        """回归: priority 拼写错误会静默丢失延迟敏感计数，应在加载期拒绝."""
+        """Regression: a priority typo silently loses the latency-sensitive count; must be rejected at load time."""
         from autopilot.loader import load_traffic
 
         p = tmp_path / "traffic.jsonl"
@@ -1096,7 +1137,7 @@ class TestTrafficRecordBounds:
         )
         with pytest.raises(
             InputLoadError,
-            match="priority: 取值必须是 'interactive', 'batch' or 'background' 之一",
+            match="priority: value must be one of 'interactive', 'batch' or 'background'",
         ):
             load_traffic(p)
 
@@ -1112,8 +1153,9 @@ class TestTrafficRecordBounds:
         assert load_traffic(p)[0].priority == ok
 
     def test_unknown_field_rejected(self, tmp_path):
-        """回归: 字段名拼写偏差（prority）会被静默忽略并回退默认 interactive，
-        把 batch 请求当作延迟敏感，应在加载期拒绝."""
+        """Regression: a field name typo (prority) is silently ignored with the default
+        interactive falling back, treating batch requests as latency-sensitive; must
+        be rejected at load time."""
         from autopilot.loader import load_traffic
 
         p = tmp_path / "traffic.jsonl"
@@ -1121,12 +1163,12 @@ class TestTrafficRecordBounds:
             '{"timestamp_ms": 1, "input_tokens": 1, "output_tokens": 1, '
             '"prority": "batch"}\n'
         )
-        with pytest.raises(InputLoadError, match="prority: 不支持的字段"):
+        with pytest.raises(InputLoadError, match="prority: unsupported field"):
             load_traffic(p)
 
 
 class TestTelemetryRecordFields:
-    """Telemetry 记录字段校验."""
+    """Telemetry record field validation."""
 
     def _row(self, **kw):
         base = {
@@ -1143,13 +1185,14 @@ class TestTelemetryRecordFields:
         return json.dumps(base)
 
     def test_unknown_field_rejected(self, tmp_path):
-        """回归: 拼错 oom_count（omm_count）会被静默忽略并回退 0，
-        悄悄丢弃真实 OOM 信号，应在加载期拒绝."""
+        """Regression: a misspelled oom_count (omm_count) is silently ignored with 0
+        falling back, quietly discarding real OOM signals; must be rejected at load
+        time."""
         from autopilot.loader import load_telemetry
 
         p = tmp_path / "telemetry.jsonl"
         p.write_text(self._row(omm_count=99) + "\n")
-        with pytest.raises(InputLoadError, match="omm_count: 不支持的字段"):
+        with pytest.raises(InputLoadError, match="omm_count: unsupported field"):
             load_telemetry(p)
 
     def test_known_fields_accepted(self, tmp_path):
@@ -1161,7 +1204,7 @@ class TestTelemetryRecordFields:
 
 
 class TestBackendKvCacheDtypes:
-    """后端 KV cache dtype 取值校验."""
+    """Backend KV cache dtype value validation."""
     def _load(self, dtypes):
         from autopilot.models import BackendsConfig
 
@@ -1186,7 +1229,7 @@ class TestBackendKvCacheDtypes:
 
     @pytest.mark.parametrize("bad", [["f8"], ["auto", "fp9"], ["INT8"], [""]])
     def test_unknown_dtype_rejected(self, bad):
-        """回归: 未知 KV dtype 会让显存估算静默回退且质量惩罚被跳过，应加载期拒绝."""
+        """Regression: an unknown KV dtype silently falls back in VRAM estimation and skips the quality penalty; must be rejected at load time."""
         with pytest.raises(ValidationError):
             self._load(bad)
 
@@ -1195,19 +1238,21 @@ class TestBackendKvCacheDtypes:
             self._load([])
 
     def test_duplicate_kv_cache_dtypes_rejected(self):
-        """回归: 重复 KV dtype 会生成重复候选并挤占备选方案."""
-        with pytest.raises(ValidationError, match="不能重复"):
+        """Regression: duplicate KV dtypes generate duplicate candidates that crowd out alternatives."""
+        with pytest.raises(ValidationError, match="must not contain duplicates"):
             self._load(["auto", "auto"])
 
 
 class TestBackendsConfigStructure:
-    """backends.yaml 结构非法时应给出清晰 ValueError 而非裸 TypeError/AttributeError.
+    """Malformed backends.yaml structure must give a clear ValueError, not a bare
+    TypeError/AttributeError.
 
-    回归: ``BackendsConfig.from_dict`` 此前假设 ``backends`` 是「名称 -> 映射」，
-    遇到 ``vllm:``（值为 null）、``backends:`` 为列表或 null 时会以
-    裸 ``TypeError``/``AttributeError`` 崩溃；CLI 只捕获 ``ValueError``，
-    导致真实使用打印 traceback 而非友好错误。此外顶层键拼写偏差
-    （``backend``）会被静默忽略成空后端集合，报出与原因无关的错误。
+    Regression: ``BackendsConfig.from_dict`` previously assumed ``backends`` is a
+    "name -> mapping" dict; encountering ``vllm:`` (null value) or ``backends:`` as
+    a list or null crashed with a bare ``TypeError``/``AttributeError``; the CLI
+    only catches ``ValueError``, so real usage printed a traceback instead of a
+    friendly error. Additionally a top-level key typo (``backend``) was silently
+    ignored as an empty backend set, producing an unrelated error.
     """
 
     def test_null_backend_spec_rejected(self, tmp_path):
@@ -1251,8 +1296,9 @@ class TestBackendsConfigStructure:
             load_backends(p)
 
     def test_top_level_key_typo_rejected(self, tmp_path):
-        """回归: 把 backends 拼成 backend 会被静默忽略并得到空后端集合，
-        最终报出「无法生成任何可行方案」这类与原因无关的错误，应加载期拒绝."""
+        """Regression: misspelling backends as backend is silently ignored and yields an
+        empty backend set, ultimately reporting cause-unrelated errors like "no
+        feasible plan"; must be rejected at load time."""
         from autopilot.loader import load_backends
 
         p = tmp_path / "backends.yaml"
@@ -1260,12 +1306,13 @@ class TestBackendsConfigStructure:
             "backend:\n  vllm:\n    supported_precisions: [bf16]\n"
             "    tp_values: [1]\n    pp_values: [1]\n"
         )
-        with pytest.raises(ValueError, match="未知顶层字段"):
+        with pytest.raises(ValueError, match="unknown top-level fields"):
             load_backends(p)
 
     def test_mixed_type_unknown_top_level_keys_rejected_cleanly(self, tmp_path):
-        """回归: 顶层同时出现字符串与整数未知键时 sorted() 抛 TypeError
-        （'<' not supported between str and int），CLI 未捕获会泄漏裸 traceback."""
+        """Regression: when string and integer unknown keys coexist at the top level,
+        sorted() raises TypeError ('<' not supported between str and int); uncaught
+        by the CLI, it leaks a bare traceback."""
         from autopilot.loader import load_backends
 
         p = tmp_path / "backends.yaml"
@@ -1274,14 +1321,15 @@ class TestBackendsConfigStructure:
             "    tp_values: [1]\n    pp_values: [1]\n"
             "foo: 1\n2: 3\n"
         )
-        with pytest.raises(ValueError, match="未知顶层字段") as exc_info:
+        with pytest.raises(ValueError, match="unknown top-level fields") as exc_info:
             load_backends(p)
         assert str(p) in str(exc_info.value)
         assert "2" in str(exc_info.value)
 
     def test_non_string_key_in_backend_spec_rejected_cleanly(self, tmp_path):
-        """回归: YAML 里的 ``1:`` 键会原样进入 ``BackendSpec(**spec)``，
-        Python 抛 TypeError（keywords must be strings），此前直接裸 traceback."""
+        """Regression: a ``1:`` key in YAML passes straight into ``BackendSpec(**spec)``;
+        Python raises TypeError (keywords must be strings) and previously leaked a
+        bare traceback."""
         from autopilot.loader import load_backends
 
         p = tmp_path / "backends.yaml"
@@ -1290,13 +1338,13 @@ class TestBackendsConfigStructure:
             "    supported_precisions: [bf16]\n"
             "    tp_values: [1]\n    pp_values: [1]\n"
         )
-        with pytest.raises(ValueError, match="非字符串字段名") as exc_info:
+        with pytest.raises(ValueError, match="non-string field names") as exc_info:
             load_backends(p)
         assert str(p) in str(exc_info.value)
         assert "1" in str(exc_info.value)
 
     def test_string_keys_in_backend_spec_still_load(self, tmp_path):
-        """对照: 合法字符串键（含嵌套 features）不应被上述校验误拒."""
+        """Control: valid string keys (including nested features) must not be wrongly rejected by the validation above."""
         from autopilot.loader import load_backends
 
         p = tmp_path / "backends.yaml"
@@ -1310,16 +1358,16 @@ class TestBackendsConfigStructure:
         assert cfg.backends["vllm"].features == {"prefix_cache": True}
 
     def test_empty_backends_rejected(self, tmp_path):
-        """回归: 空后端集合下游必然无法生成方案，应在加载期给出明确错误."""
+        """Regression: an empty backend set can never produce a plan downstream; must give an explicit error at load time."""
         from autopilot.loader import load_backends
 
         p = tmp_path / "backends.yaml"
         p.write_text("backends: {}\n")
-        with pytest.raises(ValueError, match="至少需要声明一个"):
+        with pytest.raises(ValueError, match="at least one inference backend must be declared"):
             load_backends(p)
 
     def test_malformed_backends_via_cli_no_traceback(self, tmp_path):
-        """回归: 真实 CLI 调用中结构非法应报清晰错误而非 traceback."""
+        """Regression: in a real CLI invocation, malformed structure must report a clear error, not a traceback."""
         from click.testing import CliRunner
 
         from autopilot.cli import main
@@ -1350,8 +1398,9 @@ class TestBackendsConfigStructure:
         assert "Traceback" not in result.output
 
     def test_structural_error_carries_actual_backends_path(self, tmp_path):
-        """回归: 结构错误此前抛裸 ValueError，消息里没有真实 --backends 路径，
-        且部分文案写死 "backends.yaml"，与其余 loader 携带路径的约定不一致."""
+        """Regression: structural errors previously raised a bare ValueError without the
+        real --backends path in the message, and some text hardcoded "backends.yaml",
+        inconsistent with the other loaders convention of carrying the path."""
         from click.testing import CliRunner
 
         from autopilot.cli import main
@@ -1395,7 +1444,7 @@ class TestBackendsConfigStructure:
         assert str(p) in result.output
 
     def test_valid_backends_still_load_without_error(self, tmp_path):
-        """负控: 包装结构错误不影响合法 backends.yaml 的正常加载."""
+        """Negative control: wrapping structural errors does not affect normal loading of a valid backends.yaml."""
         from autopilot.loader import load_backends
 
         p = tmp_path / "renamed_backends.yaml"
@@ -1407,8 +1456,10 @@ class TestBackendsConfigStructure:
         assert list(backends.backends) == ["vllm"]
 
     def test_explicit_backend_name_conflicting_with_key_rejected(self, tmp_path):
-        """回归: spec 里显式写的 name 与映射键不一致时会被静默覆盖成映射键，
-        用户以为生效的后端名无声失效；应在加载期给出清晰错误."""
+        """Regression: when the explicit name in a spec differs from the mapping key it
+        was silently overwritten with the mapping key — the backend name the user
+        believed was in effect quietly stopped working; a clear error is required at
+        load time."""
         from autopilot.loader import load_backends
 
         p = tmp_path / "backends.yaml"
@@ -1416,11 +1467,11 @@ class TestBackendsConfigStructure:
             "backends:\n  vllm:\n    name: sglang\n    supported_precisions: [bf16]\n"
             "    tp_values: [1]\n    pp_values: [1]\n"
         )
-        with pytest.raises(ValueError, match="与映射键不一致"):
+        with pytest.raises(ValueError, match="inconsistent with the mapping key"):
             load_backends(p)
 
     def test_explicit_backend_name_matching_key_accepted(self, tmp_path):
-        """显式 name 与映射键一致属冗余写法，不应报错."""
+        """An explicit name matching the mapping key is redundant writing and must not error."""
         from autopilot.loader import load_backends
 
         p = tmp_path / "backends.yaml"
@@ -1434,7 +1485,7 @@ class TestBackendsConfigStructure:
 
 
 class TestProfilesUniqueKeys:
-    """运行画像匹配键唯一性校验."""
+    """Runtime profile matching-key uniqueness validation."""
 
     def _profile(self, decode: float, tp: int = 1):
         from autopilot.models.profile import RuntimeProfile
@@ -1457,7 +1508,7 @@ class TestProfilesUniqueKeys:
         assert len(cfg.profiles) == 2
 
     def test_duplicate_keys_rejected(self):
-        """回归: 重复匹配键会让后一条 profile 被查询静默忽略，应在加载期拒绝."""
+        """Regression: duplicate matching keys make lookups silently ignore the later profile; must be rejected at load time."""
         from autopilot.models.profile import ProfilesConfig
 
         with pytest.raises(ValidationError):
@@ -1465,7 +1516,7 @@ class TestProfilesUniqueKeys:
 
 
 class TestDeploymentPlanDtypes:
-    """部署方案精度/KV dtype 取值校验（reconcile 的外部输入）."""
+    """Deployment plan precision/KV dtype value validation (external input for reconcile)."""
 
     def _plan(self, **kw):
         from autopilot.models import DeploymentPlan
@@ -1493,7 +1544,7 @@ class TestDeploymentPlanDtypes:
 
     @pytest.mark.parametrize("bad", ["bf-16", "Fp8", "q8", ""])
     def test_unknown_precision_rejected(self, bad):
-        """回归: 精度拼写错误会让显存估算静默回退到 2 字节，应加载期拒绝."""
+        """Regression: a precision typo silently falls back to 2 bytes in VRAM estimation; must be rejected at load time."""
         with pytest.raises(ValidationError):
             self._plan(precision=bad)
 
@@ -1503,13 +1554,14 @@ class TestDeploymentPlanDtypes:
 
     @pytest.mark.parametrize("bad", ["f8", "int-4", "bfloat16", ""])
     def test_unknown_kv_dtype_rejected(self, bad):
-        """回归: KV dtype 拼写错误（如 int-4）会被按 2 字节处理，
-        导致错误建议切换到 fp8，实际翻倍 KV 占用，应加载期拒绝."""
+        """Regression: a KV dtype typo (e.g. int-4) is treated as 2 bytes, leading to a
+        wrong recommendation to switch to fp8 that actually doubles KV usage; must be
+        rejected at load time."""
         with pytest.raises(ValidationError):
             self._plan(kv_cache_dtype=bad)
 
     def test_reconcile_load_rejects_typo_kv_dtype(self, tmp_path):
-        """回归: reconcile 读取 plan 时的 KV dtype 拼写错误应给出清晰错误."""
+        """Regression: a KV dtype typo in the plan read by reconcile must give a clear error."""
         from autopilot.loader import load_deployment_plan
 
         p = tmp_path / "plan.yaml"
@@ -1519,14 +1571,15 @@ class TestDeploymentPlanDtypes:
             "kv_cache_dtype: int-4\nmax_num_seqs: 64\nmax_num_batched_tokens: 8192\n"
             "enable_prefix_cache: false\nenable_chunked_prefill: false\n"
         )
-        with pytest.raises(InputLoadError, match="不支持的 KV cache dtype: int-4"):
+        with pytest.raises(InputLoadError, match="unsupported KV cache dtype: int-4"):
             load_deployment_plan(p)
 
     def test_plan_without_pool_capacity_loads(self, tmp_path):
-        """验证: 旧 plan 文件没有 gpu_pool_capacity 时正常加载为 None.
+        """Verify: old plan files without gpu_pool_capacity load normally as None.
 
-        该字段是后加的（reconcile 扩容的物理上限），已入库的历史 plan 不应因为
-        缺字段而拒绝加载，此时扩容退化为只看 SLO 的 GPU 预算。
+        The field was added later (the physical cap for reconcile scale-up); archived
+        historical plans must not be rejected for missing it, in which case scale-up
+        degrades to relying only on the SLO GPU budget.
         """
         from autopilot.loader import load_deployment_plan
 
@@ -1541,12 +1594,14 @@ class TestDeploymentPlanDtypes:
         assert plan.gpu_pool_capacity is None
 
     def test_plan_batch_budget_smaller_than_seqs_rejected(self, tmp_path):
-        """回归: max_num_batched_tokens < max_num_seqs 的 plan 必须在加载期被拒.
+        """Regression: a plan with max_num_batched_tokens < max_num_seqs must be rejected
+        at load time.
 
-        该组合下单批 token 预算装不下一个满批的序列数，vLLM/SGLang 启动时直接
-        拒绝；此前可以被静默读入，reconcile 甚至会给出「当前部署在可接受范围内」，
-        而 decision_log 连 max_num_batched_tokens 都不打印——运维看不出这份
-        plan 根本起不来。
+        With that combination the per-batch token budget cannot hold a full batch of
+        sequences, and vLLM/SGLang reject it at startup; previously it was read in
+        silently and reconcile could even say "the current deployment is within
+        acceptable parameters" while decision_log never printed max_num_batched_tokens
+        — operators could not see that this plan could never start.
         """
         from autopilot.loader import InputLoadError, load_deployment_plan
 
@@ -1559,7 +1614,7 @@ class TestDeploymentPlanDtypes:
         )
         with pytest.raises(InputLoadError, match="max_num_batched_tokens"):
             load_deployment_plan(p)
-        # 边界: 恰好相等是合法配置（一个满批刚好塞满单批预算）
+        # boundary: exactly equal is a valid config (a full batch exactly fills the per-batch budget)
         p.write_text(
             "gpu_pool: p\ngpu_type: H800-80GB\nbackend: vllm\nreplicas: 2\n"
             "tensor_parallel: 1\npipeline_parallel: 1\nprecision: bf16\n"
@@ -1569,12 +1624,15 @@ class TestDeploymentPlanDtypes:
         assert load_deployment_plan(p).max_num_seqs == 64
 
     def test_plan_unknown_field_rejected(self):
-        """回归: DeploymentPlan 是唯一未设 extra=forbid 的外部输入模型.
+        """Regression: DeploymentPlan was the only external input model without
+        extra=forbid.
 
-        reconcile 读取的是外部提供的 deployment_plan.yaml，字段名拼写偏差此前会被
-        静默忽略并回退到默认值（如 ``prefill_chunk`` → prefill_chunk_size 落回
-        2048），运维以为改了配置实则用的是默认参数——与 SLO/cluster/profile/
-        telemetry/backend 等所有兄弟模型的「加载期拒绝未知字段」口径不一致。
+        reconcile reads an externally provided deployment_plan.yaml; field-name typos
+        were previously silently ignored with defaults falling back (e.g.
+        ``prefill_chunk`` -> prefill_chunk_size reverting to 2048), so operators
+        believed they changed the config while defaults were actually in effect —
+        inconsistent with the "reject unknown fields at load time" policy of all
+        sibling models (SLO/cluster/profile/telemetry/backend).
         """
         from autopilot.models import DeploymentPlan
 
@@ -1592,7 +1650,7 @@ class TestDeploymentPlanDtypes:
                 max_num_batched_tokens=8192,
                 enable_prefix_cache=False,
                 enable_chunked_prefill=False,
-                prefill_chunk=8192,  # 拼写偏差（应为 prefill_chunk_size）
+                prefill_chunk=8192,  # typo (should be prefill_chunk_size)
             )
 
     @pytest.mark.parametrize(
@@ -1607,12 +1665,14 @@ class TestDeploymentPlanDtypes:
     )
     @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
     def test_non_finite_metric_rejected(self, field, bad):
-        """回归: plan 的估算值出现 NaN/Inf 必须在加载期拒绝.
+        """Regression: NaN/Inf in the plan estimated values must be rejected at load time.
 
-        reconcile 直接按这些字段做大小比较：estimated_capacity_headroom=.nan
-        会让「> 0」恒为假，缩容时跳过容量余量塌陷投影（与 minimum_capacity_headroom
-        约束相矛盾的沉默）；.inf 则会让成本/余量结论与报告数值全部失真。此前
-        DeploymentPlan 是唯一未禁止非有限数值的输入模型，.nan 可从 YAML 静默读入。
+        reconcile compares these fields directly: estimated_capacity_headroom=.nan
+        makes "> 0" always false, skipping the capacity-headroom-collapse projection
+        during scale-down (a silence contradicting the minimum_capacity_headroom
+        constraint); .inf distorts all cost/headroom conclusions and report numbers.
+        Previously DeploymentPlan was the only input model not forbidding non-finite
+        values, and .nan could be read in silently from YAML.
         """
         with pytest.raises(ValidationError):
             self._plan(**{field: bad})
@@ -1635,15 +1695,18 @@ class TestDeploymentPlanDtypes:
         ],
     )
     def test_out_of_range_metric_rejected(self, field, bad):
-        """回归: 负成本/负延迟/越界余量/越界置信度必须在加载期拒绝.
+        """Regression: negative cost/latency, out-of-range headroom/confidence must be
+        rejected at load time.
 
-        这些字段此前只禁止 NaN/Inf，仍接受物理上不可能的取值：
-        ``estimated_hourly_cost: -500`` 让 plan 报告打印「$-500.00」「月成本
-        $-360000」，且触发「成本未知（单价为 0）」的分支给出与负成本矛盾的说明；
-        ``estimated_memory_headroom: 1.5`` 让 reconcile 的占用估算
-        ``1 - headroom`` 变成负数（-50%），峰值显存超过单卡容量也判不出 TP
-        减半会 OOM；``confidence: 1.5`` 让 CLI/报告显示「置信度 1.50（exact）」。
-        与 TelemetryRecord 的利用率/错误率 [0,1] 边界保持同一口径。
+        These fields previously only forbade NaN/Inf and still accepted physically
+        impossible values: ``estimated_hourly_cost: -500`` made the plan report print
+        "$-500.00" and "monthly cost $-360000", and triggered the "cost unknown
+        (unit price is 0)" branch with an explanation contradicting the negative cost;
+        ``estimated_memory_headroom: 1.5`` made reconcile usage estimate
+        ``1 - headroom`` negative (-50%), failing to detect that halving TP would OOM
+        even when peak memory exceeded per-card capacity; ``confidence: 1.5`` made
+        the CLI/report show "confidence 1.50 (exact)". Keep the same policy as
+        TelemetryRecord [0,1] bounds for utilization/error rate.
         """
         with pytest.raises(ValidationError):
             self._plan(**{field: bad})
@@ -1666,15 +1729,16 @@ class TestDeploymentPlanDtypes:
         ],
     )
     def test_metric_boundary_values_accepted(self, field, ok):
-        """对照: 边界值（0、1）均为合法取值，不得误拒.
+        """Control: boundary values (0, 1) are all legal and must not be wrongly rejected.
 
-        旧 plan 文件缺省字段落回 0.0、精确匹配的置信度是 1.0、容量刚好打平的
-        余量是 0.0，这些都是合法输入。
+        Missing fields in old plan files fall back to 0.0, an exact match confidence
+        is 1.0, and headroom when capacity exactly breaks even is 0.0 — all valid
+        inputs.
         """
         assert getattr(self._plan(**{field: ok}), field) == ok
 
     def test_reconcile_load_rejects_negative_cost_and_over_confident(self, tmp_path):
-        """回归: plan 文件里的负成本 / 越界置信度应加载期报错."""
+        """Regression: negative cost / out-of-range confidence in a plan file must error at load time."""
         from autopilot.loader import InputLoadError, load_deployment_plan
 
         base = (
@@ -1690,7 +1754,7 @@ class TestDeploymentPlanDtypes:
         p.write_text(base + "confidence: 1.5\n")
         with pytest.raises(InputLoadError, match="confidence"):
             load_deployment_plan(p)
-        # 对照: 合法范围内的成本与置信度正常加载
+        # control: cost and confidence within legal range load normally
         p.write_text(
             base + "estimated_hourly_cost: 14.0\nconfidence: 1.0\n"
             "estimated_memory_headroom: 0.75\n"
@@ -1701,7 +1765,7 @@ class TestDeploymentPlanDtypes:
         assert plan.estimated_memory_headroom == 0.75
 
     def test_reconcile_load_rejects_nan_headroom(self, tmp_path):
-        """回归: plan 文件里的 estimated_capacity_headroom: .nan 应加载期报错."""
+        """Regression: estimated_capacity_headroom: .nan in a plan file must error at load time."""
         from autopilot.loader import InputLoadError, load_deployment_plan
 
         p = tmp_path / "plan.yaml"
@@ -1714,7 +1778,7 @@ class TestDeploymentPlanDtypes:
         )
         with pytest.raises(InputLoadError, match="estimated_capacity_headroom"):
             load_deployment_plan(p)
-        # 对照: 有限数值同样可正常加载
+        # control: finite values also load normally
         p.write_text(
             "gpu_pool: p\ngpu_type: H800-80GB\nbackend: vllm\nreplicas: 2\n"
             "tensor_parallel: 1\npipeline_parallel: 1\nprecision: bf16\n"
@@ -1725,7 +1789,7 @@ class TestDeploymentPlanDtypes:
         assert load_deployment_plan(p).estimated_capacity_headroom == 0.25
 
     def test_reconcile_load_rejects_typo_prefill_chunk(self, tmp_path):
-        """回归: plan 文件里 prefill_chunk_size 写错不应静默回退到默认 2048."""
+        """Regression: a misspelled prefill_chunk_size in a plan file must not silently fall back to the default 2048."""
         from autopilot.loader import load_deployment_plan
 
         p = tmp_path / "plan.yaml"
@@ -1734,13 +1798,13 @@ class TestDeploymentPlanDtypes:
             "tensor_parallel: 1\npipeline_parallel: 1\nprecision: bf16\n"
             "kv_cache_dtype: auto\nmax_num_seqs: 64\nmax_num_batched_tokens: 8192\n"
             "enable_prefix_cache: false\nenable_chunked_prefill: true\n"
-            "prefill_chunk: 8192\n"  # 拼写偏差（应为 prefill_chunk_size）
+            "prefill_chunk: 8192\n"  # typo (should be prefill_chunk_size)
         )
-        with pytest.raises(InputLoadError, match="prefill_chunk: 不支持的字段"):
+        with pytest.raises(InputLoadError, match="prefill_chunk: unsupported field"):
             load_deployment_plan(p)
 
     def test_reconcile_load_accepts_slo_snapshot_extras(self, tmp_path):
-        """对照: plan 文件携带 slo_snapshot 附加键时仍应正常加载（被显式剔除）."""
+        """Control: a plan file carrying the extra slo_snapshot key must still load normally (it is explicitly stripped)."""
         from autopilot.loader import load_deployment_plan
 
         p = tmp_path / "plan.yaml"
@@ -1753,15 +1817,18 @@ class TestDeploymentPlanDtypes:
             "  constraints: {p95_ttft_ms: 800, p95_itl_ms: 45}\n"
         )
         plan = load_deployment_plan(p)
-        assert plan.prefill_chunk_size == 2048  # 默认值，未受影响
+        assert plan.prefill_chunk_size == 2048  # default value, unaffected
 
 
 class TestP99E2EReservedField:
-    """p99_e2e_ms 保留字段：随 SLO 加载并透传到快照，但不参与硬约束.
+    """The p99_e2e_ms reserved field: loaded with the SLO and passed through to the
+    snapshot, but not part of hard constraints.
 
-    回归背景: 该字段被接受但评分器不使用，此前仅 slo.py 内联注释声明，
-    README/docs 未披露（docs/key-considerations.md §6 现已声明）。
-    本测试锁定「加载透传 + 快照携带」的行为，防止未来静默变更。
+    Regression context: the field is accepted but unused by the scorer; previously
+    it was declared only in an inline comment in slo.py and undisclosed in
+    README/docs (now declared in docs/key-considerations.md §6).
+    This test locks in the "load passthrough + snapshot carries" behavior to prevent
+    future silent changes.
     """
 
     def _slo_with(self, constraints_yaml: str, tmp_path):
@@ -1785,7 +1852,7 @@ class TestP99E2EReservedField:
 
 
 class TestTelemetryRecordBounds:
-    """Telemetry 记录数值边界."""
+    """Telemetry record numeric boundaries."""
 
     @pytest.mark.parametrize(
         "over",
@@ -1801,7 +1868,7 @@ class TestTelemetryRecordBounds:
         ],
     )
     def test_out_of_range_rejected(self, tmp_path, over):
-        """回归: 越界遥测值会污染阈值判断，应在加载期拒绝."""
+        """Regression: out-of-range telemetry values poison threshold decisions; must be rejected at load time."""
         import json
 
         base = {
@@ -1816,7 +1883,7 @@ class TestTelemetryRecordBounds:
         p = tmp_path / "telemetry.jsonl"
         p.write_text(json.dumps(base) + "\n")
         field = next(iter(over))
-        with pytest.raises(InputLoadError, match=f"{field}: 应"):
+        with pytest.raises(InputLoadError, match=f"{field}: should"):
             load_telemetry(p)
 
     def test_valid_record_accepted(self, tmp_path):
@@ -1829,7 +1896,7 @@ class TestTelemetryRecordBounds:
         assert len(load_telemetry(p)) == 1
 
     def test_out_of_range_rejected_via_cli(self, tmp_path):
-        """回归: CLI 收到越界遥测时应给出清晰错误而非 traceback."""
+        """Regression: the CLI receiving out-of-range telemetry must give a clear error, not a traceback."""
         from click.testing import CliRunner
 
         from autopilot.cli import main
@@ -1865,16 +1932,17 @@ class TestTelemetryRecordBounds:
 
 
 class TestFieldValidationErrorMessage:
-    """回归: 字段校验失败的报错要能定位（文件 + JSONL 行号）且不夹 pydantic 原文."""
+    """Regression: field-validation-failure errors must be locatable (file + JSONL line number) and must not embed pydantic raw text."""
 
     def test_telemetry_error_carries_path_and_lineno(self, tmp_path):
-        """回归: 字段校验失败必须指出文件与第几条记录.
+        """Regression: field validation failures must identify the file and which record.
 
-        此前 ``ValidationError`` 直接冒到 CLI，输出形如
+        Previously ``ValidationError`` bubbled straight to the CLI with output like
         ``1 validation error for TelemetryRecord ... Field required
         [type=missing, input_value={...}] For further information visit
-        https://errors.pydantic.dev/...``：没有文件名、没有行号，一份上千行的
-        telemetry 里根本无从定位，还夹着对运维无意义的 pydantic 文档链接。
+        https://errors.pydantic.dev/...``: no file name, no line number, impossible
+        to locate within a thousand-line telemetry file, plus a pydantic docs link
+        that is meaningless to operators.
         """
         p = tmp_path / "telemetry.jsonl"
         p.write_text(
@@ -1891,7 +1959,7 @@ class TestFieldValidationErrorMessage:
             load_telemetry(p)
         msg = str(excinfo.value)
         assert f"{p}:3:" in msg
-        assert "缺少必填字段" in msg
+        assert "missing required field" in msg
         assert "errors.pydantic.dev" not in msg
 
     def test_traffic_error_carries_path_and_lineno(self, tmp_path):
@@ -1908,13 +1976,15 @@ class TestFieldValidationErrorMessage:
         assert f"{p}:2:" in str(excinfo.value)
 
     def test_model_yaml_quality_retention_is_rejected_loudly(self, tmp_path):
-        """回归: model.yaml 里的 minimum_quality_retention 曾被静默忽略.
+        """Regression: minimum_quality_retention in model.yaml used to be silently ignored.
 
-        ModelSpec 曾保留一个同名但无人读取的字段（注释自称「保留字段」），三个示例
-        model.yaml 也都写着它：用户在 model.yaml 里改 0.99 完全不生效，真正生效的是
-        slo.yaml 的 constraints.minimum_quality_retention（scenario_3 是 0.98）。
-        质量保持率属于业务约束，只能有一处配置；现在该字段已删除，写法会在加载期
-        以「不支持的字段」报错，并指回 slo.yaml。
+        ModelSpec once kept a same-named field nobody read (its comment called itself
+        a "reserved field") and all three example model.yaml files wrote it: changing
+        0.99 in model.yaml had no effect at all; what actually took effect was
+        slo.yaml constraints.minimum_quality_retention (0.98 in scenario_3). Quality
+        retention is a business constraint and must have exactly one place to be
+        configured; the field is now removed and writing it errors at load time as an
+        "unsupported field", pointing back to slo.yaml.
         """
         from autopilot.loader import load_model_spec
 
@@ -1931,17 +2001,19 @@ class TestFieldValidationErrorMessage:
             "minimum_quality_retention: 0.99\n",
             encoding="utf-8",
         )
-        with pytest.raises(InputLoadError, match="minimum_quality_retention: 不支持的字段"):
+        with pytest.raises(InputLoadError, match="minimum_quality_retention: unsupported field"):
             load_model_spec(p)
 
     def test_backends_yaml_default_args_is_rejected_loudly(self, tmp_path):
-        """回归: backends.yaml 里的 default_args 曾被静默丢弃.
+        """Regression: default_args in backends.yaml used to be silently dropped.
 
-        BackendSpec 曾保留 default_args 字段（注释称「后端默认启动参数」），三个示例
-        backends.yaml 与 docs 示例也都写着它：用户设置 disable-log-requests: true
-        这类真实 flag 后，AutoPilot 既不生成启动命令、也不在产物里留痕、更不告警。
-        配置项不能承诺一个永远不会被执行的行为；该字段已删除，写法会在加载期以
-        「不支持的字段」报错。
+        BackendSpec once kept a default_args field (its comment called it "backend
+        default launch arguments") and all three example backends.yaml files plus the
+        docs examples wrote it: after a user set a real flag like
+        disable-log-requests: true, AutoPilot neither generated a launch command,
+        nor recorded it in artifacts, nor warned. A config option must not promise a
+        behavior that never executes; the field is now removed and writing it errors
+        at load time as an "unsupported field".
         """
         from autopilot.loader import load_backends
 
@@ -1958,17 +2030,19 @@ class TestFieldValidationErrorMessage:
             "      disable-log-requests: true\n",
             encoding="utf-8",
         )
-        with pytest.raises(InputLoadError, match="default_args: 不支持的字段"):
+        with pytest.raises(InputLoadError, match="default_args: unsupported field"):
             load_backends(p)
 
     def test_model_yaml_unsupported_architecture_is_rejected(self, tmp_path):
-        """回归: model.yaml 的 architecture 曾被静默忽略.
+        """Regression: architecture in model.yaml used to be silently ignored.
 
-        ModelSpec.architecture 是自由字符串、无任何读取点：把它改成 moe 或
-        encoder_decoder，plan 产物与 decoder_only 逐字节相同（零告警），因为
-        KV cache 与权重估算全部按 decoder-only 公式硬编码。架构决定这两项估算
-        是否成立，写了个自动化系统不认识的值必须报错，而不是给出一份看似正常的
-        方案。现在只接受已建模的 decoder_only。
+        ModelSpec.architecture was a free string with no read points: changing it to
+        moe or encoder_decoder produced plan artifacts byte-identical to decoder_only
+        (zero warnings), because KV cache and weight estimation were hardcoded to the
+        decoder-only formulas. Architecture determines whether those two estimates
+        hold, so writing a value the automation does not understand must error rather
+        than produce a seemingly normal plan. Now only the modeled decoder_only is
+        accepted.
         """
         from autopilot.loader import load_model_spec
 
@@ -1985,16 +2059,18 @@ class TestFieldValidationErrorMessage:
             "max_model_len: 8192\n",
             encoding="utf-8",
         )
-        with pytest.raises(InputLoadError, match="不支持的架构: moe"):
+        with pytest.raises(InputLoadError, match="unsupported architecture: moe"):
             load_model_spec(p)
 
     def test_backends_yaml_unknown_feature_key_is_rejected(self, tmp_path):
-        """回归: features 键拼写偏差会静默关闭对应能力.
+        """Regression: a features key typo silently disables the corresponding capability.
 
-        候选生成器用 features.get("prefix_cache", False) 判定能力，把键写成
-        prefix_cach 既不报错也不告警，方案里直接少了前缀缓存（实测
-        enable_prefix_cache 由 true 变 false，理由写成「当前后端未声明支持」）。
-        因此 features 只允许候选生成器真正读取的键。
+        The candidate generator decides capability via features.get("prefix_cache",
+        False); writing the key as prefix_cach neither errors nor warns, and the plan
+        simply loses prefix caching (in practice enable_prefix_cache went from true
+        to false, with the reason stated as "the current backend does not declare
+        support"). Therefore features may only contain keys the candidate generator
+        actually reads.
         """
         from autopilot.loader import load_backends
 
@@ -2009,15 +2085,16 @@ class TestFieldValidationErrorMessage:
             "      prefix_cach: true\n",
             encoding="utf-8",
         )
-        with pytest.raises(InputLoadError, match="不支持的 feature: \\['prefix_cach'\\]"):
+        with pytest.raises(InputLoadError, match="unsupported feature: \\['prefix_cach'\\]"):
             load_backends(p)
 
     def test_backends_yaml_unread_feature_key_is_rejected(self, tmp_path):
-        """回归: cuda_graph 这类从未被读取的 feature 是空承诺.
+        """Regression: a feature like cuda_graph that is never read is an empty promise.
 
-        三个示例 backends.yaml 都写着 cuda_graph: true，但代码里没有任何读取点
-        （估算无条件包含 CUDA graph 开销），写 false 也不会改变任何估算。
-        这类键已从示例与文档中删除，写进 backends.yaml 会在加载期报错。
+        All three example backends.yaml files write cuda_graph: true, but the code has
+        no read point (estimation unconditionally includes CUDA graph overhead), and
+        writing false changes no estimate. Such keys have been removed from examples
+        and docs; writing them into backends.yaml errors at load time.
         """
         from autopilot.loader import load_backends
 
@@ -2033,17 +2110,19 @@ class TestFieldValidationErrorMessage:
             "      cuda_graph: true\n",
             encoding="utf-8",
         )
-        with pytest.raises(InputLoadError, match="不支持的 feature: \\['cuda_graph'\\]"):
+        with pytest.raises(InputLoadError, match="unsupported feature: \\['cuda_graph'\\]"):
             load_backends(p)
 
     def test_docs_plan_backends_example_loads(self, tmp_path):
-        """回归: docs/plan.md §7.1 的后端示例照抄进去会直接跑不起来.
+        """Regression: copying the backend example from docs/plan.md §7.1 verbatim would
+        not run at all.
 
-        文档把这段 yaml 当作「能力配置驱动」的范例，但示例里写着
-        speculative_decoding: false——features 只允许候选生成器真正读取的键，
-        照抄示例会得到「不支持的 feature: ['speculative_decoding']」，一句规划
-        都跑不出来。这里直接从文档抽出 backends 代码块喂给 load_backends，
-        示例再漂移就会失败。
+        The docs present that yaml block as a "capability-configuration-driven"
+        example, but it writes speculative_decoding: false — features only allows
+        keys the candidate generator actually reads, so copying the example yields
+        "unsupported feature: ['speculative_decoding']" and not even one planning run.
+        This test extracts the backends code block straight from the docs and feeds it
+        to load_backends, so any future example drift fails here.
         """
         from autopilot.loader import load_backends
 
@@ -2055,7 +2134,7 @@ class TestFieldValidationErrorMessage:
             for block in re.findall(r"```yaml\n(.*?)```", doc, re.S)
             if block.lstrip().startswith("backends:")
         ]
-        assert examples, "docs/plan.md 缺少 backends 示例"
+        assert examples, "docs/plan.md is missing the backends example"
 
         p = tmp_path / "backends.yaml"
         p.write_text(examples[0], encoding="utf-8")
@@ -2065,7 +2144,7 @@ class TestFieldValidationErrorMessage:
             assert {"prefix_cache", "chunked_prefill"} <= set(spec.features)
 
     def test_many_field_errors_are_truncated(self, tmp_path):
-        """回归: 一次报出十几条 pydantic 错误会淹没有效信息，最多列 3 条."""
+        """Regression: dumping a dozen pydantic errors at once drowns the useful information; at most 3 are listed."""
         from autopilot.loader import load_model_spec
 
         p = tmp_path / "model.yaml"
@@ -2073,11 +2152,11 @@ class TestFieldValidationErrorMessage:
         with pytest.raises(InputLoadError) as excinfo:
             load_model_spec(p)
         msg = str(excinfo.value)
-        assert "（共 7 处字段错误）" in msg
-        assert msg.count("缺少必填字段") == 3
+        assert "(7 field errors in total)" in msg
+        assert msg.count("missing required field") == 3
 
     def test_yaml_error_has_no_lineno_suffix(self, tmp_path):
-        """对照: YAML 配置是单文档，路径后不应出现 ``:None`` 之类的行号片段."""
+        """Control: a YAML config is a single document, so no ``:None``-style line fragment may appear after the path."""
         from autopilot.loader import load_model_spec
 
         p = tmp_path / "model.yaml"
@@ -2089,10 +2168,11 @@ class TestFieldValidationErrorMessage:
         assert f"{p}: parameter_count" in msg
 
     def test_range_violation_is_localized_with_bound(self, tmp_path):
-        """回归: 越界要译成中文并带上边界值（此前只有英文原文）.
+        """Regression: out-of-range errors must be localized with the boundary value
+        included (previously only the English original).
 
-        只报 ``Input should be less than or equal to 1`` 时，中文报错里夹着英文，
-        且看不出「到底该压到多少以内」以外的上下文。
+        Reporting only ``Input should be less than or equal to 1`` left English mixed
+        into the message with no context beyond "how low it must be pushed".
         """
         from autopilot.loader import load_telemetry
 
@@ -2106,11 +2186,11 @@ class TestFieldValidationErrorMessage:
         with pytest.raises(InputLoadError) as excinfo:
             load_telemetry(p)
         msg = str(excinfo.value)
-        assert "gpu_utilization: 应小于等于 1.0" in msg
+        assert "gpu_utilization: should be less than or equal to 1.0" in msg
         assert "Input should be" not in msg
 
     def test_type_error_is_localized(self, tmp_path):
-        """回归: 类型错误译成中文（此前是 int_parsing 的英文长句）."""
+        """Regression: type errors are localized (previously the long English int_parsing sentence)."""
         from autopilot.loader import load_traffic
 
         p = tmp_path / "traffic.jsonl"
@@ -2121,11 +2201,11 @@ class TestFieldValidationErrorMessage:
         with pytest.raises(InputLoadError) as excinfo:
             load_traffic(p)
         msg = str(excinfo.value)
-        assert "input_tokens: 应为整数（无法解析）" in msg
+        assert "input_tokens: expected an integer (unparseable)" in msg
         assert "Input should be" not in msg
 
     def test_enum_error_is_localized(self, tmp_path):
-        """回归: 枚举取值错误保留合法值清单，但把说明译成中文."""
+        """Regression: enum value errors keep the list of legal values, but the explanation is localized."""
         from autopilot.loader import load_traffic
 
         p = tmp_path / "traffic.jsonl"
@@ -2137,10 +2217,10 @@ class TestFieldValidationErrorMessage:
         with pytest.raises(InputLoadError) as excinfo:
             load_traffic(p)
         msg = str(excinfo.value)
-        assert "priority: 取值必须是 'interactive', 'batch' or 'background' 之一" in msg
+        assert "priority: value must be one of 'interactive', 'batch' or 'background'" in msg
 
     def test_custom_validator_message_has_no_value_error_prefix(self, tmp_path):
-        """回归: 自定义校验器的中文原因不该被 pydantic 的 ``Value error, `` 包着."""
+        """Regression: the custom validator reason must not be wrapped in pydantic ``Value error, `` prefix."""
         from autopilot.loader import load_telemetry
 
         p = tmp_path / "telemetry.jsonl"
@@ -2153,11 +2233,11 @@ class TestFieldValidationErrorMessage:
         with pytest.raises(InputLoadError) as excinfo:
             load_telemetry(p)
         msg = str(excinfo.value)
-        assert "时间戳不是合法的 ISO 8601 时间" in msg
+        assert "timestamp is not a valid ISO 8601 time" in msg
         assert "Value error" not in msg
 
     def test_backends_error_carries_path(self, tmp_path):
-        """回归: 后端配置校验失败同样要有文件名与中文原因，不能裸抛 ValidationError."""
+        """Regression: backend config validation failures must also carry the file name and a localized reason, not raise a bare ValidationError."""
         from autopilot.loader import load_backends
 
         p = tmp_path / "backends.yaml"
@@ -2177,7 +2257,7 @@ class TestFieldValidationErrorMessage:
         assert "Input should be" not in msg
 
     def test_unmapped_error_type_keeps_original_message(self):
-        """对照: 未收录的错误类型保留 pydantic 原文，不会被吞成空串."""
+        """Control: error types without a template keep pydantic original text and are not swallowed into an empty string."""
         from autopilot.loader import _translate_error
 
         assert (
@@ -2186,21 +2266,24 @@ class TestFieldValidationErrorMessage:
         )
 
     def test_ctx_view_tolerates_missing_placeholder(self):
-        """对照: 模板里的占位符在 ctx 缺失时渲染为空串，不让报错路径自己崩掉."""
+        """Control: template placeholders render as empty strings when ctx is missing, so the error path itself never crashes."""
         from autopilot.loader import _CtxView
 
         assert _CtxView({"ge": 0})["lt"] == ""
 
 
 class TestBooleanNotCoercedToNumbers:
-    """回归: YAML/JSON 布尔值不得被宽松模式悄悄当成 0/1 数值.
+    """Regression: YAML/JSON booleans must not be silently coerced to 0/1 numbers by
+    lax mode.
 
-    Python 中 ``bool`` 是 ``int`` 子类，Pydantic 宽松模式把 ``true`` 转成
-    ``1``/``1.0``、``false`` 转成 ``0``/``0.0``。这会让 telemetry 的
-    ``error_rate: true`` 变成 100% 错误率、``oom_count: true`` 变成 1 次 OOM、
-    ``queue_depth: false`` 变成 0，直接污染阈值判断并触发/抑制 reconcile 动作；
-    plan 的 ``replicas: true`` 被读成单副本。这些值在 schema 上非法，应在
-    所有输入模型边界拒绝，而真正的布尔字段（enable_prefix_cache 等）不受影响。
+    In Python ``bool`` is an ``int`` subclass and Pydantic lax mode converts
+    ``true`` to ``1``/``1.0`` and ``false`` to ``0``/``0.0``. That turns telemetry
+    ``error_rate: true`` into a 100% error rate, ``oom_count: true`` into 1 OOM and
+    ``queue_depth: false`` into 0, directly poisoning threshold decisions and
+    triggering/suppressing reconcile actions; plan ``replicas: true`` is read as a
+    single replica. These values are schema-illegal and must be rejected at every
+    input model boundary, while genuine boolean fields (enable_prefix_cache etc.)
+    are unaffected.
     """
 
     def _telemetry_row(self, **kw):
@@ -2236,9 +2319,9 @@ class TestBooleanNotCoercedToNumbers:
     ):
         p = tmp_path / "telemetry.jsonl"
         p.write_text(json.dumps(self._telemetry_row(**{field: bad})) + "\n")
-        with pytest.raises(InputLoadError, match=rf"{field}.*不接受布尔值"):
+        with pytest.raises(InputLoadError, match=rf"{field}.*boolean values are not accepted"):
             load_telemetry(p)
-        # 对照: 同一字段的合法数值（含边界 0 与 1）仍正常加载
+        # control: legal numeric values for the same field (including boundary 0 and 1) still load normally
         p.write_text(json.dumps(self._telemetry_row(**{field: good})) + "\n")
         assert getattr(load_telemetry(p)[0], field) == good
 
@@ -2259,7 +2342,7 @@ class TestBooleanNotCoercedToNumbers:
             ("gpu_pool_capacity", "gpu_pool_capacity: true\n"),
         ]:
             p = tmp_path / f"{field}.yaml"
-            # 用 true 覆盖原字段行（同名键重复会先被重复键校验拦住，故重写整份）
+            # overwrite the field line with true (a duplicate same-named key would be caught first by duplicate-key validation, so rewrite the whole file)
             rewritten = "\n".join(
                 line.rstrip("\n") if part.split(":")[0] == field else part
                 for part in base.strip().splitlines()
@@ -2267,9 +2350,9 @@ class TestBooleanNotCoercedToNumbers:
             if field not in base:
                 rewritten += "\n" + line.rstrip("\n")
             p.write_text(rewritten + "\n")
-            with pytest.raises(InputLoadError, match=rf"{field}.*不接受布尔值"):
+            with pytest.raises(InputLoadError, match=rf"{field}.*boolean values are not accepted"):
                 load_deployment_plan(p)
-        # 对照: 真正的布尔开关仍正常接受
+        # control: genuine boolean switches are still accepted normally
         p = tmp_path / "ok.yaml"
         p.write_text(base.replace("enable_prefix_cache: false", "enable_prefix_cache: true"))
         assert load_deployment_plan(p).enable_prefix_cache is True
@@ -2283,7 +2366,7 @@ class TestBooleanNotCoercedToNumbers:
             "objective:\n  primary: minimize_hourly_cost\n"
             "  secondary: maximize_goodput\nconstraints:\n  maximum_gpu_count: true\n"
         )
-        with pytest.raises(InputLoadError, match="maximum_gpu_count.*不接受布尔值"):
+        with pytest.raises(InputLoadError, match="maximum_gpu_count.*boolean values are not accepted"):
             load_slo(slo)
         assert SloConstraints(maximum_gpu_count=4).maximum_gpu_count == 4
 
@@ -2292,17 +2375,17 @@ class TestBooleanNotCoercedToNumbers:
             "gpu_pools:\n  - id: p\n    gpu_type: H800-80GB\n    count: true\n"
             "    memory_gb: 80\n    topology: nvlink\n    hourly_cost_per_gpu: 2\n"
         )
-        with pytest.raises(InputLoadError, match="count.*不接受布尔值"):
+        with pytest.raises(InputLoadError, match="count.*boolean values are not accepted"):
             load_cluster(cluster)
 
         traffic = tmp_path / "traffic.jsonl"
         traffic.write_text(
             '{"timestamp_ms": 0, "input_tokens": true, "output_tokens": 1}\n'
         )
-        with pytest.raises(InputLoadError, match="input_tokens.*不接受布尔值"):
+        with pytest.raises(InputLoadError, match="input_tokens.*boolean values are not accepted"):
             load_traffic(traffic)
 
-        with pytest.raises(ValidationError, match="不接受布尔值"):
+        with pytest.raises(ValidationError, match="boolean values are not accepted"):
             RuntimeProfile(
                 gpu_type="H800-80GB",
                 backend="vllm",
@@ -2327,9 +2410,9 @@ class TestBooleanNotCoercedToNumbers:
         )
         p = tmp_path / "backends.yaml"
         p.write_text(base)
-        with pytest.raises(InputLoadError, match=r"tp_values.*不接受布尔值"):
+        with pytest.raises(InputLoadError, match=r"tp_values.*boolean values are not accepted"):
             load_backends(p)
-        # 对照: 列表中的合法整数与真正的 bool feature 仍正常加载
+        # control: legal integers in lists and genuine bool features still load normally
         p.write_text(base.replace("tp_values: [true]", "tp_values: [1]"))
         cfg = load_backends(p)
         assert cfg.backends["vllm"].tp_values == [1]
@@ -2350,19 +2433,19 @@ class TestBooleanNotCoercedToNumbers:
         p = tmp_path / "profiles.yaml"
         p.write_text(base)
         with pytest.raises(
-            InputLoadError, match=r"communication_penalty.*不接受布尔值"
+            InputLoadError, match=r"communication_penalty.*boolean values are not accepted"
         ):
             load_profiles(p)
-        # 对照: 合法浮点惩罚因子正常加载
+        # control: a legal float communication penalty loads normally
         p.write_text(base.replace("nvlink: true", "nvlink: 1.0"))
         assert load_profiles(p).profiles[0].communication_penalty["nvlink"] == 1.0
 
 
 class TestNaiveTimestamps:
-    """无时区后缀的时间戳按 UTC 处理."""
+    """Timestamps without a timezone suffix are treated as UTC."""
 
     def test_naive_timestamp_in_telemetry(self, tmp_path):
-        """回归: telemetry 无时区后缀时按 UTC 排序，不崩溃."""
+        """Regression: telemetry without a timezone suffix is sorted as UTC without crashing."""
         data = "\n".join(
             json.dumps(
                 {

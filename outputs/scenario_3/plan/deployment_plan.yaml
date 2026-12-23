@@ -21,13 +21,17 @@ planned_peak_rps: 0.25
 precision: fp8
 prefill_chunk_size: 1024
 rationale:
-  max_num_seqs: 预估并发过低（1.8），「并发 × 1.5」推导的批量不足下限 16（更小的并发上限会拖低单副本吞吐，不如换 TP/PP 或加卡），故取下限
-    16
-  pp: PP=1，模型规模在 TP 切分后单卡可容纳，无需流水线
-  precision: 使用 FP8 量化，显存减半且质量损失极小(~0.5%)
-  prefix_cache: 启用 Prefix Cache，流量 prefix 覆盖率 50.75%、复用率 98.52%，可显著减少重复 prefill 计算
-  tp: TP=4，将模型切分到 4 张 GPU，减少单卡显存压力；NVLink 互联支持大 TP 的高效通信；未选择更大 TP（如 TP=8）：其成本约为推荐的
-    2.0 倍，P95 TTFT 仅改善约 48ms，性价比不足
+  max_num_seqs: Estimated concurrency too low (1.8); the batch derived from "concurrency
+    x 1.5" falls below the floor 16 (a smaller concurrency cap drags down single-replica
+    throughput; switching TP/PP or adding GPUs is better), so the floor 16 is used
+  pp: 'PP=1: the model fits on a single GPU after TP sharding; no pipeline needed'
+  precision: 'FP8 quantization: halves memory with a negligible quality loss (~0.5%)'
+  prefix_cache: 'Prefix Cache enabled: traffic prefix coverage 50.75%, reuse rate
+    98.52%, significantly reduces repeated prefill compute'
+  tp: 'TP=4: the model is sharded across 4 GPUs, reducing per-GPU memory pressure;
+    NVLink interconnect supports efficient communication at large TP; A larger TP
+    was not chosen (e.g. TP=8): its cost is about 2.0x the recommendation, P95 TTFT
+    improves by only about 48ms, poor value for money'
 replicas: 1
 score: 0.8742492865497076
 slo_snapshot:

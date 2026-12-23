@@ -1,20 +1,24 @@
-"""Reconcile 产物的 Prometheus 文本格式导出.
+"""Prometheus text-format export of reconcile artifacts.
 
-竞品（Dynamo Planner / AIBrix / llm-d）都原生接入 Prometheus；AutoPilot 此前
-只有 actions.json / decision_log.md，每轮对账都要人工读 Markdown。本模块把
-analysis 摘要与建议动作转成标准 Prometheus text format（``metrics.txt``），
-可直接被 ``file_sd`` / node_exporter textfile collector 抓取。
+Competing products (Dynamo Planner / AIBrix / llm-d) integrate with Prometheus
+natively; AutoPilot previously only produced actions.json / decision_log.md,
+requiring a human to read Markdown after every reconcile cycle. This module
+converts the analysis summary and recommended actions into the standard
+Prometheus text format (``metrics.txt``), which can be scraped directly by
+``file_sd`` / the node_exporter textfile collector.
 
-只做忠实转译，不做任何新的判定：所有数值来自 reconcile 已产出的
-analysis 摘要，避免监控口径与决策口径漂移。
+It performs a faithful translation only, with no new judgments: every value
+comes from the analysis summary already produced by reconcile, preventing
+drift between the monitoring view and the decision view.
 """
 
 from collections.abc import Mapping
 
 from autopilot.models import ReconcileAction
 
-# 会写入 ``autopilot_signal_active`` 的分析信号键（单一来源，供测试对照）。
-# 数值型 pending_* 以「> 0」为激活；布尔/字典以真值为激活。
+# Analysis signal keys written into ``autopilot_signal_active`` (single source
+# of truth, for test comparison). Numeric pending_* keys are active when
+# "> 0"; booleans/dicts are active when truthy.
 SIGNAL_KEYS: tuple[str, ...] = (
     "kv_high_unactionable",
     "kv_dtype_quality_blocked",
@@ -38,21 +42,22 @@ SIGNAL_KEYS: tuple[str, ...] = (
 
 
 def _escape_label(value: str) -> str:
-    """转义 label 值中的反斜杠、双引号与换行（Prometheus text format 要求）."""
+    """Escape backslashes, double quotes and newlines in label values (required by Prometheus text format)."""
     return (
         value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
     )
 
 
 def _fmt_value(value: object) -> str:
-    """把数值渲染为 Prometheus 样本值（布尔/字符串拒绝，保持口径忠实）.
+    """Render a number as a Prometheus sample value (reject booleans/strings to stay faithful).
 
-    浮点统一量化到 12 位有效数字：Windows 窗口均值等聚合结果在
-    Python 3.11/3.12 下可能相差最后一位 ULP，全精度 repr 会让黄金样例
-    无意义漂移；12 位对监控精度远超需要。
+    Floats are uniformly quantized to 12 significant digits: aggregates such as
+    window means can differ in the last ULP between Python 3.11/3.12, and
+    full-precision repr would make golden samples drift meaninglessly; 12
+    digits far exceeds the precision monitoring needs.
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(f"非数值样本: {value!r}")
+        raise TypeError(f"Non-numeric sample: {value!r}")
     if isinstance(value, float):
         return repr(float(f"{value:.12g}"))
     return str(value)
@@ -85,7 +90,7 @@ def _stat_samples(
     stats: Mapping[str, object] | None,
     allowed: tuple[str, ...],
 ) -> None:
-    """输出 avg/max/min 这类按 stat 标签区分的多值指标；缺失键如实跳过."""
+    """Emit a multi-value metric distinguished by stat labels (avg/max/min etc.); skip missing keys faithfully."""
     _metric(lines, name, help_text, "gauge")
     if not stats:
         return
@@ -99,91 +104,93 @@ def generate_metrics(
     summary: Mapping[str, object],
     current_plan: Mapping[str, object],
 ) -> str:
-    """把 reconcile 的分析摘要与建议动作渲染为 Prometheus 文本格式.
+    """Render the reconcile analysis summary and recommended actions as Prometheus text format.
 
     Args:
-        actions: 本周期建议动作（可为空）。
-        summary: ``analyze_telemetry`` 产物 + 决策引擎补充的披露键。
-        current_plan: 当前部署方案 dict（用于暴露 replicas/TP/池容量等基线）。
+        actions: Recommended actions for this cycle (may be empty).
+        summary: Output of ``analyze_telemetry`` plus disclosure keys added by
+            the decision engine.
+        current_plan: Current deployment plan dict (used to expose baselines
+            such as replicas/TP/pool capacity).
     """
     lines: list[str] = []
 
-    _metric(lines, "autopilot_telemetry_windows", "参与判定的 telemetry 窗口数", "gauge")
+    _metric(lines, "autopilot_telemetry_windows", "Number of telemetry windows considered in the analysis", "gauge")
     _sample(lines, "autopilot_telemetry_windows", summary.get("windows", 0))
     current_window = summary.get("current_window")
     if current_window is not None:
-        _metric(lines, "autopilot_current_window", "本次对账所在窗口序号", "gauge")
+        _metric(lines, "autopilot_current_window", "Window index of this reconcile cycle", "gauge")
         _sample(lines, "autopilot_current_window", current_window)
 
     _stat_samples(
         lines,
         "autopilot_ttft_p95_ms",
-        "TTFT P95 毫秒（窗口聚合）",
+        "TTFT P95 in milliseconds (window aggregates)",
         summary.get("ttft"),  # type: ignore[arg-type]
         ("avg", "max", "min"),
     )
     _stat_samples(
         lines,
         "autopilot_itl_p95_ms",
-        "ITL P95 毫秒（窗口聚合）",
+        "ITL P95 in milliseconds (window aggregates)",
         summary.get("itl"),  # type: ignore[arg-type]
         ("avg", "max", "min"),
     )
     _stat_samples(
         lines,
         "autopilot_gpu_utilization",
-        "GPU 利用率（窗口聚合）",
+        "GPU utilization (window aggregates)",
         summary.get("gpu_utilization"),  # type: ignore[arg-type]
         ("avg", "max", "min"),
     )
     _stat_samples(
         lines,
         "autopilot_kv_cache_utilization",
-        "KV cache 利用率（窗口聚合）",
+        "KV cache utilization (window aggregates)",
         summary.get("kv_cache_utilization"),  # type: ignore[arg-type]
         ("avg", "max", "min"),
     )
     _stat_samples(
         lines,
         "autopilot_request_rate",
-        "请求速率 req/s（窗口聚合）",
+        "Request rate in req/s (window aggregates)",
         summary.get("request_rate"),  # type: ignore[arg-type]
         ("avg", "max"),
     )
     _stat_samples(
         lines,
         "autopilot_queue_depth",
-        "队列深度（窗口聚合）",
+        "Queue depth (window aggregates)",
         summary.get("queue_depth"),  # type: ignore[arg-type]
         ("avg", "max"),
     )
     _stat_samples(
         lines,
         "autopilot_error_rate",
-        "错误率（窗口聚合）",
+        "Error rate (window aggregates)",
         summary.get("errors"),  # type: ignore[arg-type]
         ("avg_error_rate", "max_error_rate"),
     )
 
     errors = summary.get("errors")
-    _metric(lines, "autopilot_oom_events_total", "本批窗口累计 OOM 次数", "counter")
+    _metric(lines, "autopilot_oom_events_total", "Total OOM events across this batch of windows", "counter")
     total_oom = errors.get("total_oom", 0) if isinstance(errors, Mapping) else 0
     _sample(lines, "autopilot_oom_events_total", total_oom)
 
-    _metric(lines, "autopilot_plan_replicas", "当前部署方案副本数", "gauge")
+    _metric(lines, "autopilot_plan_replicas", "Replica count of the current deployment plan", "gauge")
     _sample(lines, "autopilot_plan_replicas", current_plan.get("replicas", 0))
-    _metric(lines, "autopilot_plan_tensor_parallel", "当前部署方案 TP 度", "gauge")
+    _metric(lines, "autopilot_plan_tensor_parallel", "Tensor parallel degree of the current deployment plan", "gauge")
     _sample(lines, "autopilot_plan_tensor_parallel", current_plan.get("tensor_parallel", 1))
-    _metric(lines, "autopilot_plan_pipeline_parallel", "当前部署方案 PP 度", "gauge")
+    _metric(lines, "autopilot_plan_pipeline_parallel", "Pipeline parallel degree of the current deployment plan", "gauge")
     _sample(lines, "autopilot_plan_pipeline_parallel", current_plan.get("pipeline_parallel", 1))
     if current_plan.get("gpu_pool_capacity") is not None:
-        _metric(lines, "autopilot_plan_gpu_pool_capacity", "当前 GPU 池容量（卡）", "gauge")
+        _metric(lines, "autopilot_plan_gpu_pool_capacity", "Current GPU pool capacity (GPUs)", "gauge")
         _sample(lines, "autopilot_plan_gpu_pool_capacity", current_plan["gpu_pool_capacity"])
 
     _metric(
         lines,
         "autopilot_signal_active",
-        "处于激活状态的对账信号（1=激活；仅列出激活项）",
+        "Active reconcile signals (1=active; only active items are listed)",
         "gauge",
     )
     for key in SIGNAL_KEYS:
@@ -199,7 +206,7 @@ def generate_metrics(
         _metric(
             lines,
             "autopilot_load_beyond_plan_ratio",
-            "观测峰值速率相对规划峰值的倍数",
+            "Observed peak rate as a multiple of the planned peak rate",
             "gauge",
         )
         _sample(lines, "autopilot_load_beyond_plan_ratio", load_beyond["ratio"])
@@ -207,7 +214,7 @@ def generate_metrics(
     _metric(
         lines,
         "autopilot_reconcile_action_info",
-        "本周期建议动作（1 条样本 = 1 个动作；value 恒为 1）",
+        "Recommended actions for this cycle (1 sample = 1 action; value is always 1)",
         "gauge",
     )
     for action in actions:
@@ -230,7 +237,7 @@ def generate_metrics(
         _metric(
             lines,
             "autopilot_cooldown_state_ignored",
-            "跨周期冷却状态文件无法使用（冷却期本轮不生效）",
+            "Cross-cycle cooldown state file unusable (cooldown not in effect this cycle)",
             "gauge",
         )
         _sample(

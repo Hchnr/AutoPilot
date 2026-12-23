@@ -1,4 +1,4 @@
-"""数据模型层."""
+"""Data model layer."""
 
 from autopilot.models.backend import BackendsConfig, BackendSpec
 from autopilot.models.cluster import ClusterSpec, GpuPool

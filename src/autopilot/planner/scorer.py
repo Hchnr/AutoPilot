@@ -1,4 +1,4 @@
-"""方案评分与排序."""
+"""Plan scoring and ranking."""
 
 import logging
 import math
@@ -23,7 +23,7 @@ from autopilot.planner.diagnostics import CandidateDiagnostics
 
 logger = logging.getLogger(__name__)
 
-# 各优化目标的权重向量 (cost, headroom, latency, confidence)
+# Weight vector per optimization objective (cost, headroom, latency, confidence)
 OBJECTIVE_WEIGHTS: dict[str, tuple[float, float, float, float]] = {
     "minimize_hourly_cost": (0.5, 0.2, 0.2, 0.1),
     "maximize_goodput": (0.2, 0.3, 0.4, 0.1),
@@ -31,14 +31,14 @@ OBJECTIVE_WEIGHTS: dict[str, tuple[float, float, float, float]] = {
 
 
 def _weights_for(slo: SloConfig) -> tuple[float, float, float, float]:
-    """primary objective 对应的权重向量."""
+    """Weight vector corresponding to the primary objective."""
     return OBJECTIVE_WEIGHTS[slo.objective.primary]
 
 
 def _resolve_profile(
     plan: DeploymentPlan, profile_lookup: ProfileLookup, cluster: ClusterSpec
 ):
-    """一次解析 GPU 池与 profile，供延迟和余量估算复用."""
+    """Resolve the GPU pool and profile once for reuse by latency and headroom estimation."""
     gpu_pool = next((p for p in cluster.gpu_pools if p.id == plan.gpu_pool), None)
     if gpu_pool is None:
         return None, None
@@ -52,10 +52,11 @@ def _resolve_profile(
 
 
 def _within_limit(value: float, limit: float) -> bool:
-    """估算值是否不超过 SLO 上限（恰等于上限时的浮点误差视为达标）.
+    """Whether the estimate does not exceed the SLO limit (float noise when exactly equal to the limit is treated as compliant).
 
-    延迟由多个浮点因子连乘得到：如 ITL = 24ms × 1.35 = 32.400000000000006，
-    数学上恰好等于 32.4ms 的 SLO，严格 ``>`` 却会把唯一候选判为超限淘汰。
+    Latency is the product of several float factors: e.g. ITL = 24ms x 1.35 =
+    32.400000000000006, mathematically exactly the 32.4ms SLO, yet a strict
+    ``>`` would eliminate the only candidate.
     """
     if value <= limit:
         return True
@@ -63,7 +64,7 @@ def _within_limit(value: float, limit: float) -> bool:
 
 
 def _at_least(value: float, threshold: float) -> bool:
-    """估算值是否达到下限（恰等于下限时的浮点误差视为达标）."""
+    """Whether the estimate reaches the floor (float noise when exactly equal to the floor is treated as compliant)."""
     if value >= threshold:
         return True
     return math.isclose(value, threshold, rel_tol=1e-12, abs_tol=1e-9)
@@ -75,23 +76,30 @@ def _estimate_latency(
     gpu_pool,
     profile_result,
 ) -> tuple[float, float, float]:
-    """估算延迟 (p95_ttft_ms, p95_itl_ms, confidence).
+    """Estimate latency (p95_ttft_ms, p95_itl_ms, confidence).
 
-    与 profile 中的吞吐字段自洽：
-    - prefill 时间 = input_p90 / 最大 prefill 吞吐
-    - TTFT = base_ttft_ms（固定开销：排队 + 首 token）+ prefill 时间
+    Self-consistent with the throughput fields in the profile:
+    - prefill time = input_p90 / max prefill throughput
+    - TTFT = base_ttft_ms (fixed overhead: queueing + first token) + prefill time
 
-    `max_num_seqs` 是每副本的批次上限（候选生成阶段用它当每副本容量估算副本数），
-    因此并发必须区分「批内并发」与「排队轮次」：
-    - 批内并发 = min(每副本并发, max_num_seqs)，负载因子据此计算——
-      批次不会被撑到超过 max_num_seqs，批内退化到上限即饱和；
-    - 超出上限的请求不是被同时处理，而是等下一轮调度，即排队轮次
-      = ceil(每副本并发 / max_num_seqs)，只放大 TTFT（ITL 反映的是批内单步耗时）。
-    否则估算会宣称「每副本并发 45 > 批次上限 20」的方案 TTFT 仍在 SLO 内。
+    `max_num_seqs` is the per-replica batch limit (the generation stage uses it
+    as per-replica capacity when sizing replica counts), so concurrency must
+    distinguish "in-batch concurrency" from "queueing rounds":
+    - in-batch concurrency = min(per-replica concurrency, max_num_seqs); the
+      load factor is computed from it - the batch never grows past
+      max_num_seqs, it saturates at the limit;
+    - requests beyond the limit are not processed concurrently; they wait for
+      the next scheduling round, i.e. queueing rounds
+      = ceil(per-replica concurrency / max_num_seqs), which only inflates TTFT
+      (ITL reflects per-step in-batch time).
+    Otherwise the estimate would claim a plan with "per-replica concurrency 45
+    > batch limit 20" still has TTFT within the SLO.
 
-    并发本身取 `workload.peak_concurrency`（峰值负载口径，缺省回退到平均并发）：
-    SLO 覆盖峰值时刻的请求，而容量余量本来就按 peak_rps 估算；若延迟按平均并发
-    估算，突发流量（如 burst_ratio 7.9）下 TTFT 会被低估近一个数量级。
+    Concurrency itself uses `workload.peak_concurrency` (peak basis, falling
+    back to average concurrency): the SLO covers requests at peak times, and
+    capacity headroom is already estimated from peak_rps; if latency were
+    estimated from average concurrency, bursty traffic (e.g. burst_ratio 7.9)
+    would underestimate TTFT by nearly an order of magnitude.
     """
     if gpu_pool is None or profile_result is None:
         return 999999.0, 999999.0, 0.0
@@ -99,28 +107,35 @@ def _estimate_latency(
     profile = profile_result.profile
     confidence = profile_result.confidence
 
-    # 通信惩罚（RuntimeProfile 校验保证覆盖全部 Topology 枚举键，无需兜底常数）
+    # Communication penalty (RuntimeProfile validation guarantees coverage of
+    # every Topology enum key, no fallback constant needed)
     topology = gpu_pool.topology
     comm_penalty = profile.communication_penalty[topology]
 
-    # 每副本并发拆成「批内并发」与「排队轮次」，见 docstring。
-    # 并发按**峰值**负载取：SLO 是对每一个请求的承诺，峰值时刻的请求同样要满足；
-    # estimated_concurrency 是平均速率下的并发，突发流量下两者相差 burst_ratio 倍。
-    # 用平均并发会把突发场景的 TTFT 系统性低估，让「峰值必然超 SLO」的方案以
-    # 「在 SLO 内」被推荐——而同一份报告里的容量余量本来就按 peak_rps 算。
+    # Split per-replica concurrency into "in-batch" and "queueing rounds"; see
+    # docstring.
+    # Concurrency is taken at **peak** load: the SLO is a promise to every
+    # request, including those at peak times; estimated_concurrency is the
+    # concurrency at the average rate, differing from the peak by burst_ratio.
+    # Using average concurrency systematically underestimates TTFT under
+    # bursts, letting plans that "would inevitably exceed the SLO at peak" be
+    # recommended as "within SLO" - while capacity headroom in the same report
+    # is already computed from peak_rps.
     peak_concurrency = max(workload.peak_concurrency, workload.estimated_concurrency)
     concurrency_per_replica = peak_concurrency / max(plan.replicas, 1)
     batch_limit = max(plan.max_num_seqs, 1)
     in_batch_concurrency = min(concurrency_per_replica, batch_limit)
     load_factor = 1.0 + 0.1 * max(0, in_batch_concurrency - 10)
     raw_waves = concurrency_per_replica / batch_limit
-    # 并发恰好是批次上限整数倍时，浮点连除可能略向上偏（如 16.000000000000004 / 16），
-    # 直接 ceil 会把 1 轮算成 2 轮，TTFT 凭空翻倍并误判超 SLO。
+    # When concurrency is an exact integer multiple of the batch limit, float
+    # division can drift slightly upward (e.g. 16.000000000000004 / 16); a
+    # plain ceil would turn 1 round into 2, doubling TTFT and wrongly exceeding
+    # the SLO.
     if math.isclose(raw_waves, round(raw_waves), rel_tol=1e-12, abs_tol=1e-9):
         raw_waves = float(round(raw_waves))
     queue_waves = max(1, math.ceil(raw_waves))
 
-    # prefill 时间由 profile 吞吐反推（throughput 已含 TP 效率）
+    # prefill time derived from profile throughput (throughput already includes TP efficiency)
     prefill_tps = profile.maximum_prefill_tokens_per_second
     prefill_time_ms = (
         workload.input_tokens_p90 / prefill_tps * 1000.0 if prefill_tps > 0 else 0.0
@@ -130,7 +145,7 @@ def _estimate_latency(
         (profile.base_ttft_ms + prefill_time_ms) * comm_penalty * load_factor * queue_waves
     )
 
-    # ITL 估算: base_itl * comm_penalty * load_factor
+    # ITL estimate: base_itl * comm_penalty * load_factor
     estimated_itl = profile.base_itl_ms * comm_penalty * load_factor
 
     return estimated_ttft, estimated_itl, confidence
@@ -143,22 +158,30 @@ def _fit_replicas_to_latency(
     profile_result,
     constraints,
 ) -> tuple[DeploymentPlan, float, float, float] | None:
-    """按池与额度上限逐个加副本，返回「满足延迟 SLO 且副本数最小」的方案.
+    """Add replicas up to the pool/budget limits and return the smallest plan that satisfies the latency SLO.
 
-    副本数是候选生成阶段按 ``minimum_capacity_headroom`` 反推的（吞吐口径），
-    延迟只是评分阶段的事后过滤。于是当 SLO 实际由 TTFT 绑定时，工具不会再多用
-    一个副本去换延迟，而是把整条组合直接淘汰：
+    The replica count is back-derived at generation time from
+    ``minimum_capacity_headroom`` (throughput basis); latency is merely a
+    post-hoc filter at scoring. So when the SLO is actually TTFT-bound, the
+    tool would no longer add one replica to buy latency and instead eliminate
+    the whole combination:
 
-    - 池里还有卡、加一个副本就能满足 SLO，却报「无法生成任何可行部署方案」；
-    - 更荒谬的是放宽 ``minimum_capacity_headroom``（0.20 → 0.0，配置允许）反而
-      从「有方案」变成「无解」——余量目标越小，反推的副本数越少，延迟就越差。
-      实测 scenario_1 流量放大 20 倍、8 卡池：0.20 推荐 TP=1/8 副本（TTFT 770ms），
-      改成 0.0 后副本数降到 7、TTFT 864ms 超 800ms 的 SLO，工具判定全池无解，
-      而同一份配置的 8 副本就在池里可用。
+    - the pool still has GPUs, one more replica would satisfy the SLO, yet it
+      reports "cannot generate any feasible deployment plan";
+    - more absurdly, relaxing ``minimum_capacity_headroom`` (0.20 -> 0.0,
+      allowed by config) flips it from "a plan exists" to "no solution" - the
+      smaller the headroom target, the fewer replicas are back-derived and the
+      worse the latency. Observed with scenario_1 traffic scaled 20x on an
+      8-GPU pool: at 0.20 it recommended TP=1/8 replicas (TTFT 770ms); at 0.0
+      replicas dropped to 7 and TTFT 864ms exceeded the 800ms SLO, the tool
+      declared no solution for the whole pool - while 8 replicas in the same
+      config were available in the pool.
 
-    加副本同时改善 TTFT（每副本并发降低，排队轮次减少）与 ITL（批内负载因子），
-    因此这里统一按两条延迟约束判断。超过池可用卡数或 ``maximum_gpu_count`` 时
-    不再继续加，返回 ``None`` 表示这条组合确实满足不了。
+    Adding replicas improves TTFT (lower per-replica concurrency, fewer
+    queueing rounds) and ITL (in-batch load factor) together, so both latency
+    constraints are checked here. When the pool's available GPUs or
+    ``maximum_gpu_count`` is exceeded, stop adding and return ``None``: this
+    combination genuinely cannot satisfy the SLO.
     """
     gpus_per_replica = plan.tensor_parallel * plan.pipeline_parallel
     max_by_pool = (
@@ -179,7 +202,7 @@ def _fit_replicas_to_latency(
 
 
 def _compute_cost(plan: DeploymentPlan, cluster: ClusterSpec) -> float:
-    """计算每小时成本."""
+    """Compute the hourly cost."""
     gpu_pool = next((p for p in cluster.gpu_pools if p.id == plan.gpu_pool), None)
     if gpu_pool is None:
         return float("inf")
@@ -194,16 +217,16 @@ def _compute_capacity_headroom(
     gpu_pool,
     profile_result,
 ) -> float:
-    """计算容量余量（同时计入 prefill 与 decode 两个瓶颈）.
+    """Compute the capacity headroom (counting both the prefill and decode bottlenecks).
 
-    需求侧：
-    - decode 负载 = peak_rps × output_tokens_p50
-    - prefill 负载 = peak_rps × input_tokens_p90
-    供给侧：
-    - decode 能力 = maximum_decode_tokens_per_second × replicas
-    - prefill 能力 = maximum_prefill_tokens_per_second × replicas
+    Demand side:
+    - decode load = peak_rps x output_tokens_p50
+    - prefill load = peak_rps x input_tokens_p90
+    Supply side:
+    - decode capacity = maximum_decode_tokens_per_second x replicas
+    - prefill capacity = maximum_prefill_tokens_per_second x replicas
 
-    取两者中更紧的余量作为整体容量余量。
+    The tighter of the two headrooms is the overall capacity headroom.
     """
     if gpu_pool is None or profile_result is None:
         return 0.0
@@ -213,7 +236,7 @@ def _compute_capacity_headroom(
 
     decode_capacity = profile.maximum_decode_tokens_per_second * replicas
     prefill_capacity = profile.maximum_prefill_tokens_per_second * replicas
-    # 吞吐字段在 RuntimeProfile 上有 gt=0 校验，二者恒为正
+    # The throughput fields have gt=0 validation on RuntimeProfile, so both are always positive
 
     decode_demand = workload.peak_rps * workload.output_tokens_p50
     prefill_demand = workload.peak_rps * workload.input_tokens_p90
@@ -231,18 +254,21 @@ def score_and_rank(
     cluster: ClusterSpec,
     diagnostics: CandidateDiagnostics | None = None,
 ) -> list[DeploymentPlan]:
-    """对候选方案评分并排序.
+    """Score and rank the candidate plans.
 
-    评分维度:
-    1. SLO 满足度（硬约束，不满足则淘汰）
-    2. 成本效率
-    3. 吞吐余量
-    4. 置信度
+    Scoring dimensions:
+    1. SLO compliance (hard constraint; violations are eliminated)
+    2. Cost efficiency
+    3. Throughput headroom
+    4. Confidence
 
-    排序: 综合分降序 → 显存余量降序（同分时更安全者优先）
-    → secondary objective 打破残余平局。实际行为等价的候选会被去重。
+    Ranking: composite score descending -> memory headroom descending (with
+    equal scores, the safer plan first)
+    -> the secondary objective breaks any remaining tie. Behaviorally
+    equivalent candidates are deduplicated.
 
-    ``diagnostics`` 记录各类硬约束淘汰数，供「无可行方案」时给出瓶颈分布。
+    ``diagnostics`` records the elimination counts of each hard constraint, so
+    the bottleneck distribution can be reported on "no feasible plan".
     """
     scored: list[DeploymentPlan] = []
     constraints = slo.constraints
@@ -250,13 +276,15 @@ def score_and_rank(
     for plan in candidates:
         gpu_pool, profile_result = _resolve_profile(plan, profile_lookup, cluster)
 
-        # 估算延迟
+        # Estimate latency
         est_ttft, est_itl, confidence = _estimate_latency(
             plan, workload, gpu_pool, profile_result
         )
 
-        # 延迟超 SLO 时先试「加副本」（池/额度还有余量的话），而不是直接淘汰：
-        # 副本数是按容量余量目标反推的，延迟只是事后过滤，见 _fit_replicas_to_latency。
+        # When latency exceeds the SLO, first try "adding replicas" (if the
+        # pool/budget has slack) instead of eliminating outright: the replica
+        # count was back-derived from the capacity headroom target, and latency
+        # is only a post-hoc filter; see _fit_replicas_to_latency.
         upscaled_from: int | None = None
         if not _within_limit(
             est_ttft, constraints.p95_ttft_ms
@@ -273,12 +301,13 @@ def score_and_rank(
         plan.estimated_p95_itl_ms = est_itl
         plan.confidence = confidence
 
-        # 硬约束: SLO（无论置信度高低都必须满足，低置信度只降分不免检）
+        # Hard constraint: SLO (must hold regardless of confidence; low
+        # confidence only lowers the score, never waives the check)
         if not _within_limit(est_ttft, constraints.p95_ttft_ms):
             if diagnostics is not None:
                 diagnostics.rejected_ttft += 1
             logger.debug(
-                "方案淘汰(TTFT超SLO): pool=%s tp=%d ttft=%.0f>%.0f",
+                "Plan eliminated (TTFT over SLO): pool=%s tp=%d ttft=%.0f>%.0f",
                 plan.gpu_pool,
                 plan.tensor_parallel,
                 est_ttft,
@@ -289,7 +318,7 @@ def score_and_rank(
             if diagnostics is not None:
                 diagnostics.rejected_itl += 1
             logger.debug(
-                "方案淘汰(ITL超SLO): pool=%s tp=%d itl=%.0f>%.0f",
+                "Plan eliminated (ITL over SLO): pool=%s tp=%d itl=%.0f>%.0f",
                 plan.gpu_pool,
                 plan.tensor_parallel,
                 est_itl,
@@ -297,17 +326,17 @@ def score_and_rank(
             )
             continue
 
-        # 成本
+        # Cost
         hourly_cost = _compute_cost(plan, cluster)
         plan.estimated_hourly_cost = hourly_cost
 
-        # 容量余量
+        # Capacity headroom
         headroom = _compute_capacity_headroom(
             plan, workload, gpu_pool, profile_result
         )
         plan.estimated_capacity_headroom = headroom
 
-        # 显存余量（越高越安全，用于同分/近分排序打破平局）
+        # Memory headroom (higher is safer; used to break ties at equal/near-equal scores)
         gpu_memory_gb = gpu_pool.memory_gb if gpu_pool is not None else 0.0
         if gpu_memory_gb > 0:
             plan.estimated_memory_headroom = max(
@@ -317,12 +346,12 @@ def score_and_rank(
         else:
             plan.estimated_memory_headroom = 0.0
 
-        # 容量余量硬约束
+        # Capacity headroom hard constraint
         if not _at_least(headroom, constraints.minimum_capacity_headroom):
             if diagnostics is not None:
                 diagnostics.rejected_capacity += 1
             logger.debug(
-                "方案淘汰(容量余量不足): pool=%s tp=%d headroom=%.2f<%.2f",
+                "Plan eliminated (insufficient capacity headroom): pool=%s tp=%d headroom=%.2f<%.2f",
                 plan.gpu_pool,
                 plan.tensor_parallel,
                 headroom,
@@ -330,21 +359,22 @@ def score_and_rank(
             )
             continue
 
-        # 综合评分（越高越好）
-        # 归一化成本: 1 / (1 + cost)
+        # Composite score (higher is better)
+        # Normalized cost: 1 / (1 + cost)
         cost_score = 1.0 / (1.0 + hourly_cost / 100.0)
-        # 余量分
+        # Headroom score
         headroom_score = min(headroom, 1.0)
-        # 延迟裕度
+        # Latency margins
         ttft_margin = max(0, 1.0 - est_ttft / constraints.p95_ttft_ms)
         itl_margin = max(0, 1.0 - est_itl / constraints.p95_itl_ms)
         latency_score = (ttft_margin + itl_margin) / 2.0
 
-        # 权重仅由 primary objective 决定；secondary 不参与权重，仅用于同分排序
+        # Weights are determined only by the primary objective; secondary does
+        # not participate in weights, only in tie-breaking during sorting
         w_cost, w_head, w_lat, w_conf = _weights_for(slo)
 
         if workload.is_latency_sensitive:
-            # 延迟敏感负载：从成本权重里让渡 0.05 给延迟
+            # Latency-sensitive workload: shift 0.05 from cost weight to latency
             shift = min(0.05, w_cost)
             w_cost -= shift
             w_lat += shift
@@ -358,49 +388,56 @@ def score_and_rank(
 
         plan.score = score
 
-        # 生成 rationale
+        # Generate rationale
         plan.rationale = _generate_rationale(plan, workload, cluster)
         if upscaled_from is not None:
-            # 副本数是延迟 SLO 顶上去的，产物里必须写明，否则读者会以为它是按
-            # 容量/并发推导出来的，换池或调 SLO 后无法解释副本数为何变。
+            # The replica count was pushed up by the latency SLO; the artifact
+            # must say so, otherwise readers assume it was derived from
+            # capacity/concurrency and cannot explain why it changed after a
+            # pool switch or SLO adjustment.
             plan.rationale["replicas"] = (
-                f"副本数从按容量余量推导的 {upscaled_from} 个提到 {plan.replicas} 个，"
-                f"以把 P95 TTFT 压到 {format_number(est_ttft)}ms、"
-                f"ITL 压到 {format_number(est_itl)}ms"
-                f"（SLO 上限 {format_number(constraints.p95_ttft_ms)}ms / "
-                f"{format_number(constraints.p95_itl_ms)}ms）"
+                f"Replica count raised from {upscaled_from} (derived from capacity "
+                f"headroom) to {plan.replicas}, "
+                f"to bring P95 TTFT down to {format_number(est_ttft)}ms and "
+                f"ITL down to {format_number(est_itl)}ms "
+                f"(SLO limits {format_number(constraints.p95_ttft_ms)}ms / "
+                f"{format_number(constraints.p95_itl_ms)}ms)"
             )
 
         scored.append(plan)
 
-    # 排序: 综合分降序 → 显存余量降序（同分时更安全者优先）
-    # → secondary objective 打破残余平局。
+    # Ranking: composite score descending -> memory headroom descending (with
+    # equal scores, the safer plan first)
+    # -> secondary objective breaks any remaining tie.
     minimize_cost_secondary = slo.objective.secondary == "minimize_hourly_cost"
 
     def _sort_key(p: DeploymentPlan) -> tuple[float, float, float]:
         if minimize_cost_secondary:
             secondary = -p.estimated_hourly_cost
-        else:  # maximize_goodput：余量更大者优先
+        else:  # maximize_goodput: larger headroom first
             secondary = p.estimated_capacity_headroom
         return (p.score, p.estimated_memory_headroom, secondary)
 
     scored.sort(key=_sort_key, reverse=True)
 
-    # 去重：仅 kv_cache_dtype 不同但实际行为等价的候选（如 fp8 权重下 auto≡fp8）
+    # Dedup: candidates differing only in kv_cache_dtype but behaviorally
+    # equivalent (e.g. auto == fp8 under fp8 weights)
     passed = len(scored)
     scored = _dedup_equivalent(scored)
 
-    # 补充「为什么没有选择更大的 TP」：需在所有候选（含更大 TP）间比较，
-    # 排序前无法得知推荐方案，故在排序后回填到推荐方案的 tp 理由。
+    # Append "why a larger TP was not chosen": this requires comparing across
+    # all candidates (including larger TPs); the recommended plan is unknown
+    # before sorting, so it is back-filled into the recommended plan's tp
+    # rationale after sorting.
     if scored:
         larger_tp_note = _explain_larger_tp(scored[0], scored)
         if larger_tp_note:
             scored[0].rationale["tp"] = (
-                scored[0].rationale["tp"] + "；" + larger_tp_note
+                scored[0].rationale["tp"] + "; " + larger_tp_note
             )
 
     logger.info(
-        "评分完成: %d/%d 候选通过硬约束（去重后 %d 个），最高分 %.4f",
+        "Scoring complete: %d/%d candidates passed hard constraints (%d after dedup), best score %.4f",
         passed,
         len(candidates),
         len(scored),
@@ -410,24 +447,31 @@ def score_and_rank(
 
 
 def _effective_kv_dtype(plan: DeploymentPlan) -> str:
-    """将 auto 解析为实际生效的 KV dtype（auto 跟随模型权重精度）."""
+    """Resolve ``auto`` to the effective KV dtype (auto follows the model weight precision)."""
     return plan.precision if plan.kv_cache_dtype == "auto" else plan.kv_cache_dtype
 
 
 def _explain_larger_tp(
     recommended: DeploymentPlan, scored: list[DeploymentPlan]
 ) -> str:
-    """解释为何未选择更大 TP（任务书/文档要求的可解释性项）.
+    """Explain why a larger TP was not chosen (an explainability requirement from the task spec/docs).
 
-    仅比较同一 GPU 池、同 backend/precision 的更大 TP 方案；若不存在更大 TP
-    候选，返回空串（无需解释）。当推荐 TP 已是该组合下最大时同样返回空串。
+    Only compares larger-TP plans in the same GPU pool with the same
+    backend/precision; if no larger-TP candidate exists, return an empty
+    string (nothing to explain). Also return an empty string when the
+    recommended TP is already the largest for that combination.
 
-    优先取副本数相同的对照：此时总卡数（副本数 × TP × PP）的差异只来自 TP，
-    成本倍数与延迟改善才真的可以归因给「更大的 TP」。若只有副本数不同的更大 TP
-    方案，成本与延迟差里混着副本数的影响，必须写明——旧实现不加区分地写
-    「其成本约为推荐的 0.6 倍…性价比不足」，而实测该对比是 TP=2/7 副本（21.0/h）
-    对 TP=4/2 副本（12.0/h）：成本差全部来自副本数，更便宜的方案被扣上
-    「性价比不足」的结论，读者无法据此判断 TP 本身是否值得更大。
+    Prefer a comparison with the same replica count: then the difference in
+    total GPUs (replicas x TP x PP) comes only from TP, so the cost multiple
+    and latency improvement can genuinely be attributed to "the larger TP". If
+    only larger-TP plans with different replica counts exist, cost and latency
+    differences are confounded by the replica count and must be stated - the
+    old implementation wrote indiscriminately "its cost is about 0.6x the
+    recommendation... poor value for money", while the actual comparison was
+    TP=2/7 replicas (21.0/h) vs TP=4/2 replicas (12.0/h): the entire cost
+    difference came from the replica count, yet the cheaper plan was labeled
+    "poor value for money", leaving readers unable to judge whether a larger TP
+    itself is worth it.
     """
     alternatives = [
         p
@@ -443,59 +487,66 @@ def _explain_larger_tp(
 
     same_replicas = [p for p in alternatives if p.replicas == recommended.replicas]
     best = same_replicas[0] if same_replicas else alternatives[0]
-    # 先取整再定方向：差 0.4ms 时旧实现写「仅改善约 0ms」（改善量被抹成 0），
-    # 差 −13.5ms 时写「未见改善」——后者让读者以为两者持平，实际是更大 TP 的
-    # P95 TTFT 反而更差。方向必须与产物里的两个估算值一致。
+    # Round first, then decide direction: with a 0.4ms difference the old
+    # implementation wrote "improves by about 0ms only" (the improvement was
+    # rounded to 0); with a -13.5ms difference it wrote "no improvement
+    # observed" - the latter makes readers think the two are equal when the
+    # larger TP's P95 TTFT is actually worse. The direction must match the two
+    # estimates in the artifact.
     ttft_delta_ms = round(
         recommended.estimated_p95_ttft_ms - best.estimated_p95_ttft_ms
     )
     if ttft_delta_ms > 0:
-        latency_note = f"P95 TTFT 仅改善约 {ttft_delta_ms}ms"
+        latency_note = f"P95 TTFT improves by only about {ttft_delta_ms}ms"
     elif ttft_delta_ms == 0:
-        latency_note = "P95 TTFT 未见改善"
+        latency_note = "P95 TTFT shows no improvement"
     else:
         latency_note = (
-            f"P95 TTFT 反而变差约 {-ttft_delta_ms}ms"
-            f"（{format_number(recommended.estimated_p95_ttft_ms)}ms → "
-            f"{format_number(best.estimated_p95_ttft_ms)}ms）"
+            f"P95 TTFT is actually worse by about {-ttft_delta_ms}ms "
+            f"({format_number(recommended.estimated_p95_ttft_ms)}ms → "
+            f"{format_number(best.estimated_p95_ttft_ms)}ms)"
         )
 
     if same_replicas:
         cost_note = ""
-        # 默认结论必须与实际比较依据一致：无成本依据（免费池）或更大 TP 并不更贵
-        # 时，输的是综合得分，不是性价比。
-        verdict = "综合得分更低"
-        # 成本为 0（如免费池）时比值无意义，退化为只说明延迟未获益
+        # The default verdict must match the actual comparison basis: with no
+        # cost basis (free pool) or when the larger TP is not costlier, what
+        # loses is the composite score, not value for money.
+        verdict = "lower composite score"
+        # At zero cost (e.g. a free pool) the ratio is meaningless; fall back to
+        # stating only that latency did not benefit
         if recommended.estimated_hourly_cost > 0:
             ratio = best.estimated_hourly_cost / recommended.estimated_hourly_cost
-            # 差 4% 时 ``:.1f`` 会写成「1.0 倍，性价比不足」；成本与推荐相同时的
-            # 浮点噪声也不得触发性价比结论。越线展示必须与实际倍数一致。
+            # At a 4% difference ``:.1f`` would print "1.0x, poor value for
+            # money"; float noise at equal cost must not trigger the value
+            # verdict either. The multiplier shown must match the actual ratio.
             costlier = ratio > 1.0 and not math.isclose(
                 ratio, 1.0, rel_tol=1e-12, abs_tol=1e-15
             )
             ratio_text = f"{ratio:.1f}"
             if costlier and float(ratio_text) <= 1.0:
                 ratio_text = format_number(ratio, reference=1.0)
-            cost_note = f"其成本约为推荐的 {ratio_text} 倍，"
+            cost_note = f"its cost is about {ratio_text}x the recommendation, "
             if costlier:
-                verdict = "性价比不足"
+                verdict = "poor value for money"
         return (
-            f"未选择更大 TP（如 TP={best.tensor_parallel}）：{cost_note}"
-            f"{latency_note}，{verdict}"
+            f"A larger TP was not chosen (e.g. TP={best.tensor_parallel}): {cost_note}"
+            f"{latency_note}, {verdict}"
         )
 
     return (
-        f"未选择更大 TP（如 TP={best.tensor_parallel}，{best.replicas} 副本 vs 推荐 "
-        f"{recommended.replicas} 副本）：每小时成本 "
-        f"{best.estimated_hourly_cost:.1f} vs {recommended.estimated_hourly_cost:.1f}，"
-        f"差异含副本数影响、不代表 TP 自身代价；{latency_note}，容量余量 "
+        f"A larger TP was not chosen (e.g. TP={best.tensor_parallel}, {best.replicas} replicas "
+        f"vs recommended {recommended.replicas}): hourly cost "
+        f"{best.estimated_hourly_cost:.1f} vs {recommended.estimated_hourly_cost:.1f}, "
+        f"a difference that includes the replica-count effect and does not reflect the TP's own "
+        f"cost; {latency_note}, capacity headroom "
         f"{format_percent(best.estimated_capacity_headroom)} vs "
-        f"{format_percent(recommended.estimated_capacity_headroom)}，综合得分更低"
+        f"{format_percent(recommended.estimated_capacity_headroom)}, lower composite score"
     )
 
 
 def _config_key(plan: DeploymentPlan) -> tuple:
-    """行为等价判定键：决定实际部署资源/性能的字段组合."""
+    """Behavioral-equivalence key: the field combination that determines actual deployed resources/performance."""
     return (
         plan.gpu_pool,
         plan.backend,
@@ -511,7 +562,7 @@ def _config_key(plan: DeploymentPlan) -> tuple:
 
 
 def _dedup_equivalent(plans: list[DeploymentPlan]) -> list[DeploymentPlan]:
-    """去除实际行为等价的重复候选，保留排名最高者（列表已按分数降序）."""
+    """Remove behaviorally equivalent duplicate candidates, keeping the highest-ranked one (list already sorted by score descending)."""
     seen: set[tuple] = set()
     unique: list[DeploymentPlan] = []
     for plan in plans:
@@ -524,89 +575,105 @@ def _dedup_equivalent(plans: list[DeploymentPlan]) -> list[DeploymentPlan]:
 
 
 def _max_num_seqs_reason(plan: DeploymentPlan, workload: WorkloadSummary, gpu_pool):
-    """未触发显存收敛时，说明「并发 × 1.5 / 下限 / 档位上限」里哪一条真正生效.
+    """When memory convergence was not triggered, state which of "concurrency x 1.5 / floor / tier cap" actually took effect.
 
-    旧文案固定写「按预估并发 X × 1.5 的批量余量取 N（并受 Y GB 单卡显存档位上限
-    约束）」，但低并发下 X × 1.5 只有个位数，N 实际来自 ``MIN_MAX_NUM_SEQS`` 下限；
-    80GB 档位上限 256 也远未触及。两个约束都没生效却都被写进理由，运维据此无法
-    判断批量是被流量、下限还是显存决定的（同一 workload 换池后批量为何突变）。
+    The old copy always said "batch headroom of concurrency X x 1.5, capped by
+    the Y GB per-GPU memory tier cap", but at low concurrency X x 1.5 is only a
+    handful and N actually comes from the ``MIN_MAX_NUM_SEQS`` floor; the 80GB
+    tier cap of 256 is nowhere near touched. Writing both constraints into the
+    rationale when neither took effect leaves operations unable to tell
+    whether the batch is driven by traffic, the floor, or memory (and why the
+    batch jumps when the same workload moves pools).
 
-    文案只点名**生效的那条约束**，不复述乘法等式：``int(并发 × 1.5)`` 是向下取整，
-    并发本身又是浮点估算值，写死「X × 1.5 = N」在 4.7 × 1.5 = 6 这类边界上会与
-    读者心算的 7.05 对不上。
+    The copy names only the **constraint that actually took effect** and does
+    not restate the multiplication: ``int(concurrency x 1.5)`` is floor
+    division, and concurrency itself is a float estimate, so hardcoding
+    "X x 1.5 = N" would disagree with a reader's mental math of 7.05 at edges
+    like 4.7 x 1.5 = 6.
     """
     concurrency = workload.estimated_concurrency
     if gpu_pool is None:
-        return f"按「并发 × 1.5」的批量余量取 {plan.max_num_seqs}"
+        return f"Batch taken as the headroom of \"concurrency x 1.5\": {plan.max_num_seqs}"
     tier_cap = _max_num_seqs_tier_cap(gpu_pool.memory_gb)
     if int(concurrency * 1.5) < MIN_MAX_NUM_SEQS:
         return (
-            f"预估并发过低（{concurrency:.1f}），「并发 × 1.5」推导的批量不足下限 "
-            f"{MIN_MAX_NUM_SEQS}（更小的并发上限会拖低单副本吞吐，不如换 TP/PP 或加卡），"
-            f"故取下限 {plan.max_num_seqs}"
+            f"Estimated concurrency too low ({concurrency:.1f}); the batch derived from "
+            f"\"concurrency x 1.5\" falls below the floor {MIN_MAX_NUM_SEQS} "
+            f"(a smaller concurrency cap drags down single-replica throughput; switching TP/PP or "
+            f"adding GPUs is better), "
+            f"so the floor {plan.max_num_seqs} is used"
         )
     if int(concurrency * 1.5) > tier_cap:
         return (
-            f"「并发 × 1.5」推导的批量超过 {gpu_pool.memory_gb:.0f}GB 单卡显存档位上限 "
-            f"{tier_cap}，取档位上限 {plan.max_num_seqs}"
+            f"The batch derived from \"concurrency x 1.5\" exceeds the {gpu_pool.memory_gb:.0f}GB "
+            f"per-GPU memory tier cap {tier_cap}; using the tier cap {plan.max_num_seqs}"
         )
     return (
-        f"预估并发 {concurrency:.1f}，按「并发 × 1.5」的批量余量取 {plan.max_num_seqs}，"
-        f"未触及 {gpu_pool.memory_gb:.0f}GB 单卡显存档位上限 {tier_cap}"
+        f"Estimated concurrency {concurrency:.1f}; batch taken as the headroom of "
+        f"\"concurrency x 1.5\": {plan.max_num_seqs}, "
+        f"below the {gpu_pool.memory_gb:.0f}GB per-GPU memory tier cap {tier_cap}"
     )
 
 
 def _generate_rationale(
     plan: DeploymentPlan, workload: WorkloadSummary, cluster: ClusterSpec
 ) -> dict[str, str]:
-    """为方案生成决策理由."""
+    """Generate the decision rationale for the plan."""
     rationale = {}
 
     gpu_pool = next((p for p in cluster.gpu_pools if p.id == plan.gpu_pool), None)
 
-    # TP 选择
+    # TP choice
     if plan.tensor_parallel == 1:
-        # TP=1 根本不做切分，旧文案「切分到 1 张 GPU，减少单卡显存压力」自相矛盾：
-        # 单卡显存压力恰恰没被任何切分缓解（权重按整模型落在单卡上）。
+        # TP=1 does no sharding at all; the old copy "sharded across 1 GPU,
+        # reducing per-GPU memory pressure" was self-contradictory: per-GPU
+        # memory pressure is exactly what no sharding relieves (all weights
+        # land on the single GPU).
         rationale["tp"] = (
-            "TP=1，模型权重与 KV cache 在单卡显存内可容纳，"
-            "无需跨卡切分（省去 TP 通信开销）"
+            "TP=1: the model weights and KV cache fit in a single GPU's memory, "
+            "no cross-GPU sharding needed (saves TP communication overhead)"
         )
     else:
         rationale["tp"] = (
-            f"TP={plan.tensor_parallel}，将模型切分到 {plan.tensor_parallel} 张 GPU，"
-            f"减少单卡显存压力"
+            f"TP={plan.tensor_parallel}: the model is sharded across "
+            f"{plan.tensor_parallel} GPUs, "
+            f"reducing per-GPU memory pressure"
         )
         if plan.tensor_parallel > 2 and gpu_pool and gpu_pool.topology == "nvlink":
-            rationale["tp"] += "；NVLink 互联支持大 TP 的高效通信"
+            rationale["tp"] += "; NVLink interconnect supports efficient communication at large TP"
 
-    # max_num_seqs 选择：显存受限时会从「并发 × 1.5」的原定值收敛。
-    # 收敛只发生在候选生成期的 INFO 日志里，产物（yaml/json/report）若不写明，
-    # 运维只能看到一个远小于并发推导值的批量，无法判断它是「按流量推导」还是
-    # 「被显存压下来」，也就无从解释同一 workload 换池后批量为何突变。
+    # max_num_seqs choice: when memory-constrained it converges from the
+    # "concurrency x 1.5" original value. The convergence only appears in an
+    # INFO log at generation time; if the artifact (yaml/json/report) does not
+    # state it, operations sees a batch far below the concurrency-derived value
+    # and cannot tell whether it was "derived from traffic" or "squeezed down
+    # by memory", nor why the batch jumps when the same workload moves pools.
     decided_max_num_seqs = (
         _decide_max_num_seqs(workload, gpu_pool.memory_gb) if gpu_pool else None
     )
     if decided_max_num_seqs is not None and plan.max_num_seqs < decided_max_num_seqs:
         rationale["max_num_seqs"] = (
-            f"受显存约束从原定的 {decided_max_num_seqs} 收敛到 {plan.max_num_seqs}"
-            f"（TP={plan.tensor_parallel} PP={plan.pipeline_parallel} "
-            f"KV dtype={_effective_kv_dtype(plan)}），避免单卡显存超限"
+            f"Memory-constrained: converged from the original {decided_max_num_seqs} to "
+            f"{plan.max_num_seqs} "
+            f"(TP={plan.tensor_parallel} PP={plan.pipeline_parallel} "
+            f"KV dtype={_effective_kv_dtype(plan)}) to avoid exceeding per-GPU memory"
         )
     else:
         rationale["max_num_seqs"] = _max_num_seqs_reason(plan, workload, gpu_pool)
 
-    # PP 选择
+    # PP choice
     if plan.pipeline_parallel > 1:
-        # profile 没有 pp 维度，PP>1 的延迟/吞吐仍来自 TP 画像，bubble 未建模：
-        # 理由里若只写「进一步降低单卡显存」，读者会以为估算也覆盖了流水线行为。
+        # The profile has no pp dimension; latency/throughput for PP>1 still
+        # come from the TP profile and the bubble is not modeled: if the
+        # rationale only said "further reduces per-GPU memory", readers would
+        # assume the estimate also covers pipeline behavior.
         rationale["pp"] = (
-            f"PP={plan.pipeline_parallel}，模型层数多({plan.pipeline_parallel}路流水)，"
-            f"进一步降低单卡显存；profile 无 PP 维度，延迟/吞吐按 TP="
-            f"{plan.tensor_parallel} 画像估算，流水线 bubble 未建模"
+            f"PP={plan.pipeline_parallel}: many model layers ({plan.pipeline_parallel}-way pipeline), "
+            f"further reducing per-GPU memory; the profile has no PP dimension, so latency/throughput "
+            f"are estimated from the TP={plan.tensor_parallel} profile and the pipeline bubble is not modeled"
         )
     else:
-        rationale["pp"] = "PP=1，模型规模在 TP 切分后单卡可容纳，无需流水线"
+        rationale["pp"] = "PP=1: the model fits on a single GPU after TP sharding; no pipeline needed"
 
     # Precision
     rationale["precision"] = _precision_rationale(plan.precision)
@@ -614,41 +681,43 @@ def _generate_rationale(
     # Prefix cache
     if plan.enable_prefix_cache:
         rationale["prefix_cache"] = (
-            f"启用 Prefix Cache，流量 prefix 覆盖率 {format_percent(_prefix_coverage(workload))}、"
-            f"复用率 {format_percent(workload.prefix_reuse_rate)}，可显著减少重复 prefill 计算"
+            f"Prefix Cache enabled: traffic prefix coverage {format_percent(_prefix_coverage(workload))}, "
+            f"reuse rate {format_percent(workload.prefix_reuse_rate)}, significantly reduces repeated prefill compute"
         )
     else:
         rationale["prefix_cache"] = (
-            "关闭 Prefix Cache，"
+            "Prefix Cache disabled: "
             + _disabled_prefix_cache_reason(workload)
-            + "，收益有限且增加显存开销"
+            + "; limited benefit and extra memory overhead"
         )
 
     return rationale
 
 
 def _prefix_coverage(workload: WorkloadSummary) -> float:
-    """携带 prefix 的请求占比."""
+    """Share of requests carrying a prefix."""
     return workload.requests_with_prefix / max(workload.total_requests, 1)
 
 
 def _precision_rationale(precision: str) -> str:
-    """按实际精度给出理由，避免把 int8/int4/fp16 一律误述为「BF16 全精度」."""
+    """State the rationale per the actual precision, avoiding misdescribing int8/int4/fp16 as "BF16 full precision"."""
     if precision == "fp8":
-        return "使用 FP8 量化，显存减半且质量损失极小(~0.5%)"
+        return "FP8 quantization: halves memory with a negligible quality loss (~0.5%)"
     if precision == "bf16":
-        return "使用 BF16 全精度，保证最高推理质量"
+        return "BF16 full precision: guarantees the highest inference quality"
     if precision == "fp16":
-        return "使用 FP16 精度，与 BF16 显存占用相同，数值范围略小"
-    return f"使用 {precision.upper()} 量化，显存进一步压缩，需关注质量保持率"
+        return "FP16 precision: same memory footprint as BF16, slightly smaller numeric range"
+    return f"{precision.upper()} quantization: further memory compression; watch the quality retention"
 
 
 def _disabled_prefix_cache_reason(workload: WorkloadSummary) -> str:
-    """说明关闭 Prefix Cache 的实际瓶颈.
+    """Explain the actual bottleneck behind disabling Prefix Cache.
 
-    优先归因到 workload 侧未达标的指标（覆盖率/复用率）；若 workload 两项均
-    达标却仍关闭，说明是后端能力不足（未声明支持 prefix_cache），此时不能
-    再输出「复用率仅 X%」这类与实际数值矛盾的说明。
+    Attribute first to the workload-side metric that missed the bar
+    (coverage/reuse); if both metrics pass yet it is still disabled, the
+    backend capability is insufficient (it does not declare prefix_cache
+    support), and in that case outputting "reuse rate only X%" would contradict
+    the actual numbers.
     """
     coverage = _prefix_coverage(workload)
     low_coverage = not exceeds_prefix_cache_threshold(
@@ -658,27 +727,27 @@ def _disabled_prefix_cache_reason(workload: WorkloadSummary) -> str:
         workload.prefix_reuse_rate, PREFIX_CACHE_MIN_REUSE
     )
     if not low_coverage and not low_reuse:
-        return "当前后端未声明支持 Prefix Cache"
+        return "the current backend does not declare Prefix Cache support"
     if low_coverage and low_reuse:
         return (
-            f"流量 prefix 覆盖率仅 {_format_prefix_metric(coverage, PREFIX_CACHE_MIN_COVERAGE)}"
-            f"(需 >{format_percent(PREFIX_CACHE_MIN_COVERAGE)})、"
-            f"复用率仅 {_format_prefix_metric(workload.prefix_reuse_rate, PREFIX_CACHE_MIN_REUSE)}"
-            f"(需 >{format_percent(PREFIX_CACHE_MIN_REUSE)})"
+            f"traffic prefix coverage only {_format_prefix_metric(coverage, PREFIX_CACHE_MIN_COVERAGE)}"
+            f" (needs >{format_percent(PREFIX_CACHE_MIN_COVERAGE)}), "
+            f"reuse rate only {_format_prefix_metric(workload.prefix_reuse_rate, PREFIX_CACHE_MIN_REUSE)}"
+            f" (needs >{format_percent(PREFIX_CACHE_MIN_REUSE)})"
         )
     if low_coverage:
         return (
-            f"流量 prefix 覆盖率仅 {_format_prefix_metric(coverage, PREFIX_CACHE_MIN_COVERAGE)}"
-            f"(需 >{format_percent(PREFIX_CACHE_MIN_COVERAGE)})"
+            f"traffic prefix coverage only {_format_prefix_metric(coverage, PREFIX_CACHE_MIN_COVERAGE)}"
+            f" (needs >{format_percent(PREFIX_CACHE_MIN_COVERAGE)})"
         )
     return (
-        f"流量 prefix 复用率仅 {_format_prefix_metric(workload.prefix_reuse_rate, PREFIX_CACHE_MIN_REUSE)}"
-        f"(需 >{format_percent(PREFIX_CACHE_MIN_REUSE)})"
+        f"traffic prefix reuse rate only {_format_prefix_metric(workload.prefix_reuse_rate, PREFIX_CACHE_MIN_REUSE)}"
+        f" (needs >{format_percent(PREFIX_CACHE_MIN_REUSE)})"
     )
 
 
 def _format_prefix_metric(value: float, threshold: float) -> str:
-    """取整到阈值附近时按阈值展示，避免「仅 30.000000000000004%(需 >30%)」."""
+    """When the value rounds near the threshold, display it at the threshold to avoid "only 30.000000000000004% (needs >30%)"."""
     if math.isclose(value, threshold, rel_tol=1e-12, abs_tol=1e-15):
         value = threshold
     return format_percent(value, reference=threshold)

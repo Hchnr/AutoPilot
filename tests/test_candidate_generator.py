@@ -1,4 +1,4 @@
-"""候选方案生成器测试."""
+"""Candidate plan generator tests."""
 
 import logging
 
@@ -26,7 +26,7 @@ from autopilot.planner.candidate_generator import (
 
 
 def _backends_without_chunked_prefill() -> BackendsConfig:
-    """TensorRT-LLM 一类后端：不支持 chunked prefill."""
+    """A TensorRT-LLM-like backend: does not support chunked prefill."""
     return BackendsConfig.from_dict(
         {
             "backends": {
@@ -131,10 +131,10 @@ def slo():
 
 
 class TestCandidateGenerator:
-    """候选方案生成器测试集."""
+    """Candidate generator test suite."""
 
     def test_generates_candidates(self, model, cluster, backends, workload, slo):
-        """验证: 能生成候选方案."""
+        """Verify: candidates can be generated."""
         estimator = MemoryEstimator(model=model)
         candidates = generate_candidates(
             model, cluster, backends, workload, estimator, slo
@@ -142,7 +142,7 @@ class TestCandidateGenerator:
         assert len(candidates) > 0
 
     def test_gpu_pool_capacity_recorded(self, model, cluster, backends, workload, slo):
-        """验证: 候选方案记录所属 GPU 池的可用卡数（reconcile 扩容的物理上限）."""
+        """Verify: candidates record the owning GPU pool's available cards (the physical cap for reconcile scale-out)."""
         estimator = MemoryEstimator(model=model)
         candidates = generate_candidates(
             model, cluster, backends, workload, estimator, slo
@@ -153,12 +153,13 @@ class TestCandidateGenerator:
             assert c.gpu_pool_capacity == pools[c.gpu_pool]
 
     def test_kv_sizing_context_recorded(self, model, cluster, backends, workload, slo):
-        """验证: 方案记录 KV/峰值显存估算所用的单序列上下文长度.
+        """Verify: the plan records the per-sequence context length used for KV/peak memory estimation.
 
-        显存是按 trace 的 P99 上下文（input_p99 + output_p99 = 7000）而不是
-        max_model_len 预留的。方案里不写这个数字，产物就只能给出「每 token 多少
-        字节」，读者无法判断「峰值显存 X GB」对应多长的请求，也就看不出长请求
-        会把这部分余量吃掉。
+        Memory is reserved for the trace's P99 context (input_p99 + output_p99
+        = 7000) rather than max_model_len. Without this number in the plan, the
+        artifact can only give "bytes per token"; readers cannot tell which
+        request length "peak memory X GB" corresponds to, nor see how long
+        requests would eat into that headroom.
         """
         estimator = MemoryEstimator(model=model)
         candidates = generate_candidates(
@@ -171,7 +172,7 @@ class TestCandidateGenerator:
     def test_kv_sizing_context_capped_at_model_window(
         self, model, cluster, backends, workload, slo
     ):
-        """验证: P99 上下文超过 max_model_len 时按窗口长度记录（不会写出超窗口值）."""
+        """Verify: when the P99 context exceeds max_model_len, the window length is recorded (never an over-window value)."""
         short_model = model.model_copy(update={"max_model_len": 8192})
         long_workload = workload.model_copy(
             update={"input_tokens_p99": 30000, "output_tokens_p99": 5000}
@@ -191,11 +192,13 @@ class TestCandidateGenerator:
     def test_unknown_gpu_warns_for_fp8_kv_cache_without_fp8_weights(
         self, model, cluster, backends, workload, slo, caplog
     ):
-        """回归: 未知 GPU 只对 fp8 权重告警，bf16 权重 + fp8 KV 静默放行.
+        """Regression: unknown GPUs only warn for fp8 weights; bf16 weights + fp8 KV passed silently.
 
-        fp8 KV cache 与 fp8 权重同样要求 sm_89：已知 sm_80 会被剪掉，型号未收录时
-        策略是「不猜，告警一次后继续」。此前告警只在 precision == "fp8" 时触发，
-        模型只声明 bf16 时终端没有任何提示，用户不知道 fp8 KV 支持性未校验。
+        fp8 KV cache has the same sm_89 requirement as fp8 weights: known
+        sm_80 gets pruned, and for unlisted models the policy is "don't guess,
+        warn once and continue". Previously the warning only fired when
+        precision == "fp8"; with a bf16-only model, the terminal showed nothing
+        and users had no idea fp8 KV support was unverified.
         """
         bf16_model = model.model_copy(update={"supported_precisions": ["bf16"]})
         unknown_pool = cluster.gpu_pools[0].model_copy(
@@ -214,11 +217,11 @@ class TestCandidateGenerator:
         assert any(
             c.precision == "bf16" and c.kv_cache_dtype == "fp8" for c in candidates
         )
-        warnings = [r for r in caplog.records if "没有校验 fp8" in r.getMessage()]
+        warnings = [r for r in caplog.records if "not verified" in r.getMessage()]
         assert len(warnings) == 1, [r.getMessage() for r in caplog.records]
         assert "fp8 KV cache" in warnings[0].getMessage()
 
-        # 对照：已知架构（H800）不应触发未知型号告警
+        # Control: a known architecture (H800) must not trigger the unknown-model warning
         caplog.clear()
         with caplog.at_level(logging.WARNING):
             generate_candidates(
@@ -229,17 +232,19 @@ class TestCandidateGenerator:
                 MemoryEstimator(model=bf16_model),
                 slo,
             )
-        assert not [r for r in caplog.records if "没有校验 fp8" in r.getMessage()]
+        assert not [r for r in caplog.records if "not verified" in r.getMessage()]
 
     def test_unknown_gpu_warns_for_both_fp8_weight_and_kv_aspects(
         self, model, cluster, backends, workload, slo, caplog
     ):
-        """回归: 未知 GPU 同时命中 fp8 权重与 fp8 KV 时两个方面都要告警.
+        """Regression: an unknown GPU hitting both fp8 weights and fp8 KV must warn for both aspects.
 
-        去重键此前只有 gpu_type：模型同时声明 bf16/fp8、后端支持 fp8 KV 时，
-        先触发的告警会把另一个方面的告警压掉，用户以为只有一个方面未校验。
-        按 (gpu_type, 方面) 去重后，每个方面各告警一次，同一方面在多个
-        tp/pp/kv 组合下不会刷屏。
+        The dedup key was previously gpu_type only: when the model declared
+        both bf16/fp8 and the backend supported fp8 KV, whichever warning fired
+        first suppressed the other, so users assumed only one aspect was
+        unverified. Deduplicating by (gpu_type, aspect) warns once per aspect,
+        while the same aspect across multiple tp/pp/kv combinations does not
+        flood the output.
         """
         unknown_pool = cluster.gpu_pools[0].model_copy(
             update={"gpu_type": "MI300X-192GB"}
@@ -255,13 +260,13 @@ class TestCandidateGenerator:
                 slo,
             )
         warnings = [
-            r.getMessage() for r in caplog.records if "没有校验 fp8" in r.getMessage()
+            r.getMessage() for r in caplog.records if "not verified" in r.getMessage()
         ]
         assert len(warnings) == 2, warnings
-        assert any("fp8 权重精度" in m for m in warnings)
+        assert any("fp8 weight precision" in m for m in warnings)
         assert any("fp8 KV cache" in m for m in warnings)
 
-        # 对照：已知架构（H800）不应触发未知型号告警
+        # Control: a known architecture (H800) must not trigger the unknown-model warning
         caplog.clear()
         with caplog.at_level(logging.WARNING):
             generate_candidates(
@@ -272,10 +277,10 @@ class TestCandidateGenerator:
                 MemoryEstimator(model=model),
                 slo,
             )
-        assert not [r for r in caplog.records if "没有校验 fp8" in r.getMessage()]
+        assert not [r for r in caplog.records if "not verified" in r.getMessage()]
 
     def test_tp_divides_kv_heads(self, model, cluster, backends, workload, slo):
-        """验证: TP 必须整除 num_kv_heads."""
+        """Verify: TP must divide num_kv_heads."""
         estimator = MemoryEstimator(model=model)
         candidates = generate_candidates(
             model, cluster, backends, workload, estimator, slo
@@ -284,7 +289,7 @@ class TestCandidateGenerator:
             assert model.num_kv_heads % c.tensor_parallel == 0
 
     def test_gpu_count_constraint(self, model, cluster, backends, workload, slo):
-        """验证: 总 GPU 数不超过约束."""
+        """Verify: total GPU count does not exceed the constraint."""
         estimator = MemoryEstimator(model=model)
         candidates = generate_candidates(
             model, cluster, backends, workload, estimator, slo
@@ -294,22 +299,22 @@ class TestCandidateGenerator:
             assert total_gpus <= slo.constraints.maximum_gpu_count
 
     def test_infeasible_memory_excluded(self, model, cluster, backends, workload, slo):
-        """验证: 显存不足的配置被排除."""
+        """Verify: configurations that do not fit in memory are excluded."""
         estimator = MemoryEstimator(model=model)
         candidates = generate_candidates(
             model, cluster, backends, workload, estimator, slo
         )
-        # bf16 tp=1 在 L40S-48GB 上不可行
+        # bf16 tp=1 is infeasible on L40S-48GB
         for c in candidates:
             if (
                 c.gpu_pool == "l40s"
                 and c.precision == "bf16"
                 and c.tensor_parallel == 1
             ):
-                pytest.fail("不可行方案未被过滤: L40S bf16 tp=1")
+                pytest.fail("Infeasible plan not filtered: L40S bf16 tp=1")
 
     def test_pp_divides_layers(self, model, cluster, backends, workload, slo):
-        """验证: PP 必须整除层数."""
+        """Verify: PP must divide the layer count."""
         estimator = MemoryEstimator(model=model)
         candidates = generate_candidates(
             model, cluster, backends, workload, estimator, slo
@@ -318,10 +323,10 @@ class TestCandidateGenerator:
             assert model.num_layers % c.pipeline_parallel == 0
 
     def test_prefix_cache_influenced_by_workload(self, model, cluster, backends, slo):
-        """验证: prefix_cache 决策受 workload 影响."""
+        """Verify: the prefix_cache decision is influenced by the workload."""
         estimator = MemoryEstimator(model=model)
 
-        # 高 prefix 复用
+        # High prefix reuse
         high_prefix = WorkloadSummary(
             input_tokens_p50=2000,
             input_tokens_p90=4000,
@@ -344,9 +349,9 @@ class TestCandidateGenerator:
             model, cluster, backends, high_prefix, estimator, slo
         )
         has_prefix_cache = any(c.enable_prefix_cache for c in candidates_high)
-        assert has_prefix_cache, "高复用场景应有启用 prefix cache 的方案"
+        assert has_prefix_cache, "high-reuse scenario should have plans with prefix cache enabled"
 
-        # 低 prefix 复用
+        # Low prefix reuse
         low_prefix = WorkloadSummary(
             input_tokens_p50=200,
             input_tokens_p90=500,
@@ -369,14 +374,15 @@ class TestCandidateGenerator:
             model, cluster, backends, low_prefix, estimator, slo
         )
         all_no_cache = all(not c.enable_prefix_cache for c in candidates_low)
-        assert all_no_cache, "低复用场景不应启用 prefix cache"
+        assert all_no_cache, "low-reuse scenario should not enable prefix cache"
 
     def test_prefix_cache_exactly_thirty_percent_reuse_stays_disabled(
         self, workload
     ):
-        """回归: 复用率数学上恰为 30%（1 - 7/10 = 0.30000000000000004）曾被
-        严格 ``>`` 判为达标而启用 Prefix Cache，违背「需 >30%」；同口径覆盖率
-        恰为 30% 却被正确关闭。两个指标对同一阈值的边界结论必须一致。
+        """Regression: a reuse rate mathematically exactly 30% (1 - 7/10 = 0.30000000000000004) was
+        once judged compliant by a strict ``>`` and enabled Prefix Cache, violating "must be >30%";
+        coverage of exactly 30% under the same interpretation was correctly disabled. Both metrics
+        must agree at the same threshold boundary.
         """
         boundary_reuse = workload.model_copy(
             update={
@@ -415,7 +421,7 @@ class TestCandidateGenerator:
         assert _decide_prefix_cache(above_coverage)
 
     def test_total_gpu_count(self, model, cluster, backends, workload, slo):
-        """验证: TP × PP × Replicas = 方案使用的总 GPU 数."""
+        """Verify: TP x PP x Replicas = the plan's total GPU count."""
         estimator = MemoryEstimator(model=model)
         candidates = generate_candidates(
             model, cluster, backends, workload, estimator, slo
@@ -423,12 +429,12 @@ class TestCandidateGenerator:
         for c in candidates:
             total_gpus = c.tensor_parallel * c.pipeline_parallel * c.replicas
             assert total_gpus >= 1
-            # 总 GPU 数不能超过对应资源池可用数
+            # Total GPU count cannot exceed the owning pool's available cards
             pool = next(p for p in cluster.gpu_pools if p.id == c.gpu_pool)
             assert total_gpus <= pool.count
 
     def test_replicas_scale_with_load(self, model, cluster, backends, slo):
-        """验证: 更高流量需要更多副本."""
+        """Verify: higher traffic requires more replicas."""
         estimator = MemoryEstimator(model=model)
 
         low_load = WorkloadSummary(
@@ -484,12 +490,15 @@ class TestCandidateGenerator:
 
 
 class TestReplicasSizedByCapacityDemand:
-    """副本数必须同时满足「并发」与「容量余量」两个口径.
+    """Replica count must satisfy both the "concurrency" and "capacity headroom" interpretations.
 
-    回归：``_estimate_replicas`` 只按并发估算，而评分阶段用吞吐判定容量余量。
-    长输入但并发低、输出短的负载按并发只要 1 个副本，1 个副本的 prefill 吞吐
-    却达不到 ``minimum_capacity_headroom``，该组合会在评分阶段被整条淘汰，
-    最终报「无法生成任何可行部署方案」或退而选择评分更差的组合。
+    Regression: ``_estimate_replicas`` only estimated by concurrency, while the
+    scoring stage judges capacity headroom by throughput. For long-input,
+    low-concurrency, short-output workloads, concurrency requires only 1
+    replica, yet one replica's prefill throughput cannot reach
+    ``minimum_capacity_headroom``; that combination was eliminated outright at
+    scoring, ultimately reporting "cannot generate any feasible deployment
+    plan" or falling back to a worse-scoring combination.
     """
 
     @pytest.fixture
@@ -519,7 +528,7 @@ class TestReplicasSizedByCapacityDemand:
 
         return ProfilesConfig(
             profiles=[
-                # prefill 24000 tok/s：单副本恰好撑不住 6 rps × 4000 token
+                # prefill 24000 tok/s: a single replica just barely cannot hold 6 rps x 4000 tokens
                 RuntimeProfile(
                     gpu_type="H800-80GB",
                     backend="vllm",
@@ -562,12 +571,12 @@ class TestReplicasSizedByCapacityDemand:
             and c.tensor_parallel == 4
             and c.pipeline_parallel == 1
         ]
-        assert targets, "8×H800 上 TP=4 PP=1 应有候选"
-        # 池内最多 2 个 TP=4 副本；需求 6rps×4000tok / (24000×0.8) = 1.25 → 2 副本
+        assert targets, "TP=4 PP=1 should have candidates on 8xH800"
+        # At most 2 TP=4 replicas in the pool; demand 6rps x 4000tok / (24000 x 0.8) = 1.25 -> 2 replicas
         for c in targets:
             assert c.replicas == 2, (
-                f"capacity 口径要求 2 副本，实际 {c.replicas}："
-                "单副本容量余量为负，会在评分阶段被整条淘汰"
+                f"the capacity interpretation requires 2 replicas, got {c.replicas}: "
+                "a single replica's capacity headroom is negative and would be eliminated at scoring"
             )
 
     def test_default_profile_fallback_keeps_concurrency_based_replicas(
@@ -579,7 +588,7 @@ class TestReplicasSizedByCapacityDemand:
         long_input_low_concurrency,
         unmatched_profiles,
     ):
-        """无 profile 时不能用保守猜测值放大副本数（会让成本虚高）."""
+        """Without a profile, replica count must not be scaled up by a conservative guess (it inflates cost)."""
         candidates = generate_candidates(
             model,
             cluster,
@@ -600,20 +609,20 @@ class TestReplicasSizedByCapacityDemand:
         ]
         assert targets
         for c in targets:
-            # 并发口径：int(8 × 1.2 × 1.0 / 16) + 1 = 1
+            # Concurrency interpretation: int(8 x 1.2 x 1.0 / 16) + 1 = 1
             assert c.replicas == 1
 
     def test_headroom_close_to_one_requires_proportional_replicas(
         self, long_input_low_concurrency, measured_profiles
     ):
-        """余量越接近 100%，按吞吐反推的副本数越多（1.0 已在 SLO 模型层被拒绝）."""
+        """The closer headroom is to 100%, the more replicas are back-derived from throughput (1.0 is already rejected at the SLO model layer)."""
         from autopilot.estimator.profile_lookup import ProfileLookupResult
         from autopilot.planner.candidate_generator import _required_replicas_by_capacity
 
         result = ProfileLookupResult(
             profile=measured_profiles.profiles[0], source="exact", confidence=1.0
         )
-        # prefill 需求 6 rps × 4000 token = 24000 tok/s，恰等于单副本能力
+        # prefill demand 6 rps x 4000 tokens = 24000 tok/s, exactly equal to a single replica's capability
         assert (
             _required_replicas_by_capacity(result, long_input_low_concurrency, 0.2) == 2
         )
@@ -625,11 +634,12 @@ class TestReplicasSizedByCapacityDemand:
     def test_integer_capacity_boundary_does_not_add_extra_replica(
         self, model, cluster, backends
     ):
-        """回归: 容量反推副本数恰为整数时，浮点误差不得多买一个副本.
+        """Regression: when the capacity-derived replica count is exactly an integer, float error must not buy an extra replica.
 
-        decode 需求 25.2 rps × 300 token = 7560 token/s、单副本能力 3600、
-        min_headroom=0.3，数学上 2.1 / 0.7 = 3 副本恰好达标；浮点算出
-        3.0000000000000004，旧实现 ceil 成 4 副本（成本 +33%）。
+        decode demand 25.2 rps x 300 tokens = 7560 tok/s, single-replica
+        capability 3600, min_headroom=0.3; mathematically 2.1 / 0.7 = 3 replicas
+        exactly meets it, but the float computation gives 3.0000000000000004
+        and the old implementation ceil'ed to 4 replicas (cost +33%).
         """
         from autopilot.models import ProfilesConfig, RuntimeProfile
 
@@ -700,7 +710,7 @@ class TestReplicasSizedByCapacityDemand:
 
         assert target_replicas(base_workload) == 3
 
-        # 对照：需求小幅抬高到 25.3 rps，理论 3.012 副本，必须取 4
+        # Control: demand raised slightly to 25.3 rps; theoretically 3.012 replicas, must take 4
         above = base_workload.model_copy(
             update={"avg_rps": 25.3, "peak_rps": 25.3}
         )
@@ -709,11 +719,12 @@ class TestReplicasSizedByCapacityDemand:
     def test_concurrency_estimate_exact_multiple_does_not_add_extra_replica(
         self, model, cluster, backends, measured_profiles, slo
     ):
-        """回归: 并发口径需求恰为 max_num_seqs 整数倍时，不得多算一个副本.
+        """Regression: when the concurrency-derived demand is an exact multiple of max_num_seqs, do not count an extra replica.
 
-        并发 20、headroom 0.2、burst 1.25 → 需求并发 30；max_num_seqs 决策为
-        int(20×1.5)=30，理论 1 个副本恰好覆盖并满足余量。旧实现用 int(x)+1
-        把 30/30=1 算成 2 个副本，成本凭空翻倍。
+        Concurrency 20, headroom 0.2, burst 1.25 -> demand concurrency 30;
+        max_num_seqs is decided as int(20 x 1.5) = 30; theoretically 1 replica
+        exactly covers it and satisfies headroom. The old implementation's
+        int(x)+1 turned 30/30=1 into 2 replicas, doubling cost for nothing.
         """
         workload = WorkloadSummary(
             input_tokens_p50=2000,
@@ -755,7 +766,7 @@ class TestReplicasSizedByCapacityDemand:
         assert targets
         assert all(c.replicas == 1 for c in targets)
 
-        # 对照：burst 1.3 时需求并发 31.2/30=1.04 → 必须 2 副本
+        # Control: with burst 1.3, demand concurrency 31.2/30 = 1.04 -> must be 2 replicas
         above = workload.model_copy(
             update={"avg_rps": 0.8, "peak_rps": 1.04, "burst_ratio": 1.3}
         )
@@ -782,10 +793,12 @@ class TestReplicasSizedByCapacityDemand:
 
 
 class TestProfileRuntimeOverhead:
-    """回归: 运行时开销应取 profile 的 runtime_memory_overhead_gb，而非固定默认 7GB.
+    """Regression: runtime overhead should come from the profile's runtime_memory_overhead_gb, not the fixed default 7GB.
 
-    文档曾宣称「运行时开销固定 7 GB」，与实现不符——候选生成阶段会按
-    GPU/后端/精度/TP 查询 profile 并传入估算器，直接影响显存可行性与峰值估算。
+    Documentation once claimed "runtime overhead is a fixed 7 GB", which does
+    not match the implementation - the candidate generation stage queries the
+    profile by GPU/backend/precision/TP and passes it to the estimator,
+    directly affecting memory feasibility and peak estimation.
     """
 
     def _model(self):
@@ -857,7 +870,7 @@ class TestProfileRuntimeOverhead:
         )
 
     def test_profile_overhead_used_not_default(self):
-        """profile 中的 overhead（6.0）应被采用，峰值显存据此计算."""
+        """The profile's overhead (6.0) should be adopted, with peak memory computed accordingly."""
         from autopilot.models.profile import ProfilesConfig, RuntimeProfile
 
         overhead = 6.0
@@ -886,8 +899,8 @@ class TestProfileRuntimeOverhead:
             self._slo(),
             profile_lookup=ProfileLookup(profiles),
         )
-        assert cands, "应生成候选"
-        # 用同一参数分别以 6.0 / 7.0 重算期望峰值，确认采用 profile 值
+        assert cands, "candidates should be generated"
+        # Recompute the expected peak with 6.0 / 7.0 respectively to confirm the profile value is used
         plan = cands[0]
         kv = estimator.kv_cache_per_token("auto", 4, 1, "fp8")
         ctx = min(3000 + 400, 32768)
@@ -900,9 +913,10 @@ class TestProfileRuntimeOverhead:
 
 
 class TestQualityRetentionPruning:
-    """质量保持率约束应覆盖 int8/int4 等量化精度.
+    """The quality retention constraint must cover int8/int4 and other quantized precisions.
 
-    回归: 此前仅对 fp8 计质量惩罚，int8/int4 被当作无损，导致质量约束形同虚设。
+    Regression: previously only fp8 incurred a quality penalty, treating
+    int8/int4 as lossless and rendering the quality constraint a no-op.
     """
 
     def _model(self, precisions):
@@ -987,21 +1001,23 @@ class TestQualityRetentionPruning:
         return sorted({c.precision for c in cands})
 
     def test_int4_rejected_when_quality_too_strict(self):
-        """int4 质量保持率约 0.96，在 0.99 阈值下应被剔除."""
+        """int4's quality retention is about 0.96 and should be rejected under a 0.99 threshold."""
         assert "int4" not in self._precisions_for(["bf16", "int4"], 0.99)
 
     def test_int8_rejected_when_quality_too_strict(self):
-        """int8 质量保持率约 0.99，>0.995 阈值下应被剔除."""
+        """int8's quality retention is about 0.99 and should be rejected under a >0.995 threshold."""
         assert "int8" not in self._precisions_for(["bf16", "int8"], 0.995)
 
     def test_bf16_always_kept(self):
         assert self._precisions_for(["bf16"], 0.99) == ["bf16"]
 
     def test_int4_combined_retention_exact_threshold_kept(self):
-        """回归: int4 权重 + auto(int4) KV 合并保持率理论 0.96×0.995=0.9552.
+        """Regression: int4 weights + auto(int4) KV have a combined theoretical retention of 0.96 x 0.995 = 0.9552.
 
-        浮点乘积 0.9551999999999999 会被严格 ``<`` 误判为低于 0.9552 阈值而剪掉
-        候选；等值应放行。对照阈值 0.9553 严格高于理论上限仍应剔除。
+        The float product 0.9551999999999999 would be misjudged by a strict
+        ``<`` as below the 0.9552 threshold and pruned; equal values should be
+        allowed. Against a threshold of 0.9553, strictly above the theoretical
+        ceiling, it should still be rejected.
         """
         assert self._precisions_for(["int4"], 0.9552) == ["int4"]
         assert self._precisions_for(["int4"], 0.9553) == []
@@ -1038,23 +1054,26 @@ class TestQualityRetentionPruning:
         )
 
     def test_fp8_auto_kv_uses_same_quality_retention_as_explicit_fp8(self):
-        """回归: fp8 权重下 auto KV 就是 fp8 KV，质量保持率却只算权重惩罚.
+        """Regression: with fp8 weights, auto KV is fp8 KV, yet the quality retention only counted the weight penalty.
 
-        0.995×0.998=0.99301：阈值 0.994 时显式 kv_cache_dtype=fp8 被剪，
-        但 kv_cache_dtype=auto 旧实现按 0.995 判定反而保留，同一份物理配置
-        因写法不同得到相反结论。现 auto 跟随权重精度后两条路径一致。
+        0.995 x 0.998 = 0.99301: at a threshold of 0.994, explicit
+        kv_cache_dtype=fp8 was pruned, but kv_cache_dtype=auto was judged by
+        0.995 under the old implementation and kept instead - the same physical
+        configuration got opposite conclusions based on spelling. Now that auto
+        follows the weight precision, both paths agree.
         """
         assert self._candidates_for_kv_dtype(["auto"], 0.994) == []
         assert self._candidates_for_kv_dtype(["fp8"], 0.994) == []
-        # 对照：阈值放宽到 0.993 时两种写法都应保留候选
+        # Control: with the threshold relaxed to 0.993, both spellings should keep candidates
         assert self._candidates_for_kv_dtype(["auto"], 0.993)
         assert self._candidates_for_kv_dtype(["fp8"], 0.993)
 
 
 class TestPrefillChunkSize:
-    """_decide_prefill_chunk_size 全分支覆盖.
+    """Full branch coverage of _decide_prefill_chunk_size.
 
-    prefill-heavy 用更小分块降低 TTFT 阻塞，decode-heavy 用更大分块提吞吐。
+    Prefill-heavy uses smaller chunks to reduce TTFT blocking; decode-heavy
+    uses larger chunks to improve throughput.
     """
 
     @staticmethod
@@ -1096,16 +1115,16 @@ class TestPrefillChunkSize:
         assert _decide_prefill_chunk_size(self._wl(1000, False)) == 1024
 
     def test_prefill_heavy_boundary_p50_is_4096_uses_1024(self):
-        """p50 恰为 4096（不大于阈值）时 prefill-heavy 仍取 1024."""
+        """When p50 is exactly 4096 (not greater than the threshold), prefill-heavy still uses 1024."""
         assert _decide_prefill_chunk_size(self._wl(4096, True)) == 1024
 
 
 class TestDivisibilityGuards:
-    """TP 整除 KV heads、PP 整除层数的剪枝守卫."""
+    """Pruning guards: TP divides KV heads, PP divides layer count."""
 
     @staticmethod
     def _model() -> ModelSpec:
-        # 7B 量级，保证 tp=1/pp=1 显存可行
+        # 7B scale, ensuring tp=1/pp=1 is memory-feasible
         return ModelSpec(
             name="qwen3-7b",
             architecture="decoder_only",
@@ -1137,7 +1156,7 @@ class TestDivisibilityGuards:
         )
 
     def test_tp_not_dividing_kv_heads_excluded(self, cluster, workload, slo):
-        """num_kv_heads=4 时 tp=3 不整除，其组合不得出现在候选中."""
+        """With num_kv_heads=4, tp=3 does not divide; its combinations must not appear among candidates."""
         cands = generate_candidates(
             self._model(),
             cluster,
@@ -1146,11 +1165,11 @@ class TestDivisibilityGuards:
             MemoryEstimator(self._model()),
             slo,
         )
-        assert cands, "tp=1 基线候选不应为空"
+        assert cands, "the tp=1 baseline candidates must not be empty"
         assert {c.tensor_parallel for c in cands} == {1}
 
     def test_divisibility_pruning_is_counted(self, cluster, workload, slo):
-        """回归: 整除剪枝要计入诊断，否则无解时说不清是卡在哪种约束上."""
+        """Regression: divisibility pruning must be counted in diagnostics; otherwise when there is no solution it is unclear which constraint blocked."""
         from autopilot.planner.diagnostics import CandidateDiagnostics
 
         diagnostics = CandidateDiagnostics()
@@ -1164,14 +1183,14 @@ class TestDivisibilityGuards:
             diagnostics=diagnostics,
         )
         assert cands
-        # tp=3 在两个 GPU 池各命中一次整除守卫
+        # tp=3 hits the divisibility guard once in each of the two GPU pools
         assert diagnostics.skipped_tp_indivisible == 2
         assert diagnostics.generated == len(cands)
         assert diagnostics.considered > diagnostics.generated
-        assert "TP 无法整除 num_kv_heads" in diagnostics.describe()
+        assert "TP does not divide num_kv_heads" in diagnostics.describe()
 
     def test_pp_not_dividing_layers_excluded(self, cluster, workload, slo):
-        """num_layers=28 时 pp=3 不整除，其组合不得出现在候选中."""
+        """With num_layers=28, pp=3 does not divide; its combinations must not appear among candidates."""
         cands = generate_candidates(
             self._model(),
             cluster,
@@ -1180,11 +1199,11 @@ class TestDivisibilityGuards:
             MemoryEstimator(self._model()),
             slo,
         )
-        assert cands, "pp=1 基线候选不应为空"
+        assert cands, "the pp=1 baseline candidates must not be empty"
         assert {c.pipeline_parallel for c in cands} == {1}
 
     def test_layers_indivisible_pruning_is_counted(self, cluster, workload, slo):
-        """回归: PP 不整除层数的剪枝也要计入诊断（每种原因分别可追溯）."""
+        """Regression: PP not dividing the layer count must also be counted in diagnostics (each reason individually traceable)."""
         from autopilot.planner.diagnostics import CandidateDiagnostics
 
         diagnostics = CandidateDiagnostics()
@@ -1198,12 +1217,12 @@ class TestDivisibilityGuards:
             diagnostics=diagnostics,
         )
         assert cands
-        # pp=3 在两个 GPU 池各命中一次层数守卫
+        # pp=3 hits the layer guard once in each of the two GPU pools
         assert diagnostics.skipped_layers_indivisible == 2
-        assert "PP 无法整除 num_layers" in diagnostics.describe()
+        assert "PP does not divide num_layers" in diagnostics.describe()
 
     def test_pool_capacity_pruning_is_counted(self, workload, slo):
-        """回归: 单副本卡数超过池可用卡数要单独计数（对应处置是换池/加卡）."""
+        """Regression: a single replica exceeding the pool's available cards must be counted separately (the remedy is to change pool / add cards)."""
         from autopilot.planner.diagnostics import CandidateDiagnostics
 
         small_pool = ClusterSpec(
@@ -1230,10 +1249,10 @@ class TestDivisibilityGuards:
         )
         assert cands == []
         assert diagnostics.skipped_pool_capacity == 1
-        assert "超过池可用卡数" in diagnostics.describe()
+        assert "TP×PP exceeding the pool's available GPUs" in diagnostics.describe()
 
     def test_quality_pruning_is_counted(self, cluster, workload):
-        """回归: 质量保持率不足要单独计数（对应处置是换精度或放宽下限）."""
+        """Regression: insufficient quality retention must be counted separately (the remedy is to change precision or relax the floor)."""
         from autopilot.planner.diagnostics import CandidateDiagnostics
 
         strict_slo = SloConfig(
@@ -1256,13 +1275,13 @@ class TestDivisibilityGuards:
             diagnostics=diagnostics,
         )
         assert cands == []
-        # int4 KV 保持率 0.995 < 0.999，两个池各命中一次
+        # int4 KV retention 0.995 < 0.999; hits once in each of the two pools
         assert diagnostics.skipped_quality == 2
-        assert "质量保持率低于下限" in diagnostics.describe()
+        assert "quality retention below the floor" in diagnostics.describe()
 
 
 class _FakeMemoryEstimator:
-    """只按 max_num_seqs 判定可行性的假估算器（用于验证二分收敛）."""
+    """A fake estimator that judges feasibility only by max_num_seqs (used to verify bisection convergence)."""
 
     def __init__(self, feasible_upto: int):
         self.feasible_upto = feasible_upto
@@ -1274,11 +1293,13 @@ class _FakeMemoryEstimator:
 
 
 class TestMaxNumSeqsMemoryFit:
-    """max_num_seqs 按显存收敛.
+    """max_num_seqs converged by memory.
 
-    回归: 旧实现只在「决策值可行」时保留组合，高并发 + 长上下文时会把整个
-    (pool, backend, precision, tp, pp, kv) 组合剪掉，于是压低 max_num_seqs 明明能跑
-    却报「无法生成任何可行部署方案」。
+    Regression: the old implementation only kept the combination when the
+    decided value was feasible; with high concurrency + long context it pruned
+    the entire (pool, backend, precision, tp, pp, kv) combination, so lowering
+    max_num_seqs would clearly run yet the tool reported "cannot generate any
+    feasible deployment plan".
     """
 
     @staticmethod
@@ -1298,7 +1319,7 @@ class TestMaxNumSeqsMemoryFit:
     def test_keeps_decided_when_feasible(self):
         estimator = _FakeMemoryEstimator(feasible_upto=256)
         assert self._fit(estimator, decided=72) == (72, 72.0)
-        # 常见情形只探测决策值一次，不引入额外开销
+        # The common case probes the decided value once, without extra overhead
         assert estimator.checked == [72]
 
     def test_bisects_to_largest_feasible(self):
@@ -1314,7 +1335,7 @@ class TestMaxNumSeqsMemoryFit:
         assert self._fit(estimator, decided=128) == (16, 16.0)
 
     def test_generator_clamps_instead_of_dropping(self, model, cluster, backends):
-        """高并发 + 长上下文：压低并发上限后仍应有可行候选，且显存不越界."""
+        """High concurrency + long context: after lowering the concurrency cap there should still be feasible candidates, without exceeding memory."""
         busy = WorkloadSummary(
             input_tokens_p50=4000,
             input_tokens_p90=6000,
@@ -1343,10 +1364,10 @@ class TestMaxNumSeqsMemoryFit:
         cands = generate_candidates(
             model, cluster, backends, busy, estimator, slo
         )
-        assert cands, "压低 max_num_seqs 后不应无候选"
+        assert cands, "there should be candidates after lowering max_num_seqs"
         decided = _decide_max_num_seqs(busy, 48)
         l40s = [c for c in cands if c.gpu_pool == "l40s"]
-        assert l40s, "48GB 池在压低并发后应有候选"
+        assert l40s, "the 48GB pool should have candidates after lowering concurrency"
         assert any(c.max_num_seqs < decided for c in l40s)
         for c in cands:
             assert c.max_num_seqs <= decided
@@ -1355,7 +1376,7 @@ class TestMaxNumSeqsMemoryFit:
 
 
 class TestChunkedPrefillServingWindow:
-    """推荐方案的 chunked prefill 必须与模型窗口自洽（否则 vLLM 拒绝启动）."""
+    """The recommended plan's chunked prefill must be self-consistent with the model window (otherwise vLLM refuses to start)."""
 
     @staticmethod
     def _short_input_long_output() -> WorkloadSummary:
@@ -1383,7 +1404,7 @@ class TestChunkedPrefillServingWindow:
     def test_long_window_model_gets_chunked_prefill_even_for_short_inputs(
         self, model, cluster, backends, slo
     ):
-        """短输入 + 大窗口：启发式判「不需要分块」，但 2048~16384 的预算装不下 32768."""
+        """Short inputs + large window: the heuristic says "no chunking needed", but a 2048~16384 budget cannot fit 32768."""
         workload = self._short_input_long_output()
         candidates = generate_candidates(
             model, cluster, backends, workload, MemoryEstimator(model=model), slo
@@ -1397,7 +1418,7 @@ class TestChunkedPrefillServingWindow:
     def test_small_window_model_keeps_chunked_prefill_off(
         self, model, cluster, backends, slo
     ):
-        """对照: 窗口小到能装进单批预算时，不该无谓地打开 chunked prefill."""
+        """Control: when the window fits in a single batch budget, chunked prefill should not be turned on needlessly."""
         small = model.model_copy(update={"max_model_len": 2048})
         workload = self._short_input_long_output()
         candidates = generate_candidates(
@@ -1409,12 +1430,16 @@ class TestChunkedPrefillServingWindow:
     def test_backend_without_chunked_prefill_lifts_budget_to_window(
         self, model, cluster, slo
     ):
-        """后端未声明分块支持时，预算必须被抬到覆盖整个模型窗口.
+        """When the backend does not declare chunking support, the budget must be lifted to cover the whole model window.
 
-        关闭 chunked prefill 时一次前向要装下整条 prompt，vLLM 在「预算 <
-        max_model_len」时直接拒绝启动。此前这种后端（如 TensorRT-LLM）会照常拿到
-        6104 / 32768 的配置——推荐方案自己起不来。生成端现在把预算抬到窗口长度：
-        预算是被窗口定容的下界，且它不参与延迟/吞吐估算，抬高不改变分数与容量结论。
+        With chunked prefill off, one forward pass must fit the entire prompt;
+        vLLM rejects startup outright when "budget < max_model_len". Such a
+        backend (e.g. TensorRT-LLM) would previously get a 6104 / 32768 config
+        as usual - the recommended plan could not start itself. The generator
+        now lifts the budget to the window length: the budget is a lower bound
+        sized by the window, and it does not participate in latency/throughput
+        estimation, so raising it changes neither scores nor capacity
+        conclusions.
         """
         no_chunk = _backends_without_chunked_prefill()
         candidates = generate_candidates(
@@ -1432,7 +1457,7 @@ class TestChunkedPrefillServingWindow:
             assert c.max_num_batched_tokens >= c.max_num_seqs
 
     def test_backend_without_chunked_prefill_ok_when_window_fits(self, model, cluster, slo):
-        """对照: 窗口装得进单批预算时，同一个不支持分块的后端仍然可用."""
+        """Control: when the window fits in a single batch budget, the same non-chunking backend is still usable."""
         no_chunk = _backends_without_chunked_prefill()
         small = model.model_copy(update={"max_model_len": 2048})
         candidates = generate_candidates(
@@ -1460,7 +1485,7 @@ class TestChunkedPrefillServingWindow:
         long_inputs,
         no_chunk_backend,
     ):
-        """不变量: 关闭 chunked prefill 的候选必须预算 ≥ 模型窗口（否则 vLLM 拒启动）."""
+        """Invariant: candidates with chunked prefill off must have a budget >= the model window (otherwise vLLM refuses to start)."""
         spec = model.model_copy(update={"max_model_len": max_model_len})
         wl = workload if long_inputs else self._short_input_long_output()
         chosen = (
@@ -1474,7 +1499,6 @@ class TestChunkedPrefillServingWindow:
             assert c.enable_chunked_prefill or (
                 c.max_num_batched_tokens >= max_model_len
             ), (
-                f"{c.gpu_pool}/TP={c.tensor_parallel} 关闭 chunked prefill 却只有 "
-                f"{c.max_num_batched_tokens} 预算服务 {max_model_len} 窗口"
+                f"{c.gpu_pool}/TP={c.tensor_parallel} has chunked prefill off but only "
+                f"{c.max_num_batched_tokens} of budget to serve the {max_model_len} window"
             )
-

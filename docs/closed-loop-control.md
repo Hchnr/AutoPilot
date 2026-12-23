@@ -1,12 +1,12 @@
-# 闭环控制策略
+# Closed-Loop Control Strategy
 
-## 概述
+## Overview
 
-Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。设计理念是**保守优先** — 不必要的变更成本（服务重启、短暂降级）高于多等一个观测窗口的成本。
+The reconciler monitors runtime telemetry and decides whether the current deployment needs adjustment. The design philosophy is **conservative-first** — the cost of unnecessary changes (service restarts, transient degradation) is higher than the cost of waiting one more observation window.
 
-## Telemetry 输入
+## Telemetry Input
 
-每条 Telemetry 记录代表一个 5 分钟观测窗口：
+Each telemetry record represents a 5-minute observation window:
 
 ```json
 {
@@ -22,318 +22,188 @@ Reconciler 监控运行时 Telemetry 并决定当前部署是否需要调整。�
 }
 ```
 
-## 决策逻辑
+## Decision Logic
 
-### 信号检测
+### Signal Detection
 
-| 信号 | 阈值 | 需要连续窗口数 |
+| Signal | Threshold | Consecutive windows required |
 |------|------|---------------|
-| TTFT SLO 违反 | p95_ttft > SLO 阈值（默认 800ms） | 3 |
-| ITL SLO 违反 | p95_itl > SLO 阈值（默认 45ms） | 3 |
-| KV Cache 临界 | 最近窗口 > 95% | 1（立即）|
-| KV Cache 偏高 | 平均 > 90%（最近窗口越线但均值未过线时只标记 `kv_high_rising`，见下方说明） | 1 |
-| GPU 低利用率 | 连续 < 25% | 5 |
-| OOM 事件 | count > 0 | 1（立即）|
-| 错误率偏高 | 平均 > 5% | 1（立即，仅标记不自动改配置）|
+| TTFT SLO violation | p95_ttft > SLO threshold (default 800ms) | 3 |
+| ITL SLO violation | p95_itl > SLO threshold (default 45ms) | 3 |
+| KV cache critical | Latest window > 95% | 1 (immediate) |
+| KV cache high | Average > 90% (when the latest window crosses the line but the average has not, only `kv_high_rising` is set, see note below) | 1 |
+| GPU underutilized | Consecutive < 25% | 5 |
+| OOM events | count > 0 | 1 (immediate) |
+| Elevated error rate | Average > 5% | 1 (immediate, flag only — no automatic config change) |
 
-> TTFT/ITL 阈值优先从 `slo.yaml` 读取（`reconcile --slo` 显式指定，或从 `deployment_plan.yaml` 的 `slo_snapshot` 复用 plan 阶段的同源配置）；两者都缺失时才退化为内置默认 800/45。这组默认值只有一处定义：`models/slo.py` 的 `DEFAULT_P95_TTFT_MS` / `DEFAULT_P95_ITL_MS`——`SloConstraints` 的字段默认值、reconcile 的回退值、CLI 与报告文案都引用同一常量。此前是两套（`SloConstraints` 默认 1000/50、回退默认 800/45），一份只写 `objective` + `constraints: {}` 的配置文件会静默拿到 1000/50，而「完全没 SLO」时用的是 800/45。
+> TTFT/ITL thresholds are read from `slo.yaml` first (explicitly via `reconcile --slo`, or reused from the `slo_snapshot` in `deployment_plan.yaml`, which shares the plan phase's source of truth); only when both are missing do they fall back to the built-in defaults 800/45. These defaults have a single definition: `DEFAULT_P95_TTFT_MS` / `DEFAULT_P95_ITL_MS` in `models/slo.py` — the `SloConstraints` field defaults, the reconcile fallback, and the CLI/report copy all reference the same constants. Previously there were two sets (`SloConstraints` defaulting to 1000/50, fallback defaulting to 800/45): a config containing only `objective` + `constraints: {}` would silently get 1000/50, while "no SLO at all" got 800/45.
 >
-> **阈值来源必须透明。** CLI 与 `decision_log.md` 每次都输出实际生效的阈值与来源，例如 `SLO thresholds applied: p95 TTFT ≤ 800ms, p95 ITL ≤ 45ms (source: plan snapshot (deployment_plan.yaml))`。判定语句（「TTFT SLO 连续 3 个窗口违反」）如果不带阈值就无法复核：同一份 telemetry 在快照 800ms 与显式 `--slo` 2000ms 下结论完全相反。退化为内置默认时还会额外告警「本次使用内置默认阈值」，因为此时判定基于假设的 800/45ms——若部署真实 SLO 更宽松（如 2000ms），正常窗口会被误判为违反并给出错误扩容建议，需人工复核后再执行。`analysis_summary.slo_source` 取值 `explicit`/`snapshot`/`default`，`analysis_summary.slo_thresholds` 记录生效数值。
+> **Threshold provenance must be transparent.** The CLI and `decision_log.md` always print the actually applied thresholds and their source, e.g., `SLO thresholds applied: p95 TTFT ≤ 800ms, p95 ITL ≤ 45ms (source: plan snapshot (deployment_plan.yaml))`. A verdict statement ("TTFT SLO violated for 3 consecutive windows") cannot be audited without its threshold: the same telemetry yields opposite conclusions under a snapshot of 800ms and an explicit `--slo` of 2000ms. When falling back to built-in defaults, an additional warning "built-in default thresholds in use" is emitted, because the verdict is then based on assumed 800/45ms — if the real deployment SLO is looser (e.g., 2000ms), healthy windows would be misjudged as violations and wrong scale-up recommendations produced, requiring manual review before execution. `analysis_summary.slo_source` takes the values `explicit`/`snapshot`/`default`, and `analysis_summary.slo_thresholds` records the applied numbers.
 >
-> **显式 `--slo` 只覆盖它写出的字段。** 合并顺序是「逐字段」的：`--slo` 文件里出现的字段优先，其余字段沿用 `slo_snapshot`，没有快照才用内置默认。曾经的实现是整体替换——一份只写 `p95_ttft_ms` 的文件会让 ITL 悄悄退回内置默认 45ms，而快照里写的是 30ms；实测 40ms 的真实 ITL 违反因此被判成「在可接受范围内」，扩容建议直接消失。继承来的阈值由 `analysis_summary.slo_threshold_sources` 逐字段记录（`explicit`/`snapshot`/`snapshot_assumed`/`default`），终端与 `decision_log.md` 会单独标注（`Thresholds not set by --slo: ...`），来自内置默认时按告警输出。告警级别只看实际列出的 TTFT/ITL 继承项（与 CLI 同口径）：plan 的 `slo.yaml` 漏写 `maximum_gpu_count` 等非延迟约束时，其 `snapshot_assumed` 不得把继承自快照的已声明阈值也升级成「内置默认从未声明」。
+> **An explicit `--slo` overrides only the fields it contains.** The merge order is per-field: fields present in the `--slo` file win, remaining fields inherit from `slo_snapshot`, and built-in defaults apply only when there is no snapshot. The old implementation replaced wholesale — a file containing only `p95_ttft_ms` would silently push ITL back to the built-in default of 45ms even though the snapshot said 30ms; measured, a real 40ms ITL violation was thereby judged "within acceptable range" and the scale-up recommendation vanished. Inherited thresholds are recorded field by field in `analysis_summary.slo_threshold_sources` (`explicit`/`snapshot`/`snapshot_assumed`/`default`); terminal and `decision_log.md` list them separately (`Thresholds not set by --slo: ...`), with an alert raised when they come from built-in defaults. The alert level considers only the actually listed inherited TTFT/ITL entries (same criterion as the CLI): when the plan's `slo.yaml` omits non-latency constraints like `maximum_gpu_count`, their `snapshot_assumed` status must not escalate already-declared thresholds inherited from the snapshot into "built-in defaults, never declared".
 >
-> **快照里的阈值也可能是「没人声明过」的默认值。** `plan` 阶段已告警 `slo.yaml 未声明 P95 ITL`，但若只把 45ms 写进 `slo_snapshot`，reconcile 侧就只能写「来源：plan 快照」，读起来像用户自己声明的目标——据此判定的 ITL 违反与扩容建议都不会有人敢照办。因此 `plan` 在 `deployment_plan.yaml` 里额外写 `slo_assumed_constraints`（仅列出未声明的字段名，不影响既有产物），reconcile 据此把逐字段来源标成 `snapshot_assumed`：终端输出 `⚠️ plan 快照里的 p95 ITL = 45ms（快照沿用的内置默认值，slo.yaml 从未声明）…请补全 slo.yaml 后重跑`，`decision_log.md` 输出 `Thresholds assumed, never declared`。旧产物没有这个键，一律按 `snapshot` 处理，不会误报。
+> **Thresholds in the snapshot may also be defaults "declared by no one".** The `plan` phase already warns "slo.yaml does not declare P95 ITL", but if only 45ms is written into `slo_snapshot`, reconcile can only report "source: plan snapshot", which reads like a user-declared target — nobody would dare act on the ITL violation or scale-up recommendation decided from it. Therefore `plan` additionally writes `slo_assumed_constraints` into `deployment_plan.yaml` (listing only undeclared field names, without affecting existing artifacts), and reconcile marks the per-field source as `snapshot_assumed` accordingly: the terminal prints `⚠️ p95 ITL = 45ms in the plan snapshot (a built-in default carried by the snapshot, never declared in slo.yaml) … complete slo.yaml and re-run`, and `decision_log.md` prints `Thresholds assumed, never declared`. Legacy artifacts lack this key and are always treated as `snapshot`, with no false alarm.
 
-> **plan 阶段同样区分「声明值」与「默认值」。** `SloConstraints` 每个字段都有默认值，所以 `slo.yaml` 漏写 TTFT 时规划器仍会按 800ms 过滤候选，报告却写成 `SLO: P95 TTFT ≤ 800ms`，读起来与用户写的一模一样。现在 `plan` 用 `model_fields_set` 判断哪些约束是文件里真正写出的，其余在终端输出 `⚠️ slo.yaml 未声明 …（候选按这些内置默认值过滤）`、在 `decision_report.md` 的 Resource Constraints 里输出 `Assumed from built-in defaults`，并在 `## Unverified Assumptions` 说明两种后果：真实 SLO 更宽松 → 过度预留多买卡；更严格 → 推荐方案本身不达标而报告逐项写着「已满足」。
+> **The `plan` phase likewise distinguishes "declared values" from "default values".** Every `SloConstraints` field has a default, so when `slo.yaml` omits TTFT the planner still filters candidates at 800ms while the report writes `SLO: P95 TTFT ≤ 800ms`, indistinguishable from a user-written value. Now `plan` uses `model_fields_set` to determine which constraints were actually written in the file; the rest are surfaced in the terminal as `⚠️ slo.yaml does not declare ... (candidates filtered by these built-in defaults)` and in `decision_report.md`'s Resource Constraints as `Assumed from built-in defaults`, with both consequences stated in `## Unverified Assumptions`: a looser real SLO → over-provisioning and extra GPUs; a stricter one → the recommended plan itself fails the bar while the report itemizes it as "satisfied".
 
-> **临界看当下窗口，偏高看长期均值。** KV 临界是「预防 OOM」，判的就该是此刻的占用：KV 从 55% 一路爬到 98% 时全程均值只有 64%，拿均值比 95% 会给出「无需调整：当前部署在可接受范围内」，而同一份报告同屏印着 `KV cache utilization: avg=64%, max=98%`——下一个窗口就可能 OOM，读者只会认为系统漏判。因此临界判据取**最近一个窗口**的 KV 利用率，理由里写明 `98% in the latest window`；也不会反过来用 `max`，否则几小时前偶然冲到 96% 会让系统永久告警。「KV 偏高」（平均 > 90%）是预防性优化（切 fp8），处理的是长期占用而非瞬时尖峰，仍按均值判定。
+> **Criticality looks at the current window; "high" looks at the long-term average.** KV criticality exists to "prevent OOM", so it should judge the current occupancy: when KV climbs from 55% to 98%, the whole-run average is only 64%, so comparing the average to 95% yields "no adjustment needed: current deployment is within acceptable range" — while the same report prints `KV cache utilization: avg=64%, max=98%` on the same screen. The next window could OOM, and the reader would conclude the system missed it. Therefore the criticality criterion uses the KV utilization of the **latest window**, with the reason citing `98% in the latest window`; it does not use `max` either, otherwise a chance spike to 96% hours ago would trigger a permanent alarm. "KV high" (average > 90%) is preventive optimization (switching to fp8) that addresses long-term occupancy rather than transient spikes, so it is still judged by the average.
 
-> **「连续窗口」按窗口计数，而非按行计数。** telemetry 每行代表一个 5 分钟窗口：
+> **"Consecutive windows" counts windows, not rows.** Each telemetry row represents a 5-minute window:
 >
-> - 同一窗口内的多行记录（导出重试/重复采集）只保留**最新**一行，合并条数写入 `analysis_summary.duplicate_windows_merged`，并在 CLI 与 `decision_log.md` 显式提示。否则一次观测就能凑满「3 个连续窗口」，绕过防震荡确认。
-> - 只有窗口序号**相邻**（步长 1）才计入连续窗口。中间缺窗口（采集中断、漏行）会中断连续计数，避免把相隔数小时的记录拼接成「持续违反 15 分钟」。
-> - **OOM 时效同样按窗口序号算，不按行数。** 「最近 `RECENT_OOM_WINDOWS`（5）个窗口内是否发生 OOM」用窗口序号差判断，`oom_historical.windows_since_last_oom` 也是窗口差；「最近 N 个窗口无 OOM」里的 N 取**时间上连续**观测到的窗口数（`_trailing_window_span`）。按「最后 N 行」算会把缺口抹平：一次 OOM 之后缺 45 个窗口、再补两行干净数据时，旧实现仍判「2 events in the last 5 windows」并给出要重启的换池建议，而那次 OOM 实际在 47 个窗口（约 4 小时）之前。
-> - 信号已出现但连续窗口数未达确认阈值时，输出层标记为「确认中」（`pending_ttft_violations` / `pending_itl_violations` / `pending_low_util_windows`），既不操作，也不声称部署健康。
-> - **已达确认阈值但被压制**（压制来源只有冷却期这一条：`SafeguardEngine.is_allowed` 只有冷却与「单次单操作」两条规则，错误率偏高只挂提示、从不拦动作）的轮次同样写入上述键：streak 数只存在于被丢弃的 `action.reason` 里，若不补披露，读者反而看不到违规已持续多久。报告写「已达 N 窗口确认阈值，但本次未执行任何操作」，而非「无需调整」。
-> - **被压制的 `action.reason` 要整句带出，而不只是字段名与数字。** `pending_ttft_violations` / `pending_itl_violations` / `pending_low_util_windows` 只兜底了这三类信号：OOM 缓解动作（降并发 → 换 KV dtype → 换池）一旦被冷却压制，摘要里只剩一行 `OOM events: N`，正文只剩「有信号触发了一次变更」，读者分不清压的是 OOM（该立刻人工换池）还是普通缩容。因此 `analysis_summary.cooldown_blocked_action` 现携带 `reason`，CLI 写「（触发原因：…）」、`decision_log.md` 写 `Trigger: …`；低负载那一档在确认「被压制的就是 `scale_replicas`」后直接写明「处于冷却期未缩容」，不再退回「可能被冷却期、错误率门禁或 KV 投影约束拦下」的猜测列表。
-> - **已知的压制原因不能再写成猜测列表。** TTFT/ITL 达阈值那一档此前仍写「但本次未执行任何操作（可能被冷却期或错误率门禁压制）：请核对原因后再决定是否人工介入」——同一屏上一行已经写明「被压制建议：`scale_replicas`，replicas 1 -> 2（触发原因：TTFT SLO violated for 4 consecutive windows）」，下一行却把它退回待排查项，而且点名了代码里并不存在的「错误率门禁」。现在冷却期压制时直接写「本该执行的变更处于上次操作的冷却期内被压制（被压制建议：…）：冷却期结束后会自动重新评估，通常无需人工介入」，`decision_log.md` 写 `held by the post-action cooldown … is the suppressed suggestion above`；只有确实没有冷却期时才退回「本次未产出可执行动作，请核对 decision_log」。
-> - **趋势需要至少 3 个窗口。** 趋势用前后两段均值比较：1 个窗口切不出前后段，2 个窗口各段只有 1 个点，任何抖动都会被读成趋势。因此窗口数 < 3 时 `analysis_summary` 里的 `trend` 为 `unknown`（不是 `stable`），`decision_log.md` 写 `trend=unknown` 并说明「a trend needs at least 3 windows」。把「没数据」写成 `stable` 会让读者以为积压已经稳定。
+> - Multiple rows within the same window (export retries / duplicate collection) keep only the **latest** row; the merged count is written to `analysis_summary.duplicate_windows_merged` and explicitly surfaced in the CLI and `decision_log.md`. Otherwise a single observation could fill "3 consecutive windows", bypassing anti-oscillation confirmation.
+> - Only window indices that are **adjacent** (step 1) count toward the consecutive streak. Missing windows in between (collection gaps, dropped rows) break the streak, preventing records hours apart from being stitched into "sustained violation for 15 minutes".
+> - **OOM recency is likewise computed from window indices, not row counts.** "Whether an OOM occurred within the last `RECENT_OOM_WINDOWS` (5) windows" uses window-index differences, and `oom_historical.windows_since_last_oom` is also a window difference; the N in "no OOM in the last N windows" counts only **temporally contiguous** observed windows (`_trailing_window_span`). Computing it over "the last N rows" erases gaps: after one OOM followed by 45 missing windows and then two clean rows, the old implementation still reported "2 events in the last 5 windows" and suggested a pool change requiring a restart, when that OOM was actually 47 windows (~4 hours) back.
+> - When a signal has appeared but the consecutive-window count has not reached its confirmation threshold, the output layer flags it as "pending confirmation" (`pending_ttft_violations` / `pending_itl_violations` / `pending_low_util_windows`) — no action, and no claim that the deployment is healthy.
+> - **Rounds that reach the confirmation threshold but are suppressed** (cooldown is the only suppression source: `SafeguardEngine.is_allowed` has only cooldown and "one action per cycle" as rules; an elevated error rate only attaches a notice and never blocks actions) are written to the same keys: the streak count exists only inside the discarded `action.reason`, so without supplemental disclosure the reader cannot see how long the violation has persisted. The report says "the N-window confirmation threshold was reached, but no action was executed this cycle", not "no adjustment needed".
+> - **A suppressed `action.reason` must be carried over in full, not just as a field name and numbers.** `pending_ttft_violations` / `pending_itl_violations` / `pending_low_util_windows` only backstop those three signals: when an OOM mitigation action (reduce concurrency → switch KV dtype → change pool) is suppressed by cooldown, the summary retains only one line `OOM events: N` and the body only "a signal triggered a change", leaving the reader unable to tell whether OOM (which warrants immediate manual pool change) or an ordinary scale-down was suppressed. Therefore `analysis_summary.cooldown_blocked_action` now carries `reason`: the CLI writes "(trigger reason: ...)" and `decision_log.md` writes `Trigger: ...`; for the low-utilization tier, once it confirms the suppressed action is exactly `scale_replicas`, it states directly "scale-down withheld by cooldown", no longer falling back to the guess list "possibly blocked by cooldown, the error-rate gate, or KV projection constraints".
+> - **A known suppression reason must not be rendered as a guess list.** The TTFT/ITL threshold tier previously still wrote "but no action was executed this cycle (possibly suppressed by cooldown or the error-rate gate): verify the reason before deciding on manual intervention" — the line above on the same screen already said "suppressed suggestion: `scale_replicas`, replicas 1 -> 2 (trigger reason: TTFT SLO violated for 4 consecutive windows)", yet the next line demoted it back to an open question and named an "error-rate gate" that does not exist in the code. Now, on cooldown suppression, it states "the change that should have run was suppressed by the post-action cooldown (suppressed suggestion: ...): it will be re-evaluated automatically after the cooldown ends, usually requiring no manual intervention", and `decision_log.md` writes `held by the post-action cooldown ... is the suppressed suggestion above`; only when there truly is no cooldown does it fall back to "no executable action was produced this cycle, please check the decision_log".
+> - **Trends require at least 3 windows.** Trends compare the means of a before and after segment: 1 window cannot be split into segments, and with 2 windows each segment has a single point, so any jitter reads as a trend. Therefore with fewer than 3 windows, `trend` in `analysis_summary` is `unknown` (not `stable`), and `decision_log.md` writes `trend=unknown` with the note "a trend needs at least 3 windows". Writing "no data" as `stable` would lead readers to believe the backlog has stabilized.
 
-### 操作映射
+### Action Mapping
 
 ```
-TTFT 违反  → 队列平稳且可降并发则降 max_num_seqs，否则扩容
-              （队列持续增长说明由到达率上升导致，扩容更能缓解积压）
-ITL 违反   → 违反窗口内 GPU util > 0.9 或不可降并发（max_num_seqs ≤ 32）时扩容，
-              否则降 max_num_seqs
-              （算力饱和时降并发无用；并发已达下限时只能扩容）
-KV 临界    → 激进降低 max_num_seqs（× 0.75）
-KV 偏高    → 切换 FP8 KV Cache（仅当生效 dtype 每元素占用比 fp8 更多时；
-              auto 在 fp8 权重下已等价、int8 与 fp8 同为 1B、int4 更小，均不切换）
-GPU 低     → 缩容（最小 1 副本；KV ≥ 高水位时不缩容，改为标记成本节省被推迟）
-OOM        → 激进降低 max_num_seqs（× 0.6，下限与规划器一致：MIN_MAX_NUM_SEQS=16）
-并发已在下限（OOM/KV 临界无法再降 max_num_seqs）→ 不静默无操作，依次升级：
-              生效 dtype 比 fp8 占用更多则切 FP8 KV（中风险）；
-              已是 fp8 则建议换更大显存 GPU 池（高风险，人工确认）
-扩容至上限 → 达 maximum_gpu_count / 池容量时升级为高风险建议（人工确认）：
-              TP>1、为偶数且减半后显存放得下 → 建议 change_tp；
-              减半后每卡显存约翻倍超出物理显存 → 改建议 change_gpu_pool（更大显存池）；
-              TP=1 或 TP 为奇数 → 建议 change_gpu_pool
+TTFT violation  → reduce max_num_seqs if the queue is stable and concurrency can drop; otherwise scale up
+                  (a persistently growing queue indicates the rise comes from the arrival rate; scaling up relieves backlog better)
+ITL violation   → scale up when GPU util > 0.9 within violating windows or concurrency cannot drop (max_num_seqs ≤ 32);
+                  otherwise reduce max_num_seqs
+                  (reducing concurrency is useless when compute is saturated; only scaling up helps at the concurrency floor)
+KV critical     → aggressively reduce max_num_seqs (× 0.75)
+KV high         → switch to FP8 KV cache (only when the effective dtype's per-element footprint exceeds fp8's;
+                  auto is already equivalent under fp8 weights, int8 and fp8 are both 1B, int4 is smaller — none of these switch)
+GPU low         → scale down (minimum 1 replica; not allowed when KV ≥ the high watermark — instead, defer the cost saving with a flag)
+OOM             → aggressively reduce max_num_seqs (× 0.6, floor aligned with the planner: MIN_MAX_NUM_SEQS=16)
+Concurrency already at floor (OOM/KV critical can no longer reduce max_num_seqs) → no silent no-op; escalate in order:
+                  switch to FP8 KV if the effective dtype's footprint exceeds fp8's (medium risk);
+                  if already fp8, recommend a larger-memory GPU pool (high risk, manual confirmation)
+Scale-up at limit → when maximum_gpu_count / pool capacity is reached, escalate to a high-risk recommendation (manual confirmation):
+                  TP > 1, even, and memory fits after halving → suggest change_tp;
+                  halving would roughly double per-GPU memory beyond physical capacity → suggest change_gpu_pool (larger-memory pool) instead;
+                  TP = 1 or odd → suggest change_gpu_pool
 ```
 
-> **ITL 分支的 GPU 判据只看「违反 ITL 的那几个窗口」。** 用全程 `max(gpu_util)`
-> 会把很久以前的一次尖峰（扩容前的预热突发、历史压测）永久算作「此刻算力饱和」，
-> 于是「降批次」分支再也走不到：实测 8 个窗口里只有第 1 个窗口 GPU 95%、其余与
-> 最后 3 个违反窗口都是 45%，全程 max 口径给出 `scale_replicas`（副本 1→2，成本
-> 翻倍），而真正的原因是单副本批处理过大——按违反窗口判定后正确降
-> `max_num_seqs` 64→32。KV 临界判据同样只取最近的窗口，理由一致：结论要对
-> **当下**的状态成立。
+> **The ITL branch's GPU criterion looks only at "the windows violating ITL".** Using the whole-run `max(gpu_util)` permanently treats a long-ago spike (a warm-up burst before scale-up, a historical benchmark) as "compute is saturated right now", so the "reduce batch" branch becomes unreachable: measured, with only the 1st of 8 windows at GPU 95% and the rest — including the last 3 violating windows — at 45%, the whole-run-max criterion yields `scale_replicas` (replicas 1→2, doubling cost), when the real cause is an oversized single-replica batch — after switching to the violating-window criterion, `max_num_seqs` is correctly reduced 64→32. The KV criticality criterion likewise takes only the most recent window, for the same reason: conclusions must hold for the **current** state.
 
-> **「减半 TP」必须先过显存关。** 权重与 KV 都按 1/tp 切分，TP 减半意味着每卡占用
-> 约翻倍：当前已占 80%（`estimated_memory_headroom=0.2`）时减半后约 160%，必然 OOM
-> ——而 OOM 正是触发扩容的那类症状，给出这种建议等于把问题原地放大。因此判定时用
-> `1 - memory_headroom` 估算当前占用，超过 50% 就不再建议 `change_tp`，改为建议换
-> 更大显存的池，并在理由里写明当前占用百分比。
+> **"Halve TP" must first pass the memory gate.** Both weights and KV are split by 1/tp, so halving TP roughly doubles per-GPU usage: at 80% already occupied (`estimated_memory_headroom=0.2`), after halving it is ~160% and OOM is guaranteed — and OOM is precisely the class of symptom that triggered the scale-up, so such a recommendation amplifies the problem in place. Therefore the judgment estimates current usage with `1 - memory_headroom`; above 50% it no longer suggests `change_tp` and instead suggests a larger-memory pool, stating the current usage percentage in the reason.
 >
-> 两条判据取**更保守者**：plan 快照的 `estimated_memory_headroom` 是**规划时**的
-> 估计，而触发扩容的这波流量本来就没被算进那个估计里。所以观测到的平均 KV 利用率
-> 同样要过一遍同一把尺子——`avg_kv × 2 > 100%`（即观测值超过 50%）时一律判定为放
-> 不下，理由改写为 `observed KV cache utilization 92%`。否则会出现自相矛盾的输出：
-> 同一份报告一边告警「KV 利用率持续偏高（均值 92%）」，一边建议把 TP 4→2 让每卡
-> KV 需求翻倍。旧产物缺 `estimated_peak_memory_per_gpu_gb` /
-> `estimated_memory_headroom`（默认 0）时无法用快照判断，按「未知即不阻断」保留原
-> 建议（观测值判据仍然生效）。
+> The two criteria take the **more conservative** one: the plan snapshot's `estimated_memory_headroom` is an estimate made **at planning time**, and the traffic wave that triggered the scale-up was never part of that estimate. So the observed average KV utilization must pass through the same ruler — whenever `avg_kv × 2 > 100%` (i.e., the observation exceeds 50%), the verdict is "does not fit" and the reason is rewritten to `observed KV cache utilization 92%`. Otherwise the output contradicts itself: the same report warns "KV utilization persistently high (average 92%)" while suggesting TP 4→2, doubling per-GPU KV demand. Legacy artifacts missing `estimated_peak_memory_per_gpu_gb` / `estimated_memory_headroom` (default 0) cannot be judged from the snapshot, so the original suggestion is kept under "unknown means do not block" (the observation-based criterion still applies).
 
-> **扩容上限有两个口径，取较小者。** `maximum_gpu_count` 是 SLO 给的**预算**，
-> `deployment_plan.yaml` 里的 `gpu_pool_capacity`（生成方案时该池的可用卡数）是
-> 集群**物理**上限，理由里会写明触到的是哪一个（`scaled to GPU budget (8/8 GPUs used)`
-> 或 `scaled to pool capacity (8/8 GPUs used)`）。只看预算会给出池里根本没有卡的
-> 配置：池 8 卡、预算 16 时，2 副本 × TP4 已占满整池，仍被建议扩到 3 副本 = 12 卡。
-> 旧 plan 文件没有该字段时可以正常加载（为 `None`），此时退化为只看预算。
+> **The scale-up ceiling has two bases; take the smaller.** `maximum_gpu_count` is the **budget** set by the SLO, while `gpu_pool_capacity` in `deployment_plan.yaml` (the pool's available GPUs at plan time) is the cluster's **physical** ceiling; the reason states which one was hit (`scaled to GPU budget (8/8 GPUs used)` or `scaled to pool capacity (8/8 GPUs used)`). Looking only at the budget yields configurations the pool cannot supply: with an 8-GPU pool and a budget of 16, 2 replicas × TP4 already fill the pool, yet a scale-up to 3 replicas = 12 GPUs is still suggested. Legacy plan files without this field load normally (as `None`), degrading to budget-only checks.
 >
-> 「用满上限」与「已经超上限」必须分开说。预算被下调、或实际部署与 plan 不一致时，
-> 当前占用会大于上限（8 卡部署 vs `maximum_gpu_count=4`），此时理由写成
-> `scaled to GPU budget (8/4 GPUs used)` 是自相矛盾的：读者会读成「8 个里用了 8 个」，
-> 看不出这是一个需要立即处置的合规问题，`scaled to ...` 还暗示扩容已经发生过。因此
-> 超上限时改写为 `the deployment already uses 8 GPUs, above the GPU budget of 4`。
-> 同一情形下若减半 TP 会 OOM 而改建议换池，还要补一句「换池不改卡数，预算本身要调」
-> ——换池后仍是 8 卡，依然在 4 卡预算之外，否则读者会以为换池同时解决了超预算。
+> "At the limit" and "over the limit" must be stated separately. When the budget is lowered, or the actual deployment diverges from the plan, current usage can exceed the ceiling (an 8-GPU deployment vs. `maximum_gpu_count=4`); writing `scaled to GPU budget (8/4 GPUs used)` is self-contradictory: readers parse it as "8 of 8 used" and miss that this is a compliance problem requiring immediate action, and `scaled to ...` also implies the scale-up already happened. Therefore over the limit it is rewritten to `the deployment already uses 8 GPUs, above the GPU budget of 4`. In the same situation, if halving TP would OOM and the suggestion switches to a pool change, one more sentence is added: "a pool change does not change the GPU count; the budget itself must be raised" — after the change it is still 8 GPUs, still outside the 4-GPU budget, otherwise readers would believe the pool change also resolved the budget overrun.
 
-> **「均值未越线」不等于 KV 没问题。** 预防性的「持续偏高 → 换 fp8」必须看全程
-> 均值（它要回答的是长期占用，不是此刻），但这恰好会平均掉正在爬升的当下窗口：
-> 9 个窗口 KV 50%→92% 时均值只有 70%，既不切换 dtype，也不置任何标记——报告一边
-> 印着 `KV max=92%`，一边写 `No action needed / within acceptable parameters`，
-> CLI 更直接输出「当前部署在可接受范围内」。因此最近窗口越线、均值未越线、且本轮
-> 没有任何降 KV 手段（降批量/扩容/切 dtype/换池）时，置 `kv_high_rising` 并记录
-> `latest_kv` / `avg_kv` / `windows_above_high`：**不操作**，但报告与 CLI 都要说明
-> 「已越线、尚未持续、本次不换 dtype、部署不在可接受范围」。均值本身已越线时走
-> `kv_high_unactionable`，两者互斥，不能同一份报告重复两条。
+> **"The average has not crossed the line" does not mean KV is fine.** The preventive "persistently high → switch to fp8" must look at the whole-run average (it answers a question about long-term occupancy, not the current moment), but that very averaging smooths away the window currently climbing: with KV going 50%→92% over 9 windows the average is only 70%, so neither the dtype is switched nor any flag is set — the report prints `KV max=92%` on one line and `No action needed / within acceptable parameters` on another, and the CLI outright says "current deployment is within acceptable range". Therefore, when the latest window crosses the line, the average has not, and this cycle has no KV-lowering lever (reduce batch / scale up / switch dtype / change pool), `kv_high_rising` is set and `latest_kv` / `avg_kv` / `windows_above_high` are recorded: **no action**, but both the report and the CLI must say "crossed the line, not yet sustained, no dtype switch this cycle, the deployment is not within acceptable range". When the average itself has crossed, the `kv_high_unactionable` path applies; the two are mutually exclusive and must not both appear in one report.
 
-> OOM/KV 临界在并发已到下限时若什么都不产出，报告会把「正在发生 OOM」误报为
-> 「部署健康」，因此这两条安全关键分支必须给出可执行的缓解建议（降 KV 精度或换池）。
+> If the OOM/KV-critical branches produce nothing when concurrency is already at the floor, the report would misreport "an OOM is happening right now" as "the deployment is healthy", so these two safety-critical branches must yield executable mitigation recommendations (lower-KV precision or a pool change).
 >
-> **观测流量必须先与规划速率对账。** plan 里的容量、延迟与副本数都按
-> `traffic.jsonl` 分析出的速率算出，该速率被记录为 `planned_avg_rps` /
-> `planned_peak_rps`。telemetry 的峰值请求速率超过规划峰值 2 倍
-> （`LOAD_BEYOND_PLAN_FACTOR`）时，`Telemetry Analysis Summary` 必须显式告警：
-> 说明观测速率是规划速率的多少倍、容量与延迟都来自那个规划速率，因此下面的违反
-> 意味着**规划的输入已过期**，要拿真实流量的 trace 重跑 `plan`，而不是按当前方案
-> 继续扩副本。示例场景 1 恰好是这种情况：规划峰值 0.5 RPS、实测 21 RPS（42 倍），
-> 只输出「扩到 2 副本」会让人以为这是该方案的容量上限，实际连量级都不对。旧 plan
-> 没有这两个字段时（`None`）不做比较、不臆造结论。
+> **Observed traffic must first be reconciled against the planned rate.** The capacity, latency, and replica count in the plan are all computed from the rates analyzed from `traffic.jsonl`, which are recorded as `planned_avg_rps` / `planned_peak_rps`. When telemetry's peak request rate exceeds the planned peak by 2× (`LOAD_BEYOND_PLAN_FACTOR`), the `Telemetry Analysis Summary` must explicitly warn: state how many times the observed rate exceeds the planned one, that capacity and latency both derive from that planned rate, and that the violations below therefore mean **the plan's input is stale** — re-run `plan` with a trace of real traffic rather than continuing to add replicas on the current plan. Example scenario 1 is exactly this case: planned peak 0.5 RPS vs. measured 21 RPS (42×); outputting only "scale to 2 replicas" makes readers believe that is the plan's capacity ceiling, when it is off by an order of magnitude. Legacy plans without these two fields (`None`) skip the comparison and invent no conclusion.
 >
-> **这条告警必须同时推翻结论句。** 只把它放在 `Telemetry Analysis Summary` 里并不
-> 够：三份示例产物的结论段落原本照旧写着 `No action needed. Current deployment is
-> within acceptable parameters.`，CLI 更只打「无需调整：当前部署在可接受范围内」。
-> plan 的副本数、容量余量、延迟估算全部由那个规划速率推出，30 倍差距下「可接受」
-> 描述的是另一个（小得多的）负载，两个通道都不能这么说。现在无动作时报告输出
-> `Plan input is out of date (N× the planned peak)` 取代健康声明，CLI 同步提示
-> 「观测负载远超规划假设」并要求先用与实测速率相符的 traffic 重跑 `plan`；
-> `load_beyond_plan` 也计入「延迟/SLO 正常」这句前提判断，只有它不成立时那句话才
-> 能说出口。
+> **This warning must also override the conclusion sentence.** Putting it only in the `Telemetry Analysis Summary` is not enough: the conclusion paragraphs of the three example artifacts originally still read `No action needed. Current deployment is within acceptable parameters.`, and the CLI printed only "no adjustment needed: current deployment is within acceptable range". The plan's replica count, capacity headroom, and latency estimates all derive from that planned rate; at a 30× gap, "acceptable" describes a different (much smaller) load, and neither channel may say so. Now, with no actions, the report outputs `Plan input is out of date (N× the planned peak)` in place of the health statement, and the CLI prompts "observed load far exceeds planning assumptions" and requires re-running `plan` with traffic matching the measured rate; `load_beyond_plan` also joins the premises behind "latency/SLO healthy" — only when it does not hold may that sentence be uttered.
 >
-> **可选字段缺失要能降级，不能崩。** `planned_avg_rps` / `planned_peak_rps` 在
-> schema 里都是 `float | None`，手写或精简过的 plan 可能只留峰值。格式化那行时必须
-> 用 `is not None` 判断，而不是 `beyond.get('planned_avg_rps', 0)`——键存在但值为
-> `None` 时 `.get` 的默认值不生效，`f"{None:.2f}"` 会抛
-> `TypeError: unsupported format string passed to NoneType.__format__`，整个
-> reconcile 以裸 traceback 收场、产物一个都不落。缺均值时只报峰值即可；同一个键在
-> 报告开头的 `Telemetry Analysis Summary` 早已按「可为 None」处理，两处口径必须
-> 一致。
+> **Missing optional fields must degrade, not crash.** `planned_avg_rps` / `planned_peak_rps` are `float | None` in the schema; hand-written or trimmed plans may keep only the peak. When formatting that line, test with `is not None` rather than `beyond.get('planned_avg_rps', 0)` — when the key exists with value `None`, `.get`'s default does not apply, and `f"{None:.2f}"` raises `TypeError: unsupported format string passed to NoneType.__format__`, ending the whole reconcile with a bare traceback and not a single artifact written. With the mean missing, reporting only the peak suffices; the same key in the report's opening `Telemetry Analysis Summary` already handles None, and both sites must stay consistent.
 >
-> **错误率偏高不自动改配置。** 延迟/SLO 指标正常但平均错误率超过 5% 时，不产出
-> 任何自动操作——高错误率多源于应用层或上游故障，盲目扩容/降并发可能加重故障。
-> 但输出层会明确提示「错误率偏高、请人工排查」，而**不会**声称「当前部署在可接受
-> 范围内」，避免把「37% 请求失败」误报为健康。
+> **An elevated error rate does not automatically change configuration.** When latency/SLO metrics are healthy but the average error rate exceeds 5%, no automatic action is produced — high error rates usually stem from application-layer or upstream failures, and blindly scaling up or reducing concurrency may worsen the incident. The output layer does explicitly note "error rate elevated, please investigate manually", and **never** claims "current deployment is within acceptable range", avoiding misreporting "37% of requests failing" as healthy.
 >
-> **四类「无操作」提示互相独立，必须全部输出。** 冷却期压制、错误率偏高、KV 偏高
-> 不可自动缓解、GPU 低利用不可缩容可以同时成立（例如错误率 37% 且 KV 已 92%），
-> CLI 与 `decision_log.md` 会逐条打印，而不是只显示优先级最高的一条。此前用
-> `elif` 串联，错误率偏高会把「KV 偏高但无自动手段」的容量风险整条吞掉——运维
-> 只看到排查错误率，忽略即将 OOM 的信号。只有四者全不成立时才输出「无需调整」。
+> **The four kinds of "no action" notices are independent and must all be output.** Cooldown suppression, elevated error rate, KV high with no automatic relief, and GPU underutilized with no scale-down can all hold simultaneously (e.g., a 37% error rate and KV at 92%); the CLI and `decision_log.md` print each one rather than only the highest-priority item. They were previously chained with `elif`, so an elevated error rate swallowed the entire capacity risk of "KV high but no automatic lever" — operators saw only "investigate the error rate" and missed the imminent OOM signal. "No adjustment needed" is output only when none of the four holds.
 >
-> **这些提示也不能被同周期的动作掩盖。** 产出动作说明「本轮有一件可以做的事」，
-> 不等于其他异常已消失：连续 3 窗违反 TTFT 会给出降并发建议，而同一批 telemetry
-> 里 37% 请求失败与这次调参无关。`decision_log.md` 因此在动作之外单独输出
-> `## Unresolved Signals` 段落，CLI 也会在动作行后追加提示，并说明「本次动作只针对
-> 延迟/SLO 信号，并不解决请求失败」。此前的错误率标记带 `not actions` 前置条件，
-> 因此只要同周期产出动作，37% 的失败率就只剩摘要里一行原始数字。
+> **These notices must not be masked by same-cycle actions either.** Producing an action means "there was something that could be done this cycle", not that other anomalies have vanished: 3 consecutive windows of TTFT violation yield a reduce-concurrency suggestion, while 37% request failures in the same telemetry have nothing to do with that tuning. `decision_log.md` therefore outputs a separate `## Unresolved Signals` section alongside actions, and the CLI appends a notice after the action line stating "this action targets only latency/SLO signals and does not resolve request failures". The error-rate flag previously carried an `not actions` precondition, so whenever an action was produced in the same cycle, a 37% failure rate survived only as a raw number in the summary.
 >
-> **反过来，无动作时「延迟指标正常」也是一句前提判断。** 错误率提示曾无条件写
-> 「延迟指标正常，但错误率偏高」，可同一份 telemetry 完全可能既 37% 失败、又只
-> 违反了 2 个窗口 TTFT（未达 3 窗确认阈值，因此不产出动作），终端于是先打印
-> 「延迟指标正常」再打印「已连续 2 个窗口违反 TTFT SLO」，同屏自相矛盾。现在只有
-> 冷却压制、未达阈值的 TTFT/ITL/低利用违反、无自动手段的 KV/低利用风险都不成立时
-> 才保留该说法，否则改称「延迟/容量信号也未全部解决」。
+> **Conversely, with no actions, "latency metrics are healthy" is itself a premise judgment.** The error-rate notice once unconditionally wrote "latency metrics are healthy, but the error rate is elevated", yet the same telemetry could plausibly have both 37% failures and only 2 windows of TTFT violation (below the 3-window confirmation threshold, hence no action), so the terminal would print "latency metrics are healthy" and then "TTFT SLO violated for 2 consecutive windows" — self-contradictory on one screen. Now the phrase is kept only when none of the following hold: cooldown suppression, sub-threshold TTFT/ITL/low-utilization violations, and KV/low-utilization risks with no automatic lever; otherwise it is reworded to "latency/capacity signals are also not fully resolved".
 >
-> **「无自动缓解手段」只能在候选列表成型后下结论。** 这句话原本在生成 KV 偏高候选
-> 时无条件置位（条件是「生效 KV dtype 已是最低占用」），但降批量、扩容、换更大显存
-> 池同样是缓解手段：KV 96% + fp8 权重（auto≡fp8）时报告会一边建议
-> `max_num_seqs 128 → 96`（明确降低 KV 占用），一边在 `## Unresolved Signals` 声称
-> `no automated relief available`、建议人工扩容，同屏自相矛盾。现在该标记改为
-> 「本轮候选中没有任何真正降显存的建议」时才置位（降批量、扩副本、切更低占用 KV
-> dtype、换更大显存池算缓解；缩容、减半 TP 会抬高单卡占用，不算），被冷却期压制的
-> 缓解手段也不会被说成「不存在」。
+> **"No automated relief" may only be concluded after the candidate list is formed.** This flag was originally set unconditionally when generating KV-high candidates (the condition being "the effective KV dtype already has the lowest footprint"), but reducing the batch, scaling up, and switching to a larger-memory pool are also relief levers: with KV at 96% and fp8 weights (auto≡fp8), the report would suggest `max_num_seqs 128 → 96` (explicitly lowering KV usage) while claiming `no automated relief available` in `## Unresolved Signals` and recommending manual scale-up — self-contradictory on one screen. The flag is now set only when "no candidate this cycle genuinely reduces memory" (reduce batch, add replicas, switch to a lower-footprint KV dtype, and a larger-memory pool count as relief; scale-down and TP halving raise per-GPU usage and do not), and a relief lever suppressed by cooldown is never described as "nonexistent".
 >
-> **「扩容」这条建议也要先看池里还剩几张卡。** 该标记的文案里还写着
-> `consider scaling out or moving to a larger-memory pool`，但扩容要的是卡：实测池容量
-> 4 卡、plan 为 replicas=1 × TP4（正好占满），报告同屏印着 `GPU Pool Capacity: 4 GPUs`
-> 与 `consider scaling out`——再开一个副本要 4 张卡，池里一张都没有。现在
-> `decide_actions` 把 `gpu_footprint`（`used` / `capacity` / `spare` /
-> `gpus_per_replica`）写进 `analysis_summary`，输出层按 `spare ≥ gpus_per_replica`
-> 分档：够一个副本才说「池里还空着 N 张，扩容或换更大显存的池都可以」；不够就改写为
-> 「扩容当前不可行：已占满池内 4 张卡中的 4 张，再开一个副本还要 4 张——当天能做的只有
-> 换更大显存的池（或先扩池）」。
+> **The "scale up" recommendation must also check how many GPUs remain in the pool.** That flag's copy still read `consider scaling out or moving to a larger-memory pool`, but scaling out needs GPUs: measured, with a pool capacity of 4 and the plan at replicas=1 × TP4 (exactly full), the report printed `GPU Pool Capacity: 4 GPUs` and `consider scaling out` on the same screen — another replica needs 4 GPUs and the pool has none. Now `decide_actions` writes `gpu_footprint` (`used` / `capacity` / `spare` / `gpus_per_replica`) into `analysis_summary`, and the output layer branches on `spare ≥ gpus_per_replica`: only with room for one replica does it say "the pool has N spare GPUs; scaling out or moving to a larger-memory pool are both viable"; otherwise it rewrites to "scaling out is currently infeasible: 4 of the pool's 4 GPUs are used, and another replica needs 4 — the only same-day option is a larger-memory pool (or expanding the pool first)".
 >
-> **「dtype 已是最低占用」只在 dtype 真的最低时才能说。** 该标记的文案断言「生效的
-> KV dtype 已是最低占用」，所以只应在每 token 占用已不高于 fp8（1 字节）时置位。
-> 实测 `minimum_quality_retention: 0.999` → planner 只能给 bf16 权重（2 字节/token），
-> KV 持续 92% 时切 fp8 被质量约束拦下、候选为空，旧实现于是同时置位
-> `kv_dtype_quality_blocked` 与 `kv_high_unactionable`：终端连着印两行——先写
-> 「生效的 KV dtype 已是最低占用，无自动可执行的缓解手段：请人工评估扩容或更换更大
-> 显存的 GPU 池」，紧接着写「切 fp8 被质量约束拦下」，`decision_log.md` 的两条 note
-> 同样并列。前一句既不是事实（放宽这一条约束就能把 KV 减半），又把运维直接推向买卡。
-> 现在质量拦截发生时只保留 `kv_dtype_quality_blocked` 这一条专属披露（该键本身已在
-> `UNRESOLVED_SIGNAL_KEYS` 里，不会退回「可接受范围」）。
+> **"The dtype already has the lowest footprint" may only be said when it truly is lowest.** That flag's copy asserts "the effective KV dtype already has the lowest footprint", so it should be set only when the per-token footprint is no higher than fp8's (1 byte). Measured, `minimum_quality_retention: 0.999` → the planner can only give bf16 weights (2 bytes/token); with KV persistently at 92%, the switch to fp8 was blocked by the quality constraint and the candidate list was empty, so the old implementation set both `kv_dtype_quality_blocked` and `kv_high_unactionable`: the terminal printed two consecutive lines — first "the effective KV dtype already has the lowest footprint, no automatically executable relief: manually evaluate scaling out or a larger-memory GPU pool", immediately followed by "the fp8 switch was blocked by the quality constraint" — with the two notes likewise side by side in `decision_log.md`. The first sentence is not even true (relaxing that one constraint would halve KV), and it pushes operators straight toward buying cards. Now, when the quality block occurs, only the dedicated `kv_dtype_quality_blocked` disclosure is kept (the key is already in `UNRESOLVED_SIGNAL_KEYS` and never falls back to "acceptable range").
 >
-> **降批量的下限必须与规划器同源。** OOM 分支曾把下限硬编码成 8，而规划器的
-> `MIN_MAX_NUM_SEQS = 16`（低于它就「不如换 TP/PP 或加卡」）：plan 的
-> `max_num_seqs=16` 时会给出 `16 → 9`。但规划器永远不会产出 <16 的配置，下一轮
-> plan 又把它抬回 ≥16，于是 OOM→9→16→OOM 反复震荡；同一引擎的 KV 临界分支在同样
-> 情形下却会升级为降 KV 精度/换池，两条安全关键分支行为还不一致。现在 OOM、KV
-> 临界、TTFT 三个分支共用 `MIN_MAX_NUM_SEQS`，并发已在下限时直接升级缓解手段。
+> **The batch-reduction floor must share a source with the planner.** The OOM branch once hardcoded a floor of 8, while the planner's `MIN_MAX_NUM_SEQS = 16` (below it, "better to change TP/PP or add GPUs"): with a plan's `max_num_seqs=16`, it would suggest `16 → 9`. But the planner never produces configurations below 16, and the next plan run would push it back to ≥16, producing an OOM→9→16→OOM oscillation; meanwhile the same engine's KV-critical branch would escalate to lower-KV precision / pool change in the same situation — two safety-critical branches behaving inconsistently. Now the OOM, KV-critical, and TTFT branches all share `MIN_MAX_NUM_SEQS`, and with concurrency already at the floor they escalate the mitigation directly.
 >
-> **缩容必须给 KV 留余量。** 缩容把同样的并发压到更少的副本上，单副本 KV 占用约按
-> `replicas/(replicas-1)` 放大（2→1 就是翻倍）。实测副本 2、GPU 连续 6 窗 15%、
-> KV 92%（dtype 已是 int4）时，旧实现一边给 `scale_replicas 2 → 1`（risk=low），
-> 一边在 `## Unresolved Signals` 说「KV 92% 请人工评估扩容」——照着执行，单副本
-> KV 会到约 184%，把「即将 OOM」变成「马上 OOM」。这与同一文件里
-> `_relieves_kv_pressure` 的口径也矛盾（缩容会抬高单卡占用，本来就不算缓解）。
-> 现在缩容要求最近窗口与均值都不超过 `KV_CACHE_HIGH_THRESHOLD`，否则置
-> `low_util_blocked_by_kv` 并在报告里写明「成本节省被推迟、投影占用 184%、先降
-> max_num_seqs 或换更大显存池」。
+> **Scale-down must leave KV headroom.** Scale-down compresses the same concurrency onto fewer replicas, roughly amplifying per-replica KV usage by `replicas/(replicas-1)` (2→1 doubles it). Measured with 2 replicas, GPU at 15% for 6 consecutive windows, and KV at 92% (dtype already int4), the old implementation suggested `scale_replicas 2 → 1` (risk=low) while stating in `## Unresolved Signals` "KV 92%, manually evaluate scale-up" — follow it and per-replica KV reaches ~184%, turning "about to OOM" into "OOM immediately". This also contradicts the same file's `_relieves_kv_pressure` criterion (scale-down raises per-GPU usage and was never counted as relief). Now scale-down requires both the latest window and the average to stay at or below `KV_CACHE_HIGH_THRESHOLD`; otherwise `low_util_blocked_by_kv` is set and the report states "the cost saving is deferred, projected usage 184%, reduce max_num_seqs or move to a larger-memory pool first".
 >
-> **缩容的代价不只 KV，还有容量。** 缩容同样砍供给：规划余量按
-> `headroom' = 1 − (1 − headroom) × replicas/(replicas−1)` 塌陷。实测 plan 以
-> 2 副本规划、`estimated_capacity_headroom = 0.21`（刚好越过
-> `minimum_capacity_headroom = 0.20`），telemetry 连续 6 窗 GPU 15%、KV 30%、
-> 延迟正常时，输出只有一行 `scale_replicas 2 → 1 (risk=low, confidence=0.70)`；
-> 而同一份规划流量压到 1 个副本上余量是 **−58%**，等于规划峰值下超载 1.58 倍。
-> 负载确实低时缩容是对的，所以这里**不拦动作**，只把投影写进
-> `analysis_summary.scale_down_capacity_shortfall`：CLI 与报告都给出「规划时
-> 21% → 缩容后 −58%（门槛 20%），若流量回到规划峰值这份配置不再成立，请先用实测
-> 速率重跑 plan」。余量充足时（0.92 → 0.84）不出现这条提示。
+> **Scale-down's cost is not just KV — it is capacity too.** Scale-down also cuts supply: the planned headroom collapses as `headroom' = 1 − (1 − headroom) × replicas/(replicas−1)`. Measured with the plan at 2 replicas and `estimated_capacity_headroom = 0.21` (just above `minimum_capacity_headroom = 0.20`), telemetry showing GPU 15%, KV 30%, and healthy latency for 6 consecutive windows, the output was a single line `scale_replicas 2 → 1 (risk=low, confidence=0.70)` — yet compressing the same planned traffic onto 1 replica leaves headroom at **−58%**, i.e., 1.58× overload at the planned peak. When load is genuinely low, scaling down is correct, so the action is **not blocked** here; only the projection is written into `analysis_summary.scale_down_capacity_shortfall`: both the CLI and the report state "21% at plan time → −58% after scale-down (floor 20%); if traffic returns to the planned peak this configuration no longer holds — re-run plan with the measured rates first". With ample headroom (0.92 → 0.84) this notice does not appear.
 
-### 优先级
+### Priority
 
-每次 Reconcile 周期只执行一个操作。代码先收集全部触发信号，再按下列**显式优先级**排序取第一个通过守卫的操作（不再依赖代码书写顺序）：
+Only one action executes per reconcile cycle. The code first collects all triggered signals, then orders them by the following **explicit priorities** and takes the first action that passes the safeguards (no longer relying on code order):
 
-1. OOM（安全关键）
-2. KV Cache 临界（预防 OOM）
-3. SLO 违反（用户可感知影响）
-4. KV Cache 偏高（优化）
-5. GPU 低利用率（成本节省）
+1. OOM (safety-critical)
+2. KV cache critical (OOM prevention)
+3. SLO violation (user-perceivable impact)
+4. KV cache high (optimization)
+5. GPU underutilization (cost saving)
 
-## 安全机制
+## Safeguards
 
-### 连续窗口确认
+### Consecutive-Window Confirmation
 
-不基于单次波动采取操作。扩容需要 3 个连续窗口；缩容需要 5 个。可以防止：
-- 对瞬态负载尖峰的过度反应
-- 扩容和缩容之间的振荡
+No action is taken on a single fluctuation. Scale-up requires 3 consecutive windows; scale-down requires 5. This prevents:
+- Overreaction to transient load spikes
+- Oscillation between scale-up and scale-down
 
-### 非对称阈值
+### Asymmetric Thresholds
 
-缩容比扩容更难触发：
-- 扩容：3 窗口 × 5 分钟 = 15 分钟持续违反
-- 缩容：5 窗口 × 5 分钟 = 25 分钟持续低利用率
+Scale-down is harder to trigger than scale-up:
+- Scale-up: 3 windows × 5 minutes = 15 minutes of sustained violation
+- Scale-down: 5 windows × 5 minutes = 25 minutes of sustained low utilization
 
-这种不对称是刻意的 — 资源不足（SLO 违反）的代价高于轻微过配（浪费 GPU）的代价。
+This asymmetry is deliberate — the cost of insufficient resources (SLO violations) exceeds the cost of slight over-provisioning (wasted GPUs).
 
-### 冷却期
+### Cooldown
 
-任何操作执行后，强制 3 个窗口（15 分钟）的冷却期。冷却期内不允许新操作，无论信号强度如何。这样做的目的：
-- 让上一次操作有时间生效
-- 防止多个变更叠加
-- 给系统稳定时间
+After any action executes, a mandatory cooldown of 3 windows (15 minutes) applies. No new action is allowed during cooldown, regardless of signal strength. The purpose:
+- Give the previous action time to take effect
+- Prevent stacked changes
+- Allow the system to stabilize
 
-冷却状态持久化在输出目录的 `reconcile_state.json` 中（记录上次操作所在的 5 分钟窗口序号）。这样即使 `reconcile` 是无状态的单次调用，跨周期冷却依然生效：`reconcile_workflow` 每次先回读该文件，把 `last_action_window` 回填给 `SafeguardEngine`。
+Cooldown state is persisted in `reconcile_state.json` in the output directory (recording the 5-minute window index of the last action). This way, even though `reconcile` is a stateless single invocation, cross-cycle cooldown still works: `reconcile_workflow` reads the file back each time and fills `last_action_window` into the `SafeguardEngine`.
 
-> **冷却锚点是 telemetry 窗口序号，不是墙钟时间。** 因此用同一份 telemetry 快照重复运行 reconcile 时，`last_action_window` 与当前窗口相同，冷却必然命中——输出会如实说明「检测到需调整的信号，但处于冷却期内」而非再次给出建议。演示或排障需要复现首次建议时，删除输出目录下的 `reconcile_state.json`（或换成包含更新窗口的 telemetry）即可复位；生产上采集停滞、长期复用旧快照时同理，这属于正确行为——没有新窗口就无从判断上次操作是否已生效。
+> **The cooldown anchor is the telemetry window index, not wall-clock time.** Therefore, re-running reconcile on the same telemetry snapshot makes `last_action_window` equal the current window and cooldown necessarily triggers — the output faithfully says "adjustment signals detected, but within cooldown" rather than issuing another suggestion. To reproduce the first-round suggestion for demos or debugging, delete `reconcile_state.json` in the output directory (or use telemetry containing newer windows) to reset; the same applies in production when collection stalls or an old snapshot is reused long-term — this is correct behavior: with no new windows, there is no way to judge whether the last action took effect.
 
-> **被冷却压制的信号不等于「部署健康」。** 当某周期检测到触发信号、但操作因处于冷却期被阻断时，CLI 与 `decision_log.md` 会明确提示「检测到需调整的信号，但处于冷却期内，本次不操作」，而**不会**声称「当前部署在可接受范围内」。否则同一条违反 SLO 的 telemetry 第二次 reconcile 会被误报为健康。守卫通过 `blocked_by_cooldown` 标志把该状态透传给输出层。
+> **A signal suppressed by cooldown does not mean "the deployment is healthy".** When a cycle detects a triggering signal but the action is blocked by cooldown, the CLI and `decision_log.md` explicitly state "adjustment signals detected, but within cooldown, no action this cycle" and **never** claim "current deployment is within acceptable range". Otherwise, reconciling the same SLO-violating telemetry a second time would be misreported as healthy. The safeguards pass this state to the output layer via the `blocked_by_cooldown` flag.
 >
-> 被压制建议的渲染与主路径同口径：`change_gpu_pool` 的目标池留空待人工选定，CLI 与报告均写「（需人工指定目标池）/ (target requires manual selection)」，不显示空箭头（`h800-sxm -> ）`）。被压制建议还带上 `action.reason`：CLI 写「（触发原因：…）」、`decision_log.md` 写 `Trigger: …`，因为 OOM 缓解动作没有 `pending_*` 兜底披露，只留字段名时正文看不出这一轮压的是 OOM 还是缩容。
+> Suppressed suggestions render with the same conventions as the main path: a `change_gpu_pool` target pool left blank pending manual selection is rendered by both CLI and report as "(target requires manual selection)", never as an empty arrow (`h800-sxm -> )`). Suppressed suggestions also carry `action.reason`: the CLI writes "(trigger reason: ...)" and `decision_log.md` writes `Trigger: ...`, because OOM mitigation actions have no `pending_*` backstop disclosure — with only the field name, the body cannot show whether OOM or a scale-down was suppressed this round.
 
-> **冷却历史被丢弃必须披露。** 若状态文件记录的 `last_action_window` 晚于当前 telemetry 窗口（时钟回拨、telemetry 回放或状态文件陈旧），该历史会被忽略并写入 `analysis_summary.state_ignored_reason="future_window"`（含 `state_last_action_window` / `current_window`）。CLI 与 `decision_log.md` 会显式提示「已忽略该历史状态，本次冷却期不生效，可能与上次操作重复」，因为此时本次操作不受跨周期冷却保护，运维需要复核是否重复执行。
+> **Discarded cooldown history must be disclosed.** If the state file's recorded `last_action_window` is later than the current telemetry window (clock rollback, telemetry replay, or a stale state file), that history is ignored and `analysis_summary.state_ignored_reason="future_window"` is written (with `state_last_action_window` / `current_window`). The CLI and `decision_log.md` explicitly note "this history was ignored, cooldown is not in effect this cycle, and the last action may be repeated", because this cycle's action is not protected by cross-cycle cooldown and operators must review whether it duplicates the previous one.
 
-> **「没有历史」与「历史读不出来」是两件事。** `reconcile_state.json` 被外部写坏（断电截断、别的工具按非 UTF-8 写回、`last_action_window` 被改成字符串、顶层不是对象、字段被删）时，早期实现一律返回 `None`，与「首次运行、还没有状态文件」完全无法区分：本轮冷却期不生效、上一次刚执行的扩容会被立刻重复，而终端与 `decision_log.md` 都显示成「首次调整」。现在读取统一走 `load_state()`，返回 `(last_action_window, ignored_reason)`，原因取值 `unreadable` / `not_a_dict` / `missing_field` / `invalid_window`，写入 `analysis_summary.state_ignored_reason`；CLI 打印「跨周期状态文件 reconcile_state.json 无法使用（原因）：冷却期不生效，可能与上次操作重复」，`decision_log.md` 打印 `Cooldown history unreadable` 并把安全检查清单里的「冷却期生效」改写成「本轮不生效」——不能一边丢了冷却历史、一边自夸保护已就位。
+> **"No history" and "history unreadable" are two different things.** When `reconcile_state.json` is corrupted externally (power-loss truncation, written back by another tool in non-UTF-8, `last_action_window` changed to a string, top level not an object, field deleted), early implementations all returned `None`, indistinguishable from "first run, no state file yet": cooldown would not be in effect this cycle, a scale-up just executed would be immediately repeated, and both terminal and `decision_log.md` would display "first adjustment". Reads now go through `load_state()` uniformly, returning `(last_action_window, ignored_reason)` with reasons `unreadable` / `not_a_dict` / `missing_field` / `invalid_window`, written to `analysis_summary.state_ignored_reason`; the CLI prints "cross-cycle state file reconcile_state.json is unusable (reason): cooldown not in effect, the last action may be repeated", and `decision_log.md` prints `Cooldown history unreadable` and rewrites the safety checklist's "cooldown in effect" as "not in effect this cycle" — it must not simultaneously lose the cooldown history and boast that the protection is in place.
 
-> **有动作的周期也要披露「没被动作处置的信号」。** 每轮只输出一条动作，但 TTFT/ITL 的连续窗口数只写在候选动作的 `reason` 里，`pending_*` 又只在「无动作」时才写。于是并发被 OOM 压到下限、本轮只切 KV dtype（或换池）时，延迟越线会随被丢弃的候选一起消失：6 个窗口 TTFT 1600ms（阈值 800ms）、KV 97%、OOM 12 次的输入，产物里只剩一行 `change_kv_cache_dtype`。现在只要最终动作不是为延迟违反选的档，已确认的延迟违反就写入 `unaddressed_ttft_violations` / `unaddressed_itl_violations`，并按动作的实际作用分两档措辞：切 dtype / 换池 / 结构变更 / 缩容写「并不处置这条违反，执行后需复测并另排容量动作」；降批量与扩副本写「不是按这条 SLO 选的档，执行后需复测」（KV 97% 决定的 64 → 48 与 1600ms → 800ms 的目标无关，25% 的降批量不足以构成处置）。豁免以**单个指标**为粒度：TTFT 与 ITL 在 elif 链里互斥，「TTFT 1600ms + ITL 80ms 同时连续 6 窗越线」时动作只为 TTFT 选档，ITL 的 streak 不在任何 reason 里，必须照旧披露。披露行的 `latest_ms`/`threshold_ms` 与报告顶部的 TTFT/ITL 汇总行均保留必要小数：若实测 800.4ms、阈值 800ms 而按整数打印，会得到「800ms > 阈值 800ms」这种两数相同却称越线的自相矛盾文本，且汇总行的 `TTFT max=800ms` 会掩盖同一份 telemetry 的越线事实。
+> **Cycles with actions must also disclose "signals not addressed by the action".** Each round outputs one action, but the TTFT/ITL streak counts exist only in the candidate action's `reason`, and `pending_*` is written only when there is no action. So when OOM pushes concurrency to the floor and this round only switches the KV dtype (or changes the pool), the latency breach disappears along with the discarded candidate: for an input with 6 windows of TTFT 1600ms (threshold 800ms), KV 97%, and 12 OOMs, the artifact would retain only one line `change_kv_cache_dtype`. Now, whenever the final action was not chosen for the latency violation, confirmed latency violations are written to `unaddressed_ttft_violations` / `unaddressed_itl_violations`, with wording split into two tiers by the action's actual effect: dtype switch / pool change / structural change / scale-down get "does not address this violation; re-measure after execution and schedule a separate capacity action"; batch reduction and adding replicas get "not the tier chosen for this SLO; re-measure after execution" (the 64 → 48 decided by KV 97% has nothing to do with the 1600ms → 800ms target, and a 25% batch reduction does not constitute mitigation). The exemption granularity is a **single metric**: TTFT and ITL are mutually exclusive in the elif chain, so with "TTFT 1600ms + ITL 80ms both breaching for 6 consecutive windows" the action is chosen only for TTFT, the ITL streak appears in no reason, and it must still be disclosed. The disclosure line's `latest_ms`/`threshold_ms` and the report's top TTFT/ITL summary lines both keep necessary decimals: with a measured 800.4ms against a threshold of 800ms printed as integers, you get the self-contradictory "800ms > threshold 800ms" — two equal numbers claimed as a breach — and the summary line's `TTFT max=800ms` would mask the breach in the same telemetry.
 
-> **当前部署必须能核算总卡数。** `decision_log.md` 的 `Current Deployment` 段除 GPU 池/后端/副本数/TP 外，还固定列出 **PP** 与 **GPU Pool Capacity**：总卡数 = 副本 × TP × PP，而 `scale_replicas` 的上限取「GPU 预算 / 池容量」较小者。只写副本与 TP 时，读者既算不出当前占用，也无法判断扩容建议在池里是否放得下（旧产物没有 `gpu_pool_capacity` 时不写该行，不臆造数值）。
+> **The current deployment must be accountable in total GPUs.** The `Current Deployment` section of `decision_log.md` lists, beyond GPU pool / backend / replicas / TP, the fixed entries **PP** and **GPU Pool Capacity**: total GPUs = replicas × TP × PP, and the `scale_replicas` ceiling is the smaller of the GPU budget / pool capacity. With only replicas and TP written, the reader can compute neither the current usage nor whether the scale-up suggestion fits in the pool (legacy artifacts without `gpu_pool_capacity` omit the line and invent no number).
 
-### 单次单操作
+### One Action per Cycle
 
-即使检测到多个信号，也只输出一个操作。这使得：
-- 更容易归因每次变更的效果
-- 避免冲突调整
+Even when multiple signals are detected, only one action is output. This:
+- Makes it easier to attribute each change's effect
+- Avoids conflicting adjustments
 
-### 风险分级
+### Risk Classification
 
-| 风险等级 | 操作类型 | 特征 |
+| Risk level | Action types | Characteristics |
 |----------|----------|------|
-| 低 | scale_replicas, adjust_max_num_seqs | 无需重启，可立即回滚 |
-| 中 | change_kv_cache_dtype | 需要重启，短暂停机 |
-| 高 | change_tp, change_pp, change_precision, change_gpu_pool | 重大重配置，较长停机 |
+| Low | scale_replicas, adjust_max_num_seqs | No restart needed, immediately reversible |
+| Medium | change_kv_cache_dtype | Restart needed, brief downtime |
+| High | change_tp, change_pp, change_precision, change_gpu_pool | Major reconfiguration, longer downtime |
 
-风险等级由 `SafeguardEngine.classify_risk` 统一判定（单一来源），决策引擎不再手填 `risk_level`。中/高风险操作标记为 `requires_restart: true`，建议人工确认后执行。
+Risk levels are determined uniformly by `SafeguardEngine.classify_risk` (single source of truth); the decision engine no longer fills in `risk_level` by hand. Medium/high-risk actions are flagged `requires_restart: true`, with manual confirmation recommended before execution.
 
-## 防震荡示例
+## Anti-Oscillation Example
 
 ```
-窗口 1: TTFT=850ms（违反）     → 无操作 (1/3)
-窗口 2: TTFT=920ms（违反）     → 无操作 (2/3)
-窗口 3: TTFT=780ms（正常）     → 计数器重置 (0/3)
-窗口 4: TTFT=900ms（违反）     → 无操作 (1/3)
-窗口 5: TTFT=950ms（违反）     → 无操作 (2/3)
-窗口 6: TTFT=880ms（违反）     → 操作：降 max_num_seqs
-窗口 7-8: 冷却期（距上次操作 <3 窗口） → 无操作（不管信号如何）
-窗口 9: TTFT=600ms（正常）     → 系统已稳定，无需操作（距上次操作满 3 窗口）
+Window 1: TTFT=850ms (violation)    → no action (1/3)
+Window 2: TTFT=920ms (violation)    → no action (2/3)
+Window 3: TTFT=780ms (healthy)      → counter reset (0/3)
+Window 4: TTFT=900ms (violation)    → no action (1/3)
+Window 5: TTFT=950ms (violation)    → no action (2/3)
+Window 6: TTFT=880ms (violation)    → action: reduce max_num_seqs
+Windows 7-8: cooldown (< 3 windows since last action) → no action (regardless of signals)
+Window 9: TTFT=600ms (healthy)      → system stable, no action needed (3 full windows since last action)
 ```
 
-> 上例队列深度平稳且可降并发，故按「操作映射」走 `adjust_max_num_seqs` 分支
-> （若队列持续增长或并发已达下限，则改为 `scale_replicas` 扩容）；无论哪种，
-> 冷却边界都以「操作所在窗口」为基准：距上次操作**不足 3 个窗口**一律阻断，
-> **满 3 个窗口（15 分钟）即放行**下一次操作。上例操作发生在窗口 6，所以窗口
-> 7、8 被阻断、窗口 9 放行。把这段写成「阻断其后 3 个窗口」会把冷却算成 4 个
-> 窗口（20 分钟）：示例里窗口 9 明明已放行，散文却声称它仍被压制，读者照散文
-> 判断会白白多等一个窗口。示例与代码由
-> `test_doc_cooldown_example_matches_safeguards` 逐窗口钉死。
+> In the example above the queue depth is stable and concurrency can be reduced, so the action mapping takes the `adjust_max_num_seqs` branch (a persistently growing queue or concurrency already at the floor would switch to `scale_replicas` scale-up); either way, the cooldown boundary is anchored to the window containing the action: fewer than **3 windows** since the last action always blocks, and exactly **3 full windows (15 minutes) allows** the next action. The action occurs in window 6, so windows 7 and 8 are blocked and window 9 is allowed. Writing this as "blocks the following 3 windows" would make the cooldown 4 windows (20 minutes): in the example, window 9 is clearly allowed while the prose claims it is still suppressed — a reader following the prose would needlessly wait one extra window. The example and code are pinned window by window by `test_doc_cooldown_example_matches_safeguards`.
 
-## 局限性
+## Limitations
 
-- 固定 5 分钟窗口粒度（不自适应流量模式）
-- SLO 阈值优先来自 `slo.yaml` / plan 快照；仅在两者缺失时才回退到内置默认 800/45（此时 CLI/报告会显式告警阈值来源为默认，供人工复核）
-- 不支持预测性扩容（仅反应式）
-- 无回滚机制（如果操作使情况恶化，依赖下一个 reconcile 周期）
+- Fixed 5-minute window granularity (does not adapt to traffic patterns)
+- SLO thresholds come from `slo.yaml` / the plan snapshot first; only when both are missing do they fall back to the built-in defaults 800/45 (in that case the CLI/report explicitly warns that the threshold source is the default, for manual review)
+- No predictive scale-up (reactive only)
+- No rollback mechanism (if an action makes things worse, rely on the next reconcile cycle)

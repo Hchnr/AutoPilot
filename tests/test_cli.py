@@ -1,4 +1,4 @@
-"""CLI 入口测试（此前为 0% 覆盖）."""
+"""CLI entry-point tests (previously 0% covered)."""
 
 import json
 import logging
@@ -16,32 +16,32 @@ from autopilot.cli import (
 )
 from autopilot.models.slo import DEFAULT_P95_ITL_MS, DEFAULT_P95_TTFT_MS
 
-EXAMPLES = Path(__file__).parent.parent / "examples" / "scenario_1_customer_service"
-EXAMPLES_S2 = Path(__file__).parent.parent / "examples" / "scenario_2_long_generation"
+EYAMPLES = Path(__file__).parent.parent / "examples" / "scenario_1_customer_service"
+EYAMPLES_S2 = Path(__file__).parent.parent / "examples" / "scenario_2_long_generation"
 
 
 def _plan_args(output: str) -> list[str]:
     return [
         "plan",
         "--model",
-        str(EXAMPLES / "model.yaml"),
+        str(EYAMPLES / "model.yaml"),
         "--cluster",
-        str(EXAMPLES / "cluster.yaml"),
+        str(EYAMPLES / "cluster.yaml"),
         "--backends",
-        str(EXAMPLES / "backends.yaml"),
+        str(EYAMPLES / "backends.yaml"),
         "--traffic",
-        str(EXAMPLES / "traffic.jsonl"),
+        str(EYAMPLES / "traffic.jsonl"),
         "--profiles",
-        str(EXAMPLES / "runtime_profiles.yaml"),
+        str(EYAMPLES / "runtime_profiles.yaml"),
         "--slo",
-        str(EXAMPLES / "slo.yaml"),
+        str(EYAMPLES / "slo.yaml"),
         "--output",
         output,
     ]
 
 
 class TestCli:
-    """CLI 命令测试集."""
+    """CLI command test suite."""
 
     def test_version(self):
         result = CliRunner().invoke(main, ["--version"])
@@ -59,7 +59,7 @@ class TestCli:
         result = CliRunner().invoke(main, _plan_args(str(out)))
         assert result.exit_code == 0, result.output
         assert (out / "deployment_plan.yaml").exists()
-        assert "推荐方案" in result.output
+        assert "Recommended plan" in result.output
 
     def test_plan_dry_run_writes_nothing(self, tmp_path):
         out = tmp_path / "plan"
@@ -69,36 +69,39 @@ class TestCli:
         assert "dry-run" in result.output
 
     def test_plan_dry_run_without_output_option(self):
-        """回归: `--dry-run` 不落盘，就不该强制 `--output`.
+        """Regression: `--dry-run` writes nothing to disk, so it must not force `--output`.
 
-        此前 dry-run 也必须给输出目录，与 README「仅打印推荐方案、不写入任何
-        文件」矛盾：用户得先编一个路径，还会怀疑该路径是否被创建/覆盖。
+        Previously dry-run also required an output directory, contradicting the
+        README ("only prints the Recommended plan, writes no files"): users had to
+        invent a path first and then wonder whether it got created/overwritten.
         """
         args = _plan_args("")
         del args[args.index("--output") : args.index("--output") + 2]
         result = CliRunner().invoke(main, args + ["--dry-run"])
         assert result.exit_code == 0, result.output
-        assert "推荐方案" in result.output
-        assert "dry-run: 未写入任何文件" in result.output
-        assert "输出目录" not in result.output
+        assert "Recommended plan" in result.output
+        assert "dry-run: no files written" in result.output
+        assert "output directory" not in result.output
 
     def test_plan_without_output_option_points_at_dry_run(self):
-        """对照: 真要写产物时缺 `--output` 必须给出可执行的报错，而不是 traceback."""
+        """Control: when artifacts really need to be written, a missing `--output` must give an actionable error, not a traceback."""
         args = _plan_args("")
         del args[args.index("--output") : args.index("--output") + 2]
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 2
-        assert "缺少 --output" in result.output
+        assert "Missing --output" in result.output
         assert "--dry-run" in result.output
-        # 报错发生在加载/计算之前，不该先算一遍再失败
-        assert "推荐方案:" not in result.output
+        # the error happens before loading/computation, so it must not compute first and fail afterwards
+        assert "Recommended plan:" not in result.output
 
     def test_plan_warns_on_constraints_left_to_builtin_defaults(self, tmp_path):
-        """回归: slo.yaml 漏写的约束会按内置默认值过滤候选，终端必须点名.
+        """Regression: constraints missing from slo.yaml silently filter candidates by
+        built-in defaults; the terminal must call them out.
 
-        示例 slo.yaml 六项齐全，所以此前没人发现: 一份只写 ``p95_ttft_ms`` 的 SLO
-        文件会让 ITL/质量/余量/卡数四项按 45ms、0.99、20%、16 卡过滤，终端与报告
-        却把这些数字呈现得像用户自己声明的目标。
+        The example slo.yaml has all six entries, so nobody noticed before: an SLO
+        file that only sets ``p95_ttft_ms`` filters the other four items (ITL/quality/
+        headroom/GPU count) by 45ms, 0.99, 20% and 16 cards, while the terminal and
+        report present those numbers as if the user had declared them.
         """
         slo = tmp_path / "slo.yaml"
         slo.write_text(
@@ -113,21 +116,25 @@ class TestCli:
         args[args.index("--slo") + 1] = str(slo)
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
-        assert "slo.yaml 未声明" in result.output
+        assert "slo.yaml does not declare" in result.output
         assert f"P95 ITL {DEFAULT_P95_ITL_MS:g}ms" in result.output
         assert "max GPU count" in result.output
-        # 已声明的 TTFT 不得出现在「未声明」清单里
-        warn_line = result.output.split("slo.yaml 未声明", 1)[1].split("\n", 1)[0]
+        # the declared TTFT must not appear in the "not declared" list
+        warn_line = result.output.split("slo.yaml does not declare", 1)[1].split("\n", 1)[0]
         assert "P95 TTFT" not in warn_line
         report = (out / "decision_report.md").read_text(encoding="utf-8")
         assert "Assumed from built-in defaults" in report
 
     def test_plan_warns_when_rps_basis_is_assumed(self, tmp_path):
-        """回归: 观测跨度不足 1 秒时，终端也要声明速率是假设值.
+        """Regression: when observation span is under 1 second, the terminal must also
+        state that the rate is assumed.
 
-        所有记录同一时间戳时速率只能按「记录数 / 1 秒」假设：3 条同刻请求 = 3
-        req/s。该假设此前只写进 decision_report.md，终端摘要只给 score 与置信度，
-        读起来像「推荐配置已按实测吞吐算过」，而副本数与容量都可能因此偏大。
+        When all records share one timestamp the rate can only be assumed as
+        "record count / 1 second": 3 same-instant requests = 3 req/s. That assumption
+        previously went only into decision_report.md; the terminal summary showed
+        just score and confidence, reading as if the recommended config had been
+        computed from measured throughput — while replica count and capacity may
+        both be inflated by it.
         """
         records = "\n".join(
             '{"timestamp_ms": 1735732800000, "input_tokens": 600,'
@@ -141,49 +148,51 @@ class TestCli:
         args[args.index("--traffic") + 1] = str(traffic)
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
-        assert "观测跨度不足 1 秒" in result.output
-        assert "记录数 / 1 秒" in result.output
-        assert "并非实测值" in result.output
+        assert "observation span is under 1 second" in result.output
+        assert "record count / 1 second" in result.output
+        assert "not a measured value" in result.output
 
     def test_plan_no_rps_assumption_warning_for_measured_span(self, tmp_path):
-        """对照: 跨度足够（示例 trace）时不得出现速率假设提示."""
+        """Control: with a sufficient span (the example trace) the assumed-rate notice must not appear."""
         out = tmp_path / "plan"
         result = CliRunner().invoke(main, _plan_args(str(out)))
         assert result.exit_code == 0, result.output
-        assert "观测跨度不足 1 秒" not in result.output
+        assert "observation span is under 1 second" not in result.output
 
     def test_plan_reports_memory_headroom_is_not_worst_case(self, tmp_path):
-        """回归: 终端要打出显存余量并说明它不是最坏情况上界.
+        """Regression: the terminal must print the memory headroom and state that it is not a worst-case upper bound.
 
-        余量按 min(P99 输入 + P99 输出, max_model_len) 估算：示例场景 5465 token/
-        序列 对 max_model_len 32768，接近窗口的请求单序列 KV 是假设值的 6 倍，几条
-        并发的长上下文请求就能吃光余量并 OOM。终端此前既不打印余量也不提这层口径，
-        只看到 score 与置信度会以为「余量 78% 很安全」。
+        Headroom is estimated as min(P99 input + P99 output, max_model_len): in the example
+        scenario 5465 tokens/sequence vs max_model_len 32768, requests near the window use 6x
+        the assumed KV per sequence, and a few concurrent long-context requests can exhaust
+        the headroom and OOM. The terminal previously printed neither headroom nor this caveat,
         """
         result = CliRunner().invoke(main, _plan_args(str(tmp_path / "plan")))
         assert result.exit_code == 0, result.output
-        assert "显存余量 77.84% 不是最坏情况上界" in result.output
-        assert "按 5465 token/序列 估算" in result.output
-        assert "6 倍" in result.output
+        assert "Memory headroom 77.84% is not a worst-case upper bound" in result.output
+        assert "5465 tokens/sequence" in result.output
+        assert "6x the assumed" in result.output
         assert "OOM" in result.output
 
     def test_plan_worst_case_kv_ratio_just_above_one_keeps_precision(self, tmp_path):
-        """回归: KV 放大倍数略大于 1 时不得印成「1.0 倍」.
+        """Regression: when the KV amplification ratio is slightly above 1 it must not
+        print "1.0x the assumed".
 
-        max_model_len 只比 KV 估算上下文（P99 输入 + P99 输出 = 5000）大 4% 时
-        比值为 1.04，``:.1f`` 会写成「约为假设值的 1.0 倍」——告警在说余量不是
-        最坏情况上界，数值却与假设相同，自相矛盾。
+        When max_model_len is only 4% above the KV estimation context (P99 input +
+        P99 output = 5000), the ratio is 1.04; ``:.1f`` would print "about 1.0x the
+        assumed" — the warning says the headroom is not a worst-case upper bound
+        while the number equals the assumption, self-contradictory.
         """
         model_path = tmp_path / "model.yaml"
         model_path.write_text(
-            (EXAMPLES / "model.yaml")
+            (EYAMPLES / "model.yaml")
             .read_text(encoding="utf-8")
             .replace("max_model_len: 32768", "max_model_len: 5200"),
             encoding="utf-8",
         )
         slo_path = tmp_path / "slo.yaml"
         slo_path.write_text(
-            (EXAMPLES / "slo.yaml")
+            (EYAMPLES / "slo.yaml")
             .read_text(encoding="utf-8")
             .replace("p95_ttft_ms: 800", "p95_ttft_ms: 5000"),
             encoding="utf-8",
@@ -209,19 +218,19 @@ class TestCli:
         args[args.index("--traffic") + 1] = str(traffic)
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
-        assert "不是最坏情况上界" in result.output
-        assert "1.04 倍" in result.output
-        assert "1.0 倍" not in result.output
+        assert "is not a worst-case upper bound" in result.output
+        assert "1.04x the assumed" in result.output
+        assert "1.0x the assumed" not in result.output
 
     def test_plan_no_worst_case_note_when_sized_at_full_window(self, tmp_path):
-        """对照: 上下文已按 max_model_len 封顶时，不得再声称「不是最坏情况上界」."""
-        model_text = (EXAMPLES / "model.yaml").read_text(encoding="utf-8")
+        """Control: when the context is already capped by max_model_len, it must not still claim "is not a worst-case upper bound"."""
+        model_text = (EYAMPLES / "model.yaml").read_text(encoding="utf-8")
         model_path = tmp_path / "model.yaml"
         model_path.write_text(
             model_text.replace("max_model_len: 32768", "max_model_len: 4096"),
             encoding="utf-8",
         )
-        slo_text = (EXAMPLES / "slo.yaml").read_text(encoding="utf-8")
+        slo_text = (EYAMPLES / "slo.yaml").read_text(encoding="utf-8")
         slo_path = tmp_path / "slo.yaml"
         slo_path.write_text(
             slo_text.replace("p95_ttft_ms: 800", "p95_ttft_ms: 5000"),
@@ -248,14 +257,16 @@ class TestCli:
         args[args.index("--traffic") + 1] = str(traffic)
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
-        assert "不是最坏情况上界" not in result.output
+        assert "is not a worst-case upper bound" not in result.output
 
     def test_plan_excludes_fp8_on_sm80_gpu(self, tmp_path):
-        """回归: backends.yaml 的「fp8 requires gpu_arch >= sm_89」必须真的生效.
+        """Regression: backends.yaml's "fp8 requires gpu_arch >= sm_89" must actually take
+        effect.
 
-        constraints 是自由文本、此前从未被解析：A100（sm_80）上照样能推荐 fp8
-        权重 / fp8 KV，而 vLLM 在 sm_80 没有 fp8 kernel，方案到引擎初始化就失败。
-        这里用一个 55B 模型（bf16 装不下 80GB、fp8 装得下）把 fp8 逼成唯一出路。
+        constraints is free text and was previously never parsed: fp8 weights /
+        fp8 KV could still be recommended on A100 (sm_80), but vLLM has no fp8 kernel
+        on sm_80, so the plan fails at engine initialization. Here a 55B model
+        (bf16 does not fit in 80GB, fp8 does) forces fp8 to be the only way out.
         """
         cluster_path = tmp_path / "cluster.yaml"
         cluster_path.write_text(
@@ -270,13 +281,13 @@ class TestCli:
         )
         model_path = tmp_path / "model.yaml"
         model_path.write_text(
-            (EXAMPLES / "model.yaml")
+            (EYAMPLES / "model.yaml")
             .read_text(encoding="utf-8")
             .replace('parameter_count: "32B"', 'parameter_count: "55B"'),
             encoding="utf-8",
         )
         backends_path = tmp_path / "backends.yaml"
-        backends_text = (EXAMPLES / "backends.yaml").read_text(encoding="utf-8")
+        backends_text = (EYAMPLES / "backends.yaml").read_text(encoding="utf-8")
         backends_path.write_text(
             backends_text.replace("tp_values: [1, 2, 4, 8]", "tp_values: [1]").replace(
                 "pp_values: [1, 2]", "pp_values: [1]"
@@ -285,7 +296,7 @@ class TestCli:
         )
         slo_path = tmp_path / "slo.yaml"
         slo_path.write_text(
-            (EXAMPLES / "slo.yaml").read_text(encoding="utf-8").replace(
+            (EYAMPLES / "slo.yaml").read_text(encoding="utf-8").replace(
                 "p95_ttft_ms: 800", "p95_ttft_ms: 4000"
             ),
             encoding="utf-8",
@@ -300,19 +311,19 @@ class TestCli:
             args[args.index(flag) + 1] = str(value)
         result = CliRunner().invoke(main, args)
         assert result.exit_code != 0, result.output
-        assert "要求 fp8 但该 GPU 架构低于 sm_89" in result.output
+        assert "requiring fp8 but with GPU architecture below sm_89" in result.output
 
     def test_plan_allows_fp8_on_hopper_gpu(self, tmp_path):
-        """对照: 同一份 55B 模型在 H800（sm_90）上必须还能用 fp8 规划出来."""
+        """Control: the same 55B model on H800 (sm_90) must still be plannable with fp8."""
         model_path = tmp_path / "model.yaml"
         model_path.write_text(
-            (EXAMPLES / "model.yaml")
+            (EYAMPLES / "model.yaml")
             .read_text(encoding="utf-8")
             .replace('parameter_count: "32B"', 'parameter_count: "55B"'),
             encoding="utf-8",
         )
         backends_path = tmp_path / "backends.yaml"
-        backends_text = (EXAMPLES / "backends.yaml").read_text(encoding="utf-8")
+        backends_text = (EYAMPLES / "backends.yaml").read_text(encoding="utf-8")
         backends_path.write_text(
             backends_text.replace("tp_values: [1, 2, 4, 8]", "tp_values: [1]").replace(
                 "pp_values: [1, 2]", "pp_values: [1]"
@@ -321,7 +332,7 @@ class TestCli:
         )
         slo_path = tmp_path / "slo.yaml"
         slo_path.write_text(
-            (EXAMPLES / "slo.yaml").read_text(encoding="utf-8").replace(
+            (EYAMPLES / "slo.yaml").read_text(encoding="utf-8").replace(
                 "p95_ttft_ms: 800", "p95_ttft_ms: 4000"
             ),
             encoding="utf-8",
@@ -338,12 +349,12 @@ class TestCli:
         assert "precision=fp8" in result.output
 
     def test_plan_warns_when_gpu_arch_is_unknown(self, tmp_path, caplog):
-        """型号未收录时不得替用户判定，fp8 权重与 fp8 KV 各告警一次."""
+        """When the model is not in the catalog the tool must not decide for the user; warn once for fp8 weights and once for fp8 KV."""
         cluster_path = tmp_path / "cluster.yaml"
         cluster_path.write_text(
             "gpu_pools:\n"
             "  - id: mi300x\n"
-            "    gpu_type: MI300X-192GB\n"
+            "    gpu_type: MI300Y-192GB\n"
             "    count: 4\n"
             "    memory_gb: 192\n"
             "    topology: nvlink\n"
@@ -355,21 +366,24 @@ class TestCli:
         with caplog.at_level(logging.WARNING):
             result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
-        warnings = [r for r in caplog.records if "没有校验 fp8" in r.getMessage()]
+        warnings = [r for r in caplog.records if "was not verified" in r.getMessage()]
         assert len(warnings) == 2, [r.getMessage() for r in caplog.records]
         messages = [r.getMessage() for r in warnings]
-        assert any("fp8 权重精度" in m for m in messages)
+        assert any("fp8 weight precision" in m for m in messages)
         assert any("fp8 KV cache" in m for m in messages)
 
     def test_plan_flags_unmeasured_pipeline_parallel(self, tmp_path):
-        """回归: PP>1 时终端必须说明「置信度 1.00」只覆盖单段画像.
+        """Regression: with PP>1 the terminal must state that "confidence 1.00" only
+        covers a single pipeline stage.
 
-        runtime_profiles 的键是 (gpu, backend, precision, tp)，没有流水线维度：
-        PP=2 的 TTFT / ITL 与容量余量都直接搬自 TP=4 的单段画像，不含 bubble。
-        报告里有这条 ⚠️，终端只打「置信度 1.00（精确匹配校准画像）」，读起来像
-        「这个拓扑被实测过」。GPU 单价置 0 是把 PP=2 推上榜首的最短路径。
+        runtime_profiles keys are (gpu, backend, precision, tp) with no pipeline
+        dimension: PP=2 TTFT/ITL and capacity headroom are copied straight from the
+        TP=4 single-stage profile, without bubble. The report carries this ⚠️, but
+        the terminal printed "confidence 1.00 (exactly matched calibrated profile)",
+        reading as if this topology had been measured. Setting GPU unit price to 0
+        is the shortest path to push PP=2 to the top.
         """
-        cluster_text = (EXAMPLES / "cluster.yaml").read_text(encoding="utf-8")
+        cluster_text = (EYAMPLES / "cluster.yaml").read_text(encoding="utf-8")
         cluster_path = tmp_path / "cluster.yaml"
         cluster_path.write_text(
             cluster_text.replace("hourly_cost_per_gpu: 3.5", "hourly_cost_per_gpu: 0.0")
@@ -381,25 +395,28 @@ class TestCli:
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
         assert "PP=2" in result.output
-        assert "PP=2 从未被实测" in result.output
-        assert "置信度只覆盖单段画像" in result.output
-        assert "50% 效率损失" in result.output
+        assert "PP=2 was never measured" in result.output
+        assert "the confidence above only covers the single-stage profile" in result.output
+        assert "50% efficiency loss" in result.output
 
     def test_plan_no_pp_note_when_pipeline_is_one(self, tmp_path):
-        """对照: PP=1 时不得出现「从未被实测」的流水线告警."""
+        """Control: with PP=1 the "never measured" pipeline warning must not appear."""
         result = CliRunner().invoke(main, _plan_args(str(tmp_path / "plan")))
         assert result.exit_code == 0, result.output
-        assert "从未被实测" not in result.output
+        assert "was never measured" not in result.output
 
     def test_plan_warns_when_gpu_price_is_zero(self, tmp_path):
-        """回归: 单价填 0 时终端必须说明成本是「没有价格」而非「免费」.
+        """Regression: when the unit price is 0 the terminal must state that cost is
+        "'no price'" rather than "free".
 
-        hourly_cost_per_gpu 为 0（on-prem / 尚未询价）会让 minimize_hourly_cost
-        在所有候选上退化成同一个常数：排名实际只由延迟 / 吞吐 / 质量决定。实测把
-        scenario_1 两个池的单价置 0 后，推荐方案从 TP=4 PP=1（score=0.840）翻成
-        PP=2（0.895），终端与报告却只写「$0.00 / 小时、月 $0」。
+        hourly_cost_per_gpu = 0 (on-prem / not yet quoted) makes minimize_hourly_cost
+        degenerate into the same constant across all candidates: ranking is actually
+        decided by latency / throughput / quality alone. In practice, zeroing the unit
+        price of both scenario_1 pools flipped the Recommended plan from TP=4 PP=1
+        (score=0.840) to PP=2 (0.895), while the terminal and report only wrote
+        "$0.00 / hour, $0 per month".
         """
-        cluster_text = (EXAMPLES / "cluster.yaml").read_text(encoding="utf-8")
+        cluster_text = (EYAMPLES / "cluster.yaml").read_text(encoding="utf-8")
         cluster_path = tmp_path / "cluster.yaml"
         cluster_path.write_text(
             cluster_text.replace("hourly_cost_per_gpu: 3.5", "hourly_cost_per_gpu: 0.0")
@@ -410,28 +427,28 @@ class TestCli:
         args[args.index("--cluster") + 1] = str(cluster_path)
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
-        assert "所有 GPU 池的 hourly_cost_per_gpu 都是 0" in result.output
-        assert "不是「免费」，而是「没有价格」" in result.output
+        assert "all GPU pools in cluster.yaml have hourly_cost_per_gpu = 0" in result.output
+        assert "mean 'no price', not 'free'" in result.output
         report = (tmp_path / "plan" / "decision_report.md").read_text(encoding="utf-8")
         assert "Cost is unknown, not free" in report
 
     def test_plan_no_price_warning_when_price_measured(self, tmp_path):
-        """对照: 池有真实单价时不得出现「没有价格」的告警."""
+        """Control: with a real unit price the "'no price'" warning must not appear."""
         result = CliRunner().invoke(main, _plan_args(str(tmp_path / "plan")))
         assert result.exit_code == 0, result.output
-        assert "没有价格" not in result.output
+        assert "'no price'" not in result.output
         report = (tmp_path / "plan" / "decision_report.md").read_text(encoding="utf-8")
         assert "Cost is unknown, not free" not in report
 
     def test_plan_warns_when_memory_gb_contradicts_gpu_type(self, tmp_path):
-        """回归: memory_gb 与型号名里的显存不一致时，终端与报告都必须点名.
+        """Regression: when the VRAM implied by the model name contradicts memory_gb, both terminal and report must call it out.
 
-        显存可行性、max_num_seqs 上界、显存余量全按 memory_gb 算，而吞吐 / 延迟
-        画像按 gpu_type 查表。复制一个池只改型号名（L40S-48GB 留着 H800 的
-        memory_gb: 80）就能让「按 80GB 判装得下」的方案落到 48GB 卡上，启动即
-        OOM，而此前产物里没有任何一处提到这两个数字互相矛盾。
+        VRAM feasibility, the max_num_seqs upper bound and memory headroom are all computed from
+        memory_gb, while throughput/latency profiles are looked up by gpu_type. Duplicating a pool and
+        changing only the model name (L40S-48GB keeping H800's memory_gb: 80) makes the "fits in 80GB"
+        plan land on a 48GB card and OOM at startup, with no artifact mentioning the contradiction.
         """
-        cluster_text = (EXAMPLES / "cluster.yaml").read_text(encoding="utf-8")
+        cluster_text = (EYAMPLES / "cluster.yaml").read_text(encoding="utf-8")
         cluster_path = tmp_path / "cluster.yaml"
         cluster_path.write_text(
             cluster_text.replace("memory_gb: 80", "memory_gb: 120").replace(
@@ -443,16 +460,16 @@ class TestCli:
         args[args.index("--cluster") + 1] = str(cluster_path)
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
-        assert "h800-sxm 的 memory_gb=120 与型号名 H800-80GB 里的 80GB 不一致" in result.output
-        assert "l40s-pcie 的 memory_gb=80 与型号名 L40S-48GB 里的 48GB 不一致" in result.output
+        assert "h800-sxm's memory_gb=120 disagrees with the 80GB implied by its model name H800-80GB" in result.output
+        assert "l40s-pcie's memory_gb=80 disagrees with the 48GB implied by its model name L40S-48GB" in result.output
         report = (tmp_path / "plan" / "decision_report.md").read_text(encoding="utf-8")
         assert "disagrees with the GPU model name" in report
 
     def test_plan_no_memory_warning_when_memory_matches_type(self, tmp_path):
-        """对照: memory_gb 与型号名一致时不得出现「不一致」告警."""
+        """Control: when memory_gb matches the model name, the "inconsistent" warning must not appear."""
         result = CliRunner().invoke(main, _plan_args(str(tmp_path / "plan")))
         assert result.exit_code == 0, result.output
-        assert "与型号名" not in result.output
+        assert "implied by its model name" not in result.output
         report = (tmp_path / "plan" / "decision_report.md").read_text(encoding="utf-8")
         assert "disagrees with the GPU model name" not in report
 
@@ -476,22 +493,25 @@ class TestCli:
         ]
 
     def test_plan_recommends_servable_config_for_long_window_models(self, tmp_path):
-        """回归: 推荐方案自己必须满足「vLLM 能启动」这条硬约束.
+        """Regression: the Recommended plan itself must satisfy the hard constraint
+        "vLLM can start".
 
-        scenario_2 是长生成、短输入场景：chunked prefill 的启发式判据（输入 P90
-        是否 > 2048）会判它不需要分块，于是推荐出 max_num_batched_tokens=6104、
-        max_model_len=32768、chunked prefill 关闭的组合——vLLM 在该组合下直接拒绝
-        启动，工具只好反过来劝读者自己改配置。生成端现在保证：预算装不下模型窗口
-        就打开 chunked prefill，推荐方案永远是可启动的。
+        scenario_2 is a long-generation, short-input scenario: the chunked-prefill
+        heuristic (is input P90 > 2048) judged it did not need chunking, so it recommended
+        max_num_batched_tokens=6104 with max_model_len=32768 and chunked prefill off —
+        a combination vLLM outright refuses to start, and the tool ended up telling
+        readers to fix the config themselves. Generation now guarantees: if the budget
+        cannot hold the model window, chunked prefill is turned on, and the Recommended
+        plan is always startable.
         """
         result = CliRunner().invoke(
-            main, self._scenario_plan_args(EXAMPLES_S2, str(tmp_path / "plan"))
+            main, self._scenario_plan_args(EYAMPLES_S2, str(tmp_path / "plan"))
         )
         assert result.exit_code == 0, result.output
         plan = yaml.safe_load(
             (tmp_path / "plan" / "deployment_plan.yaml").read_text(encoding="utf-8")
         )
-        model = yaml.safe_load((EXAMPLES_S2 / "model.yaml").read_text(encoding="utf-8"))
+        model = yaml.safe_load((EYAMPLES_S2 / "model.yaml").read_text(encoding="utf-8"))
         max_model_len = model["max_model_len"]
         assert plan["max_num_batched_tokens"] < max_model_len
         assert plan["enable_chunked_prefill"] is True
@@ -500,60 +520,67 @@ class TestCli:
         assert "Chunked Prefill: enabled" in report
 
     def test_plan_lifts_batch_budget_when_backend_cannot_chunk(self, tmp_path):
-        """回归: 后端不支持 chunked prefill 时，单批预算必须覆盖整个模型窗口.
+        """Regression: when the backend does not support chunked prefill, the per-batch
+        budget must cover the whole model window.
 
-        TensorRT-LLM 一类后端没有分块预处理，关闭分块后一次前向要装下整条 prompt：
-        预算 < max_model_len 的组合 vLLM 直接拒绝启动。此前场景二在这种后端上照样
-        推荐 6104 / 32768 —— 一份起不来的配置，而且删除「请自行改配置」的告警后
-        没有任何一处说明。生成端现在把预算按窗口定容（预算不参与延迟/吞吐估算，
-        抬高它不改变分数与容量结论）。
+        Backends like TensorRT-LLM have no chunked prefill; with chunking off a single
+        forward must hold the entire prompt: budget < max_model_len is refused at
+        startup by vLLM. Previously scenario_2 still recommended 6104 / 32768 on such
+        backends — a config that cannot start, with no explanation anywhere after the
+        "please adjust the config yourself" warning was removed. Generation now sizes
+        the budget to the window (the budget does not participate in latency/throughput
+        estimation, so raising it changes no score or capacity conclusion).
         """
         backends = tmp_path / "backends_no_chunk.yaml"
         backends.write_text(
-            (EXAMPLES_S2 / "backends.yaml")
+            (EYAMPLES_S2 / "backends.yaml")
             .read_text(encoding="utf-8")
             .replace("chunked_prefill: true", "chunked_prefill: false"),
             encoding="utf-8",
         )
-        args = self._scenario_plan_args(EXAMPLES_S2, str(tmp_path / "plan"))
+        args = self._scenario_plan_args(EYAMPLES_S2, str(tmp_path / "plan"))
         args[args.index("--backends") + 1] = str(backends)
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
         plan = yaml.safe_load(
             (tmp_path / "plan" / "deployment_plan.yaml").read_text(encoding="utf-8")
         )
-        model = yaml.safe_load((EXAMPLES_S2 / "model.yaml").read_text(encoding="utf-8"))
+        model = yaml.safe_load((EYAMPLES_S2 / "model.yaml").read_text(encoding="utf-8"))
         assert plan["enable_chunked_prefill"] is False
         assert plan["max_num_batched_tokens"] >= model["max_model_len"]
 
     def test_relaxing_capacity_headroom_keeps_a_plan(self, tmp_path):
-        """回归: 放宽 minimum_capacity_headroom 不能让方案凭空消失.
+        """Regression: relaxing minimum_capacity_headroom must not make the plan vanish
+        into thin air.
 
-        scenario_1 流量放大 20 倍、单池 8 卡时，副本数由
-        ``ceil(吞吐需求 / (1 - minimum_capacity_headroom))`` 反推：0.20 得到 8 副本
-        （TP=1，P95 TTFT 770ms 达标），改成配制允许的 0.0 后只剩 7 副本，
-        TTFT 涨到 864ms 超 SLO，整条组合被淘汰——工具报「无法生成任何可行部署
-        方案」，而满足 SLO 的 8 副本就在同一个池里。延迟超 SLO 时应先加副本。
+        With scenario_1 traffic amplified 20x and a single 8-card pool, the replica
+        count is back-derived from ``ceil(throughput demand / (1 -
+        minimum_capacity_headroom))``: 0.20 gives 8 replicas (TP=1, P95 TTFT 770ms, SLO
+        met), while the 0.0 the config allows leaves only 7 replicas, TTFT rises to
+        864ms over the SLO and the whole combination is eliminated — the tool reports
+        "no feasible deployment plan can be generated" while the 8-replica plan
+        satisfying the SLO sits in the same pool. When latency exceeds the SLO, replicas
+        should be added first.
         """
         records = [
             line
-            for line in (EXAMPLES / "traffic.jsonl")
+            for line in (EYAMPLES / "traffic.jsonl")
             .read_text(encoding="utf-8")
             .splitlines()
             if line.strip()
         ]
-        # 换算成「同一时间跨度内 20 倍请求」，峰值 rps 随之放大 20 倍
+        # converted to "20x requests over the same span", peak rps scales 20x with it
         traffic = tmp_path / "traffic_x20.jsonl"
         traffic.write_text("\n".join(records * 20) + "\n", encoding="utf-8")
 
         cluster = yaml.safe_load(
-            (EXAMPLES / "cluster.yaml").read_text(encoding="utf-8")
+            (EYAMPLES / "cluster.yaml").read_text(encoding="utf-8")
         )
         cluster["gpu_pools"] = [cluster["gpu_pools"][0]]
         cluster_path = tmp_path / "cluster_one_pool.yaml"
         cluster_path.write_text(yaml.safe_dump(cluster), encoding="utf-8")
 
-        base_slo = yaml.safe_load((EXAMPLES / "slo.yaml").read_text(encoding="utf-8"))
+        base_slo = yaml.safe_load((EYAMPLES / "slo.yaml").read_text(encoding="utf-8"))
         plans = {}
         for headroom in (0.20, 0.0):
             slo = json.loads(json.dumps(base_slo))
@@ -562,7 +589,7 @@ class TestCli:
             slo_path = tmp_path / f"slo_headroom_{headroom}.yaml"
             slo_path.write_text(yaml.safe_dump(slo), encoding="utf-8")
             output = tmp_path / f"plan_{headroom}"
-            args = self._scenario_plan_args(EXAMPLES, str(output))
+            args = self._scenario_plan_args(EYAMPLES, str(output))
             args[args.index("--traffic") + 1] = str(traffic)
             args[args.index("--cluster") + 1] = str(cluster_path)
             args[args.index("--slo") + 1] = str(slo_path)
@@ -585,20 +612,22 @@ class TestCli:
         assert relaxed["estimated_p95_ttft_ms"] <= base_slo["constraints"]["p95_ttft_ms"]
 
     def test_plan_warns_when_p99_context_exceeds_window(self, tmp_path):
-        """回归: P99 上下文超出 max_model_len 时，终端摘要必须点名.
+        """Regression: when P99 context exceeds max_model_len, the terminal summary must
+        call it out.
 
-        候选把 KV 的上下文取 min(P99 输入 + P99 输出, max_model_len)：超出窗口的
-        请求在后端会被截断或拒绝。报告里有这条 ⚠️，终端此前照样只打印 score 与
-        置信度，读起来像「这个方案能服务全部流量」。
+        Candidates take KV context as min(P99 input + P99 output, max_model_len):
+        requests beyond the window get truncated or rejected by the backend. The
+        report carries this ⚠️, but the terminal previously printed only score and
+        confidence, reading as if "this plan serves all traffic".
         """
-        model_text = (EXAMPLES / "model.yaml").read_text(encoding="utf-8")
+        model_text = (EYAMPLES / "model.yaml").read_text(encoding="utf-8")
         model_path = tmp_path / "model.yaml"
         model_path.write_text(
             model_text.replace("max_model_len: 32768", "max_model_len: 4096"),
             encoding="utf-8",
         )
-        # 放宽 TTFT，让「装不下」成为这个方案唯一的硬伤，避免因 SLO 无解而提前退出
-        slo_text = (EXAMPLES / "slo.yaml").read_text(encoding="utf-8")
+        # relax TTFT so that "does not fit" is the plan only flaw, avoiding an early exit due to SLO infeasibility
+        slo_text = (EYAMPLES / "slo.yaml").read_text(encoding="utf-8")
         slo_path = tmp_path / "slo.yaml"
         slo_path.write_text(
             slo_text.replace("p95_ttft_ms: 800", "p95_ttft_ms: 5000"),
@@ -625,26 +654,26 @@ class TestCli:
         args[args.index("--traffic") + 1] = str(traffic)
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
-        assert "P99 输入 + P99 输出 = 5000 token" in result.output
+        assert "P99 input + P99 output = 5000 tokens" in result.output
         assert "max_model_len=4096" in result.output
-        assert "只对装得下的那部分流量成立" in result.output
+        assert "only hold for the traffic that fits" in result.output
 
     def test_plan_context_boundary_warning_keeps_precision(self, tmp_path):
-        """回归: 仅超出窗口 0.01 token 时，终端不得打印「4096 token 已超过 4096」."""
-        model_text = (EXAMPLES / "model.yaml").read_text(encoding="utf-8")
+        """Regression: when only 0.01 token over the window, the terminal must not print "4096 tokens already exceeds 4096"."""
+        model_text = (EYAMPLES / "model.yaml").read_text(encoding="utf-8")
         model_path = tmp_path / "model.yaml"
         model_path.write_text(
             model_text.replace("max_model_len: 32768", "max_model_len: 4096"),
             encoding="utf-8",
         )
-        slo_text = (EXAMPLES / "slo.yaml").read_text(encoding="utf-8")
+        slo_text = (EYAMPLES / "slo.yaml").read_text(encoding="utf-8")
         slo_path = tmp_path / "slo.yaml"
         slo_path.write_text(
             slo_text.replace("p95_ttft_ms: 800", "p95_ttft_ms: 5000"),
             encoding="utf-8",
         )
-        # 100 条请求下 P99 线性插值落在第 98、99 位之间：4095 + 0.01 = 4095.01，
-        # 输出恒为 1 token，合计 4096.01，刚越 4096 窗口
+        # with 100 requests the P99 linear interpolation lands between ranks 98 and 99: 4095 + 0.01 = 4095.01,
+        # output is always 1 token, totaling 4096.01, just over the 4096 window
         traffic = tmp_path / "traffic.jsonl"
         traffic.write_text(
             "\n".join(
@@ -666,37 +695,42 @@ class TestCli:
         args[args.index("--traffic") + 1] = str(traffic)
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
-        assert "P99 输入 + P99 输出 = 4096.01 token" in result.output
+        assert "P99 input + P99 output = 4096.01 tokens" in result.output
         assert "max_model_len=4096" in result.output
-        assert "= 4096 token 已超过" not in result.output
+        assert "= 4096 tokens already exceeds" not in result.output
 
     def test_plan_no_context_warning_when_trace_fits_window(self, tmp_path):
-        """对照: 示例 trace 装得下窗口时不得出现该告警."""
+        """Control: when the example trace fits the window this warning must not appear."""
         result = CliRunner().invoke(main, _plan_args(str(tmp_path / "plan")))
         assert result.exit_code == 0, result.output
         assert "max_model_len" not in result.output
 
     def test_plan_warns_when_declared_e2e_budget_exceeded(self, tmp_path):
-        """回归: 端到端预算被超出时，终端摘要也必须点名.
+        """Regression: when the end-to-end budget is exceeded, the terminal summary must
+        call it out too.
 
-        `p99_e2e_ms` 声明了却不参与候选过滤：示例场景推算 8237.12ms、声明 8000ms，
-        报告里有 ⚠️，但终端摘要只给 score 与置信度，读起来像「三条 SLO 都达标」。
+        `p99_e2e_ms` is declared yet does not participate in candidate filtering: the
+        example scenario computes 8237.12ms against a declared 8000ms; the report has
+        the ⚠️, but the terminal summary gave only score and confidence, reading as
+        if "all three SLOs are met".
         """
         out = tmp_path / "plan"
         result = CliRunner().invoke(main, _plan_args(str(out)))
         assert result.exit_code == 0, result.output
-        assert "推算 P99 端到端 8237.12ms" in result.output
+        assert "Estimated P99 end-to-end 8237.12ms" in result.output
         assert "p99_e2e_ms=8000ms" in result.output
-        assert "这条预算没参与筛选" in result.output
+        assert "this budget was not part of the screening" in result.output
 
     def test_plan_e2e_warning_shows_fractional_p99_output_tokens(self, tmp_path):
-        """回归: e2e 告警里「(P99 输出 N token − 1)」的门槛曾按 :.0f 取整.
+        """Regression: the "(P99 output N tokens − 1)" gate in the e2e warning was rounded
+        with :.0f.
 
-        100 条请求中 99 条输出 50、最后一条输出 100 时，P99 线性插值落在第 98 与
-        第 99 位之间：50 + 0.01 × 50 = 50.5；旧输出写「P99 输出 51 token − 1」，
-        但 e2e 实际按 50.5 − 1 算，读者按文案复算对不上。现在显示 50.5。
+        With 100 requests where 99 output 50 tokens and the last outputs 100, the P99
+        linear interpolation lands between ranks 98 and 99: 50 + 0.01 × 50 = 50.5; the old
+        output wrote "P99 output 51 tokens − 1" while e2e actually computed 50.5 − 1, so
+        rechecking against the text did not add up. Now it displays 50.5.
         """
-        slo = (EXAMPLES / "slo.yaml").read_text(encoding="utf-8")
+        slo = (EYAMPLES / "slo.yaml").read_text(encoding="utf-8")
         slo_path = tmp_path / "slo.yaml"
         slo_path.write_text(
             slo.replace("p99_e2e_ms: 8000", "p99_e2e_ms: 1"), encoding="utf-8"
@@ -721,19 +755,22 @@ class TestCli:
         args[args.index("--traffic") + 1] = str(traffic)
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
-        assert "(P99 输出 50.5 token − 1)" in result.output
-        assert "(P99 输出 51 token − 1)" not in result.output
+        assert "(P99 output 50.5 token − 1)" in result.output
+        assert "(P99 output 51 token − 1)" not in result.output
 
     def test_plan_e2e_warning_keeps_precision_when_budget_rounds_to_same_ms(
         self, tmp_path
     ):
-        """回归: 预算设为 8237ms 时，终端摘要不得写「8237ms 已超过 8237ms」.
+        """Regression: with the budget set to 8237ms, the terminal summary must not print
+        "8237ms already exceeds 8237ms".
 
-        示例场景推算 e2e=8237.12ms，旧摘要用 :.0f 印成 8237ms，配合 :g 的
-        阈值 8237ms，会输出「推算 P99 端到端 8237ms 已超过 ... p99_e2e_ms=8237ms」。
-        现在保留两位小数，读者能看出确实越线。报告正文的同名汇总行同步。
+        The example scenario computes e2e=8237.12ms; the old summary printed 8237ms via
+        :.0f and, together with the :g threshold 8237ms, output "estimated P99
+        end-to-end 8237ms already exceeds ... p99_e2e_ms=8237ms". Now two decimals are kept
+        so readers can see it really breached; the same summary line in the report is
+        synchronized.
         """
-        slo = (EXAMPLES / "slo.yaml").read_text(encoding="utf-8")
+        slo = (EYAMPLES / "slo.yaml").read_text(encoding="utf-8")
         patched = slo.replace("p99_e2e_ms: 8000", "p99_e2e_ms: 8237")
         assert patched != slo
         slo_path = tmp_path / "slo.yaml"
@@ -743,19 +780,22 @@ class TestCli:
         args[args.index("--slo") + 1] = str(slo_path)
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
-        assert "推算 P99 端到端 8237.12ms 已超过" in result.output
+        assert "Estimated P99 end-to-end 8237.12ms already exceeds" in result.output
         assert "p99_e2e_ms=8237ms" in result.output
         report = (out / "decision_report.md").read_text(encoding="utf-8")
         assert "- Estimated P99 end-to-end latency: 8237.12ms" in report
 
     def test_plan_e2e_advice_names_the_gpu_limit_when_pool_is_full(self, tmp_path):
-        """回归: 集群只剩 4 张卡、方案正好用满时，不许再建议「加副本」.
+        """Regression: when the cluster has only 4 cards and the plan exactly fills them,
+        it must not suggest "add replicas".
 
-        报告上方的「总计 4 卡 / 池容量 4 卡」与「加副本或换更快的池」互相矛盾：
-        池里没有余卡，这句话当天无法执行。必须先算额度，剩不下一个副本时直接说
-        要先扩池/抬高额度。
+        The "4 cards total / pool capacity 4 cards" at the top of the report contradicts
+        "add replicas or move to a faster pool": there are no spare cards in the pool,
+        so that sentence cannot be executed that day. The quota must be computed first;
+        when not even one more replica fits, say directly that the pool must be expanded
+        or the quota raised.
         """
-        cluster = (EXAMPLES / "cluster.yaml").read_text(encoding="utf-8")
+        cluster = (EYAMPLES / "cluster.yaml").read_text(encoding="utf-8")
         capped = cluster.replace("count: 8", "count: 4", 1)
         assert capped != cluster
         cluster_path = tmp_path / "cluster.yaml"
@@ -765,22 +805,22 @@ class TestCli:
         args[args.index("--cluster") + 1] = str(cluster_path)
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
-        assert "推算 P99 端到端" in result.output
-        assert "池容量只剩 0 张" in result.output
-        assert "加副本或换更快的池" not in result.output
+        assert "Estimated P99 end-to-end" in result.output
+        assert "pool capacity has only 0 left" in result.output
+        assert "add replicas or move to a faster pool" not in result.output
 
     def test_plan_e2e_advice_keeps_add_replicas_when_a_replica_fits(self, tmp_path):
-        """对照: 默认 8 卡集群里方案只占 4 张，仍保留「加副本或换更快的池」."""
+        """Control: with a default 8-card cluster where the plan only uses 4 cards, "add replicas or move to a faster pool" is retained."""
         out = tmp_path / "plan"
         result = CliRunner().invoke(main, _plan_args(str(out)))
         assert result.exit_code == 0, result.output
-        assert "加副本或换更快的池" in result.output
-        assert "只剩 0 张" not in result.output
+        assert "add replicas or move to a faster pool" in result.output
+        assert "0 cards remain idle" not in result.output
 
     def test_plan_no_e2e_warning_when_budget_not_declared(self, tmp_path):
-        """对照: 未显式声明 p99_e2e_ms 时不得按内置默认值告警."""
-        slo = (EXAMPLES / "slo.yaml").read_text(encoding="utf-8")
-        # 去掉显式声明的端到端预算，其余约束保留
+        """Control: when p99_e2e_ms is not explicitly declared, no warning against the built-in default may fire."""
+        slo = (EYAMPLES / "slo.yaml").read_text(encoding="utf-8")
+        # drop the explicitly declared end-to-end budget, keep the rest of the constraints
         trimmed = "\n".join(
             line for line in slo.splitlines() if "p99_e2e_ms" not in line
         )
@@ -791,36 +831,39 @@ class TestCli:
         args[args.index("--slo") + 1] = str(slo_path)
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
-        assert "推算 P99 端到端" not in result.output
+        assert "Estimated P99 end-to-end" not in result.output
 
     def test_plan_no_default_constraint_warning_when_slo_complete(self, tmp_path):
-        """对照: 示例 SLO 六项齐全时不得出现「内置默认」提示."""
+        """Control: when the example SLO has all six entries the "built-in default" notice must not appear."""
         out = tmp_path / "plan"
         result = CliRunner().invoke(main, _plan_args(str(out)))
         assert result.exit_code == 0, result.output
-        assert "slo.yaml 未声明" not in result.output
+        assert "slo.yaml does not declare" not in result.output
         report = (out / "decision_report.md").read_text(encoding="utf-8")
         assert "Assumed from built-in defaults" not in report
 
     def test_plan_reports_exact_confidence(self, tmp_path):
-        """回归: 终端摘要必须给出推荐方案置信度，精确匹配时说明画像来源."""
+        """Regression: the terminal summary must include the Recommended plan confidence and, for exact matches, state the profile source."""
         out = tmp_path / "plan"
         result = CliRunner().invoke(main, _plan_args(str(out)))
         assert result.exit_code == 0, result.output
-        # 示例场景的推荐组合（H800-80GB/vllm/fp8 tp=4）有精确画像
-        assert "推荐方案置信度: 1.00（精确匹配校准画像）" in result.output
+        # the example scenario recommended combo (H800-80GB/vllm/fp8 tp=4) has an exact profile
+        assert "Recommended plan confidence: 1.00 (exactly matched calibrated profile)" in result.output
 
     def test_plan_flags_degraded_confidence(self, tmp_path):
-        """回归: 推荐方案建立在缩放/默认画像上时，终端要提示先压测验证.
+        """Regression: when the Recommended plan rests on a scaled/default profile, the
+        terminal must advise load-testing first.
 
-        此前置信度只写进 decision_report.md，终端只显示 score：精确匹配（1.0）与
-        保守默认（0.3）看起来同样权威，而后者意味着延迟/容量估算可能差数倍。
+        Previously confidence went only into decision_report.md and the terminal
+        showed just score: an exact match (1.0) and a conservative default (0.3) looked
+        equally authoritative, while the latter means the latency/capacity estimates
+        may be off by several times.
         """
         import yaml
 
-        profiles = yaml.safe_load((EXAMPLES / "runtime_profiles.yaml").read_text())
-        # 把 H800 的实测画像挪到另一张卡：H800 的查询只能走跨 GPU 缩放/保守默认
-        # （只改 H800，避免与已有的 L40S 条目撞成重复匹配键）
+        profiles = yaml.safe_load((EYAMPLES / "runtime_profiles.yaml").read_text())
+        # move the measured H800 profile onto another card: H800 lookups fall back to cross-GPU scaling/conservative defaults
+        #  (change only H800, avoiding a duplicate matching key with the existing L40S entry)
         for profile in profiles["profiles"]:
             if profile["gpu_type"] == "H800-80GB":
                 profile["gpu_type"] = "A100-80GB"
@@ -831,9 +874,9 @@ class TestCli:
         args[args.index("--profiles") + 1] = str(degraded)
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
-        assert "推荐方案置信度: " in result.output
-        assert "精确匹配校准画像" not in result.output
-        assert "上线前请在目标卡压测验证" in result.output
+        assert "Recommended plan confidence: " in result.output
+        assert "exactly matched calibrated profile" not in result.output
+        assert "validate on the target GPU before rollout" in result.output
 
     def test_reconcile_runs(self, tmp_path):
         plan_out = tmp_path / "plan"
@@ -846,7 +889,7 @@ class TestCli:
                 "--plan",
                 str(plan_out / "deployment_plan.yaml"),
                 "--telemetry",
-                str(EXAMPLES / "telemetry.jsonl"),
+                str(EYAMPLES / "telemetry.jsonl"),
                 "--output",
                 str(recon_out),
             ],
@@ -860,7 +903,7 @@ class TestCli:
         assert result.exit_code == 0, result.output
 
     def test_reconcile_empty_telemetry_reports_no_data(self, tmp_path):
-        """回归: 空 telemetry 时不应声称「部署在可接受范围内」（零证据结论）."""
+        """Regression: with empty telemetry the CLI must not claim "the deployment is within acceptable parameters" (a zero-evidence conclusion)."""
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         empty = tmp_path / "empty.jsonl"
@@ -878,13 +921,14 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "无可用 telemetry 数据" in result.output
-        assert "可接受范围" not in result.output
+        assert "No telemetry data available" in result.output
+        assert "within acceptable parameters" not in result.output
 
     def test_reconcile_empty_telemetry_does_not_misreport_state_as_future(self, tmp_path):
-        """回归: 空 telemetry 的 current_window 哨兵是 0，不能拿它与状态文件的
-        合法历史窗口比较并误报「晚于当前观测窗口 / 时钟回拨」，否则无数据的一轮
-        会虚假声称冷却历史被丢弃."""
+        """Regression: with empty telemetry the current_window sentinel is 0; comparing it
+        against legitimate historical windows in the state file must not falsely
+        report "later than the current observation window / clock rollback", otherwise
+        a data-less cycle would falsely claim cooldown history was discarded."""
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         empty = tmp_path / "empty.jsonl"
@@ -907,18 +951,20 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "无可用 telemetry 数据" in result.output
-        assert "晚于当前观测窗口" not in result.output
-        assert "冷却期不生效" not in result.output
+        assert "No telemetry data available" in result.output
+        assert "later than the current observation window" not in result.output
+        assert "the cooldown does not apply this cycle" not in result.output
         log = (recon / "decision_log.md").read_text(encoding="utf-8")
         assert "Cooldown history discarded" not in log
 
     def test_reconcile_healthy_telemetry_reports_acceptable(self, tmp_path):
-        """对照: 有正常 telemetry 且无需调整时，提示部署在可接受范围内.
+        """Control: with normal telemetry and No adjustment needed, the deployment is
+        within acceptable parameters.
 
-        请求速率必须与 plan 的规划速率同量级（这里 0.4 req/s vs 规划峰值
-        0.5 req/s），否则会先触发「观测负载远超规划假设」——那是另一种情况，
-        由 test_reconcile_load_beyond_plan_is_not_reported_as_acceptable 覆盖。
+        The request rate must be of the same order as the plan planning rate (here
+        0.4 req/s vs the planned peak 0.5 req/s), otherwise "Observed load far exceeds
+        the planning assumption" fires first — that is a different case, covered by
+        test_reconcile_load_beyond_plan_is_not_reported_as_acceptable.
         """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
@@ -949,17 +995,19 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "无需调整" in result.output
-        assert "无可用 telemetry 数据" not in result.output
+        assert "No adjustment needed" in result.output
+        assert "No telemetry data available" not in result.output
 
     def test_reconcile_load_beyond_plan_is_not_reported_as_acceptable(self, tmp_path):
-        """回归: 观测负载远超规划假设时，CLI 也必须披露，且不得报「无需调整」.
+        """Regression: when Observed load far exceeds the planning assumption, the CLI
+        must disclose it and must not report "No adjustment needed".
 
-        plan 的副本数/容量余量/延迟估算都是按 traffic.jsonl 的速率算出来的。
-        scenario_2 的 telemetry 峰值 5.50 req/s、而 plan 是按 0.18 req/s 规划的
-        （30 倍），报告开头已明确列出这条警告，终端却只输出
-        「无需调整：当前部署在可接受范围内」——把「plan 输入过期」说成了「已经
-        调好」，运维看到这句话就会直接跳过重跑 plan。
+        The plan replica count/capacity headroom/latency estimates are all computed from
+        the traffic.jsonl rate. scenario_2 telemetry peaks at 5.50 req/s while the plan
+        was computed at 0.18 req/s (30x); the report lists this warning up front, but the
+        terminal printed only "No adjustment needed: the current deployment is within
+        acceptable parameters" — presenting a stale plan input as "already tuned", and
+        operators reading it would skip re-running plan.
         """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
@@ -970,19 +1018,19 @@ class TestCli:
                 "--plan",
                 str(plan_out / "deployment_plan.yaml"),
                 "--telemetry",
-                str(EXAMPLES_S2 / "telemetry.jsonl"),
+                str(EYAMPLES_S2 / "telemetry.jsonl"),
                 "--output",
                 str(tmp_path / "recon"),
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "观测负载远超规划假设" in result.output
-        assert "相差 11 倍" in result.output
-        assert "重跑 plan" in result.output
-        assert "无需调整" not in result.output
+        assert "Observed load far exceeds the planning assumption" in result.output
+        assert "a 11x difference" in result.output
+        assert "re-run plan" in result.output
+        assert "No adjustment needed" not in result.output
 
     def test_reconcile_load_beyond_plan_ratio_keeps_decimal_precision(self, tmp_path):
-        """回归: 2.4 倍用 ``:.0f`` 会印成「相差 2 倍」，终端与报告数值不一致."""
+        """Regression: a 2.4x ratio printed via ``:.0f`` becomes "2x off", making terminal and report numbers disagree."""
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         telemetry = tmp_path / "telemetry.jsonl"
@@ -1012,10 +1060,10 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "相差 2.4 倍" in result.output
+        assert "a 2.4x difference" in result.output
 
     def test_reconcile_load_beyond_plan_low_rates_do_not_round_to_zero(self, tmp_path):
-        """回归: 低速率 0.004/0.002 req/s 未被 ``:.2f`` 抹成「0.00 vs 0.00」."""
+        """Regression: low rates 0.004/0.002 req/s must not be flattened by ``:.2f`` into "0.00 vs 0.00"."""
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         plan_path = plan_out / "deployment_plan.yaml"
@@ -1052,8 +1100,8 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert "0.004 req/s" in result.output
         assert "0.001 req/s" in result.output
-        assert "均值 0.0005 req/s" in result.output
-        assert "相差 4 倍" in result.output
+        assert "mean 0.0005 req/s" in result.output
+        assert "a 4x difference" in result.output
         assert "0.00 req/s" not in result.output
         log = (tmp_path / "recon" / "decision_log.md").read_text()
         assert "0.004 req/s" in log
@@ -1061,14 +1109,14 @@ class TestCli:
         assert "0.00 req/s" not in log
 
     def test_reconcile_plan_with_peak_but_no_avg_rps_does_not_crash(self, tmp_path):
-        """回归: plan 只写了 planned_peak_rps 时，reconcile 不得崩成裸 traceback.
+        """Regression: when the plan only sets planned_peak_rps, reconcile must not crash into a bare traceback.
 
-        `planned_avg_rps` 在 schema 里是可选的（默认 None），手写或精简过的 plan
-        常常只留峰值。此前报告与终端都用 `{beyond.get('planned_avg_rps', 0):.2f}`
-        格式化：`.get(..., 0)` 对「键存在但值为 None」返回 None，于是
-        `TypeError: unsupported format string passed to NoneType.__format__`，
-        整个 reconcile 以 traceback 收场（连 ClickException 都不是），产物也写不
-        出来。
+        `planned_avg_rps` is optional in the schema (default None); hand-written or trimmed plans often
+        keep only the peak. Reports and the terminal both formatted via `{beyond.get('planned_avg_rps', 0):.2f}`:
+        `.get(..., 0)` returns None for "key present but value None", so the
+        `TypeError: unsupported format string passed to NoneType.__format__`,
+        whole reconcile ended in a traceback (not even a ClickException) and no artifacts
+        could be written.
         """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
@@ -1109,16 +1157,16 @@ class TestCli:
         )
         assert result.exit_code == 0, result.output
         assert "Traceback" not in result.output
-        assert "观测负载远超规划假设" in result.output
-        # 没有均值就只报峰值，不许把 None 印成 0 或「均值 0.00 req/s」
-        assert "req/s 峰值规划的" in result.output
-        assert "均值" not in result.output
+        assert "Observed load far exceeds the planning assumption" in result.output
+        # report peak only when there is no mean; never print None as 0 or "mean 0.00 req/s"
+        assert "req/s peak" in result.output
+        assert ", mean " not in result.output
         log = (tmp_path / "recon" / "decision_log.md").read_text()
         assert "is out of date" in log
         assert "(avg" not in log
 
     def test_reconcile_rejects_plan_with_batch_budget_below_seqs(self, tmp_path):
-        """回归: 单批 token 预算 < max_num_seqs 的 plan 要报错，而不是报「可接受」."""
+        """Regression: a plan whose per-batch token budget is < max_num_seqs must error, not be reported as acceptable."""
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         plan_path = plan_out / "deployment_plan.yaml"
@@ -1157,10 +1205,10 @@ class TestCli:
         )
         assert result.exit_code != 0
         assert "max_num_batched_tokens" in result.output
-        assert "可接受范围内" not in result.output
+        assert "within acceptable parameters" not in result.output
 
     def test_historical_oom_disclosed_without_pool_migration(self, tmp_path):
-        """回归: 16 窗之前的一次 OOM 不得再建议换池，且必须披露其发生时间."""
+        """Regression: a single OOM 16 windows ago must not trigger a pool change, and its timestamp must be disclosed."""
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         telemetry = tmp_path / "telemetry.jsonl"
@@ -1190,12 +1238,12 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "最近一次在 16 个窗口前" in result.output
+        assert "most recently 16 windows ago" in result.output
         assert "change_gpu_pool" not in result.output
-        assert "当前部署在可接受范围内" not in result.output
+        assert "current deployment is within" not in result.output
 
     def test_latest_window_error_spike_disclosed(self, tmp_path):
-        """回归: 最新窗口错误率 60%、均值 3% 时不得报「在可接受范围内」."""
+        """Regression: with the latest window error rate at 60% and the mean at 3%, "within acceptable parameters" must not be reported."""
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         telemetry = tmp_path / "telemetry.jsonl"
@@ -1225,13 +1273,13 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "最近窗口错误率 60%" in result.output
-        assert "当前部署在可接受范围内" not in result.output
+        assert "The latest window's error rate 60%" in result.output
+        assert "current deployment is within" not in result.output
 
     def test_latest_window_error_spike_two_decimal_collision_keeps_precision(
         self, tmp_path
     ):
-        """回归: 最新窗口错误率 5.004% 对 5% 阈值不得打印成「5% 已超过 5%」."""
+        """Regression: a latest-window error rate of 5.004% against the 5% threshold must not print as "5% already exceeds 5%"."""
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         telemetry = tmp_path / "telemetry.jsonl"
@@ -1261,16 +1309,19 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "最近窗口错误率 5.004% 已超过 5% 健康阈值" in result.output
-        assert "最近窗口错误率 5% 已超过 5%" not in result.output
+        assert "The latest window's error rate 5.004% already exceeds the 5% health threshold" in result.output
+        assert "The latest window's error rate 5% already exceeds the 5%" not in result.output
 
     def test_load_beyond_plan_with_action_does_not_claim_no_change(self, tmp_path):
-        """回归: 同周期有动作时，不得同时输出「本次不改配置」.
+        """Regression: when an action is emitted in the same cycle, "no config change
+        this cycle" must not be printed alongside.
 
-        实测：plan（按 0.50 req/s 规划）+ 21 req/s、TTFT 连续 6 窗违反的遥测，
-        终端上一行是「建议操作: scale_replicas 1 -> 2」，下一行却是
-        「本次不改配置说明的是『这份 telemetry 不构成改配置的依据』」——
-        自相矛盾，运维无从判断该动作是否该执行。
+        Observed in practice: plan (planned at 0.50 req/s) plus 21 req/s telemetry with
+        TTFT breaching for 6 consecutive windows — the terminal printed
+        "Suggested action: scale_replicas 1 -> 2" on one line and then the
+        "no config change this cycle" statement, which asserts this telemetry does
+        not constitute grounds for a config change — self-contradictory, leaving
+        operators unable to tell whether to execute the action.
         """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
@@ -1301,16 +1352,18 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "建议操作" in result.output
-        assert "观测负载远超规划假设" in result.output
-        assert "本次给出的动作是在这个过期基线上做的" in result.output
-        assert "本次不改配置" not in result.output
+        assert "Suggested action" in result.output
+        assert "Observed load far exceeds the planning assumption" in result.output
+        assert "computed on this stale baseline" in result.output
+        assert "no config change this cycle" not in result.output
 
     def test_reconcile_duplicate_window_rows_disclosed(self, tmp_path):
-        """回归: 同一 5 分钟窗口的重复行只按 1 个窗口计数，并披露合并条数.
+        """Regression: duplicate rows in the same 5-minute window count as 1 window, with
+        the merged count disclosed.
 
-        此前按行计数：3 行同一窗口的违反记录会凑满「3 个连续窗口」，直接产出
-        错误的调整建议（日志还声称「连续违反 3 个窗口」）。
+        Previously rows were counted: 3 rows from the same window filled up
+        "3 consecutive windows" and directly produced a wrong adjustment
+        recommendation (the log even claimed "3 consecutive windows violated").
         """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
@@ -1341,12 +1394,12 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "合并了 2 条" in result.output
-        assert "建议操作" not in result.output
-        assert "可接受范围" not in result.output
+        assert "Merged 2 telemetry record(s)" in result.output
+        assert "Suggested action" not in result.output
+        assert "within acceptable parameters" not in result.output
 
     def test_reconcile_pending_violation_reports_not_healthy(self, tmp_path):
-        """回归: 连续违反未达 3 窗确认阈值时，不得报「部署在可接受范围内」."""
+        """Regression: when the consecutive violations have not reached the 3-window confirmation threshold, "within acceptable parameters" must not be reported."""
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         telemetry = tmp_path / "telemetry.jsonl"
@@ -1376,17 +1429,20 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "已连续 2 个窗口违反 TTFT" in result.output
-        assert "未达 3 窗口确认阈值" in result.output
-        assert "可接受范围" not in result.output
+        assert "Violated the TTFT SLO for 2 consecutive windows" in result.output
+        assert "below the 3-window confirmation threshold" in result.output
+        assert "within acceptable parameters" not in result.output
 
     def test_reconcile_error_rate_alongside_pending_violation_not_called_healthy(
         self, tmp_path
     ):
-        """回归: 错误率偏高 + 未达阈值的 TTFT 违反，终端摘要曾自相矛盾.
+        """Regression: Elevated error rate plus a below-threshold TTFT breach made the
+        terminal summary self-contradictory.
 
-        旧实现无条件打印「延迟指标正常，但错误率偏高」，紧接着又打印
-        「已连续 2 个窗口违反 TTFT SLO」——同一屏里两个判断互斥。
+        The old implementation unconditionally printed "Latency metrics are normal,
+        but Elevated error rate", immediately followed by
+        "Violated the TTFT SLO for 2 consecutive windows SLO" — two mutually exclusive
+        judgments on the same screen.
         """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
@@ -1417,15 +1473,15 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "错误率偏高" in result.output
-        assert "已连续 2 个窗口违反 TTFT" in result.output
-        # 前提不成立时不能断言「延迟指标正常」
-        assert "延迟指标正常" not in result.output
-        assert "延迟/容量信号也未全部解决" in result.output
-        assert "可接受范围" not in result.output
+        assert "Elevated error rate" in result.output
+        assert "Violated the TTFT SLO for 2 consecutive windows" in result.output
+        # when the premise does not hold, "Latency metrics are normal" cannot be asserted
+        assert "Latency metrics are normal" not in result.output
+        assert "latency/capacity signals are also not fully resolved" in result.output
+        assert "within acceptable parameters" not in result.output
 
     def test_reconcile_error_rate_disclosed_alongside_action(self, tmp_path):
-        """回归: 产出动作时错误率偏高曾被整条吞掉（旧实现带 `not actions` 前置条件）."""
+        """Regression: when an action was emitted, Elevated error rate was swallowed entirely (the old implementation had a `not actions` precondition)."""
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         telemetry = tmp_path / "telemetry.jsonl"
@@ -1455,16 +1511,16 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "建议操作" in result.output
-        # 动作只针对触发的配置信号，37% 的请求失败必须同时披露
-        assert "错误率偏高" in result.output
-        assert "并不解决请求失败" in result.output
-        assert "只针对触发的配置/SLO 信号" in result.output
+        assert "Suggested action" in result.output
+        # the action only addresses the triggered config signal; the 37% request failure must be disclosed alongside
+        assert "Elevated error rate" in result.output
+        assert "do not fix failing requests" in result.output
+        assert "only address the triggered configuration/SLO signals" in result.output
 
     def test_reconcile_error_rate_with_kv_action_does_not_claim_latency_action(
         self, tmp_path
     ):
-        """回归: 同周期只有 KV 偏高触发切 dtype 时，CLI 不得称动作针对延迟/SLO."""
+        """Regression: when only KV-high triggers a dtype switch in the same cycle, the CLI must not claim the action targets latency/SLO."""
         import yaml
 
         plan_out = tmp_path / "plan"
@@ -1502,14 +1558,14 @@ class TestCli:
         )
         assert result.exit_code == 0, result.output
         assert "change_kv_cache_dtype" in result.output
-        assert "错误率偏高" in result.output
-        assert "只针对触发的配置/SLO 信号" in result.output
-        assert "只针对延迟/SLO 信号" not in result.output
+        assert "Elevated error rate" in result.output
+        assert "only address the triggered configuration/SLO signals" in result.output
+        assert "only target latency/SLO signals" not in result.output
 
     def test_reconcile_kv_watermark_messages_keep_precision_near_threshold(
         self, tmp_path
     ):
-        """回归: 刚越过/略低于 90% 高水位时，CLI 不得把数值显示成 90%."""
+        """Regression: just above / slightly below the 90% high watermark, the CLI must not display the value as 90%."""
         import yaml
 
         plan_out = tmp_path / "plan"
@@ -1550,8 +1606,8 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "最近窗口 KV cache 利用率 90.000001% 已越过高水位" in result.output
-        assert "但均值 89.999999%" in result.output
+        assert "The latest window's KV cache utilization 90.000001% has crossed the high watermark" in result.output
+        assert "but the mean 89.999999%" in result.output
 
         unactionable = tmp_path / "telemetry_unactionable.jsonl"
         unactionable.write_text(
@@ -1581,13 +1637,13 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "KV cache 利用率持续偏高（均值 90.000001%）" in result.output
-        assert "均值 90%）" not in result.output
+        assert "KV cache utilization is persistently high (mean 90.000001%)" in result.output
+        assert "mean 90%)" not in result.output
 
     def test_reconcile_low_util_blocked_by_kv_keeps_precision_at_watermark(
         self, tmp_path
     ):
-        """回归: 低负载缩容被 KV 拦下时，刚越线数值不得在 CLI 显示成 90%."""
+        """Regression: when low-load scale-down is blocked by KV, the just-breached value must not display as 90% in the CLI."""
         import yaml
 
         plan_out = tmp_path / "plan"
@@ -1628,10 +1684,10 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "KV cache 已到 90.000001%（均值 89.999999%）" in result.output
+        assert "KV cache has reached 90.000001% (mean 89.999999%)" in result.output
 
     def test_reconcile_cooldown_suppressed_reports_not_healthy(self, tmp_path):
-        """回归: 同一批违反 SLO 的 telemetry 第二次因冷却被压制时，不得报「可接受范围」."""
+        """Regression: when the same SLO-violating telemetry is suppressed by cooldown on the second run, "within acceptable parameters" must not be reported."""
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         recon = str(tmp_path / "recon")
@@ -1640,22 +1696,22 @@ class TestCli:
             "--plan",
             str(plan_out / "deployment_plan.yaml"),
             "--telemetry",
-            str(EXAMPLES / "telemetry.jsonl"),
+            str(EYAMPLES / "telemetry.jsonl"),
             "--output",
             recon,
         ]
         first = CliRunner().invoke(main, args)
         assert first.exit_code == 0, first.output
-        assert "建议操作" in first.output
+        assert "Suggested action" in first.output
 
-        # 第二次：同一批 telemetry，当前窗口未变 → 被 cooldown 压制
+        # second run: same telemetry, current window unchanged -> suppressed by cooldown
         second = CliRunner().invoke(main, args)
         assert second.exit_code == 0, second.output
-        assert "冷却期" in second.output
-        assert "可接受范围" not in second.output
+        assert "cooldown" in second.output
+        assert "within acceptable parameters" not in second.output
 
     def test_reconcile_pending_low_utilization_reports_not_healthy(self, tmp_path):
-        """回归: 利用率偏低未达 5 窗阈值时提示「确认中」，不报「可接受范围」."""
+        """Regression: when low utilization has not reached the 5-window threshold, report "confirming", not "within acceptable parameters"."""
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         telemetry = tmp_path / "telemetry.jsonl"
@@ -1685,15 +1741,17 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "GPU 利用率偏低" in result.output
-        assert "未达 5 窗口确认阈值" in result.output
-        assert "可接受范围" not in result.output
+        assert "GPU utilization has been low" in result.output
+        assert "below the 5-window confirmation threshold" in result.output
+        assert "within acceptable parameters" not in result.output
 
     def test_verbose_flags_raise_log_level(self, tmp_path, monkeypatch):
-        """`-v`/`-vv` 分别把日志级别提到 INFO/DEBUG（此前无覆盖）.
+        """`-v`/`-vv` raise the log level to INFO/DEBUG respectively (previously
+        uncovered).
 
-        断言 basicConfig 的入参而非根 logger 级别：basicConfig 在同一进程内只
-        生效一次（已有 handler 时不再改级别），直接读 logger.level 会误判。
+        Assert on basicConfig arguments rather than the root logger level: basicConfig
+        only takes effect once per process (it does not change the level when a handler
+        already exists), so reading logger.level directly would misjudge.
         """
         import logging
 
@@ -1707,10 +1765,12 @@ class TestCli:
             assert levels[-1] == expected
 
     def test_reconcile_future_state_window_discloses_discarded_cooldown(self, tmp_path):
-        """回归: 状态文件为「未来窗口」时忽略冷却历史，必须显式披露（而非只留日志）.
+        """Regression: when the state file carries a "future window", cooldown history is
+        ignored and must be disclosed explicitly (not only in logs).
 
-        历史冷却被丢弃意味着本次可能重复执行上次操作；产物若与「从未有过操作」
-        无法区分，运维就失去了复核依据。
+        Discarded cooldown history means this run may repeat the last action; if the
+        artifacts cannot be distinguished from "never had an action", operators lose
+        the basis for review.
         """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
@@ -1726,27 +1786,29 @@ class TestCli:
                 "--plan",
                 str(plan_out / "deployment_plan.yaml"),
                 "--telemetry",
-                str(EXAMPLES / "telemetry.jsonl"),
+                str(EYAMPLES / "telemetry.jsonl"),
                 "--output",
                 str(recon),
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "晚于当前观测窗口" in result.output
-        assert "本次冷却期不生效" in result.output
+        assert "later than the current observation window" in result.output
+        assert "the cooldown does not apply this cycle" in result.output
 
     def test_reconcile_cooldown_disclosure_carries_trigger_reason(self, tmp_path):
-        """回归: 端到端锁定「冷却压制 + OOM」时产物必须写出触发原因.
+        """Regression: end-to-end lock on "cooldown suppression + OOM" — artifacts must
+        state the trigger reason.
 
-        orchestrator 把被压制动动作写进 analysis 时若漏掉 reason，decision_log 就
-        只剩「有信号触发了一次变更」，而摘要里的 "OOM events: N" 与它没有连接：
-        读者分不清压的是 OOM（该立刻人工换池）还是普通缩容。
+        If orchestrator omits reason when writing the suppressed action into analysis,
+        decision_log reduces to "a signal triggered one change" with no link to the
+        "OOM events: N" in the summary: readers cannot tell whether OOM (which needs an
+        immediate manual pool change) or an ordinary scale-down was suppressed.
         """
         from autopilot.reconciler.state import window_index
 
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
-        base = json.loads((EXAMPLES / "telemetry.jsonl").read_text(encoding="utf-8").splitlines()[0])
+        base = json.loads((EYAMPLES / "telemetry.jsonl").read_text(encoding="utf-8").splitlines()[0])
         rows = [
             dict(
                 base,
@@ -1782,24 +1844,24 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "冷却期内" in result.output
-        assert "触发原因：OOM detected" in result.output
+        assert "cooldown is still active" in result.output
+        assert "(trigger: OOM detected" in result.output
         log = (recon / "decision_log.md").read_text(encoding="utf-8")
         assert "suppressed by cooldown" in log
         assert "Trigger: OOM detected" in log
         assert "within acceptable parameters" not in log
 
     def test_reconcile_discloses_latency_breach_beside_memory_action(self, tmp_path):
-        """回归: 端到端锁定「OOM 动作 + 延迟连续违反」两条都要出现在产物里.
+        """Regression: end-to-end lock on "OOM action + consecutive latency breach" — both must appear in artifacts.
 
-        并发已在下限时 OOM 只会退化为切 KV dtype/换池，延迟 streak 写在被丢弃的
-        候选 reason 里；若不单独披露，decision_log 与 CLI 都看不到 TTFT 已连续
-        6 个窗口 1600ms（阈值 800ms），读者会以为换 dtype 顺带解决了延迟。
+        With concurrency already at the floor, OOM only degrades into a KV dtype switch/pool change, and
+        the latency streak ends up in the discarded candidate's reason; if not disclosed separately,
+        decision_log and the CLI show no trace of TTFT breaching 6 consecutive windows at 1600ms (threshold 800ms), reading as if the dtype switch also fixed latency.
         """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         base = json.loads(
-            (EXAMPLES / "telemetry.jsonl").read_text(encoding="utf-8").splitlines()[0]
+            (EYAMPLES / "telemetry.jsonl").read_text(encoding="utf-8").splitlines()[0]
         )
         rows = [
             dict(
@@ -1832,24 +1894,24 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "建议操作:" in result.output
-        assert "已连续 6 个窗口违反 TTFT SLO" in result.output
-        assert "并不处置这条延迟违反" in result.output
+        assert "Suggested action:" in result.output
+        assert "violated the TTFT SLO for 6 consecutive windows" in result.output
+        assert "does not address this latency violation" in result.output
         log = (recon / "decision_log.md").read_text(encoding="utf-8")
         assert "TTFT SLO violated for 6 consecutive window(s)" in log
         assert "does not address it" in log
         assert "within acceptable parameters" not in log
 
     def test_reconcile_discloses_itl_breach_when_action_targets_ttft(self, tmp_path):
-        """回归: 动作只为 TTFT 选档时，端到端仍要在产物里点出同时越线的 ITL.
+        """Regression: when the action tier is chosen for TTFT only, artifacts must still call out the ITL breach in the same cycle.
 
-        TTFT 与 ITL 在 elif 链里互斥，reason 只写 TTFT；实测 ITL 80ms（阈值
-        45ms）连续 6 窗越线在 CLI 与 decision_log 里都没有痕迹。
+        TTFT and ITL are mutually exclusive in the elif chain and the reason only mentions TTFT;
+        ITL 80ms (threshold 45ms) breaching for 6 consecutive windows left no trace in the CLI or decision_log.
         """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         base = json.loads(
-            (EXAMPLES / "telemetry.jsonl").read_text(encoding="utf-8").splitlines()[0]
+            (EYAMPLES / "telemetry.jsonl").read_text(encoding="utf-8").splitlines()[0]
         )
         rows = [
             dict(
@@ -1883,21 +1945,21 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "建议操作: scale_replicas" in result.output
-        assert "已连续 6 个窗口违反 ITL SLO" in result.output
-        assert "不是按这条 SLO 选的档" in result.output
-        assert "已连续 6 个窗口违反 TTFT SLO" not in result.output
+        assert "Suggested action: scale_replicas" in result.output
+        assert "violated the ITL SLO for 6 consecutive windows" in result.output
+        assert "was not sized for this SLO" in result.output
+        assert "violated the TTFT SLO for 6 consecutive windows" not in result.output
         log = (recon / "decision_log.md").read_text(encoding="utf-8")
         assert "ITL SLO violated for 6 consecutive window(s)" in log
         assert "was not sized for it" in log
 
     def test_reconcile_cooldown_suppressed_ttft_is_not_a_guess_list(self, tmp_path):
-        """回归: 端到端第二次 reconcile（冷却期内）不得把已知原因写成猜测列表.
+        """Regression: on the second reconcile (within cooldown) the CLI must not turn a known cause into a guess list.
 
-        第一次运行给出 scale_replicas（replicas 1 -> 2），第二次落在冷却期内：
-        摘要上一行已写明「被压制建议…触发原因：TTFT」，下一行却把它写成「可能被
-        冷却期或错误率门禁压制」，读者只能自己去拼，还可能去核对一个并不存在的
-        门禁。修好后两行同口径，decision_log 也把根因与建议串起来。
+        The first run emits scale_replicas (replicas 1 -> 2); the second falls within the cooldown:
+        the summary already says "suppressed suggestion... trigger: TTFT", but the next line turns it into
+        "might be cooldown or error-rate gate suppression", making readers assemble it themselves and
+        possibly checking a gate that does not exist; after the fix both lines agree and decision_log links the root cause to the recommendation.
         """
         plan_out = tmp_path / "plan"
         assert CliRunner().invoke(main, _plan_args(str(plan_out))).exit_code == 0
@@ -1928,24 +1990,24 @@ class TestCli:
         ]
         first = CliRunner().invoke(main, args)
         assert first.exit_code == 0, first.output
-        assert "建议操作: scale_replicas" in first.output
+        assert "Suggested action: scale_replicas" in first.output
         second = CliRunner().invoke(main, args)
         assert second.exit_code == 0, second.output
-        assert "本该执行的变更处于上次操作的冷却期内被压制" in second.output
-        assert "被压制建议：scale_replicas，replicas 1 -> 2" in second.output
-        assert "错误率门禁" not in second.output
-        assert "请核对原因" not in second.output
+        assert "suppressed by the previous action's cooldown" in second.output
+        assert "(suppressed suggestion: scale_replicas, replicas 1 -> 2)" in second.output
+        assert "error-rate gate" not in second.output
+        assert "please check the cause" not in second.output
         log = (out / "decision_log.md").read_text(encoding="utf-8")
         assert "held by the post-action cooldown" in log
         assert "is the suppressed suggestion above" in log
 
     def test_reconcile_cooldown_dual_breach_itl_not_misattributed(self, tmp_path):
-        """回归: 端到端双延迟违反 + 冷却时，产物不得把 TTFT 降并发说成 ITL 所需.
+        """Regression: with dual latency breaches plus cooldown, artifacts must not describe the TTFT batch reduction as an ITL requirement.
 
-        规划 max_num_seqs 调到 64，连续 4 窗 TTFT 1500ms 与 ITL 80ms 同时越线、
-        GPU 95% 饱和。首轮产出 TTFT 的 adjust_max_num_seqs 64 -> 32 并进入冷却；
-        次轮 TTFT 与 ITL 均为待处理。真实链路必须把被压制动作的来源带到报告与
-        CLI：TTFT 可称其为所需变更，ITL 不得继承该说法（ITL 饱和时应扩容）。
+        The planned max_num_seqs is 64; TTFT 1500ms and ITL 80ms breach simultaneously for 4
+        consecutive windows with GPUs at 95% saturation. The first round emits the TTFT-driven
+        adjust_max_num_seqs 64 -> 32 and enters cooldown; on the next round both TTFT and ITL are pending.
+        CLI: TTFT may call it the required change, ITL must not inherit that wording (ITL saturation calls for scale-up).
         """
         plan_out = tmp_path / "plan"
         assert CliRunner().invoke(main, _plan_args(str(plan_out))).exit_code == 0
@@ -1983,20 +2045,20 @@ class TestCli:
         ]
         first = CliRunner().invoke(main, args)
         assert first.exit_code == 0, first.output
-        assert "建议操作: adjust_max_num_seqs" in first.output
+        assert "Suggested action: adjust_max_num_seqs" in first.output
         second = CliRunner().invoke(main, args)
         assert second.exit_code == 0, second.output
         ttft_line = next(
-            line for line in second.output.splitlines() if "违反 TTFT SLO" in line
+            line for line in second.output.splitlines() if "Violated the TTFT SLO" in line
         )
         itl_line = next(
-            line for line in second.output.splitlines() if "违反 ITL SLO" in line
+            line for line in second.output.splitlines() if "Violated the ITL SLO" in line
         )
-        assert "本该执行的变更处于上次操作的冷却期内被压制" in ttft_line
-        assert "被压制建议：adjust_max_num_seqs，max_num_seqs 64 -> 32" in ttft_line
-        assert "本该执行的变更处于上次操作的冷却期内被压制" not in itl_line
-        assert "未产出针对 ITL 的可执行动作" in itl_line
-        assert "并非 ITL 违反" in itl_line
+        assert "the change that should have run is suppressed by the previous action's cooldown" in ttft_line
+        assert "(suppressed suggestion: adjust_max_num_seqs, max_num_seqs 64 -> 32)" in ttft_line
+        assert "the change that should have run is suppressed by the previous action's cooldown" not in itl_line
+        assert "no executable action targeting ITL" in itl_line
+        assert "not this ITL violation" in itl_line
         log = (out / "decision_log.md").read_text(encoding="utf-8")
         ttft_chunk = log[log.index("**TTFT SLO violated") : log.index("**ITL SLO violated")]
         itl_chunk = log[log.index("**ITL SLO violated") : log.index("## Safety Notes")]
@@ -2006,10 +2068,10 @@ class TestCli:
         assert "no action sized for this breach was emitted this cycle" in itl_chunk
 
     def test_pending_low_util_with_suppressed_scale_down_blames_cooldown(self, capsys):
-        """回归: 低负载缩容被冷却压制时，提示要写确切原因而不是猜测列表.
+        """Regression: when a low-load scale-down is suppressed by cooldown, the notice must state the exact cause instead of a guess list.
 
-        上一条被压制建议已经写明是 scale_replicas，这一条却继续猜「可能被冷却期、
-        错误率门禁或 KV 投影约束拦下」，等于把已知答案退回成待排查项。
+        The suppressed suggestion above already names scale_replicas, yet this line still guesses "might be
+        cooldown, error-rate gate or KV projection", turning a known answer back into an open question.
         """
         summary = {
             "pending_low_util_windows": 6,
@@ -2024,18 +2086,18 @@ class TestCli:
         }
         assert _echo_unresolved_signals(summary, has_actions=False) is True
         out = capsys.readouterr().out
-        assert "处于冷却期未缩容" in out
-        assert "可能被" not in out
+        assert "no scale-down happened" in out
+        assert "might be" not in out
 
     def test_pending_itl_with_ttft_suppressed_action_not_misattributed(
         self, capsys
     ):
-        """回归: TTFT 降并发被冷却压制时，不得把它写成 ITL 违反本该执行的变更.
+        """Regression: when a TTFT batch reduction is suppressed by cooldown, it must not be described as the change ITL needed.
 
-        TTFT 与 ITL 在 elif 链里互斥，同一轮 ITL 连续违反时只会生成 TTFT 的
-        adjust_max_num_seqs 候选。此前 ITL 提示照搬「本该执行的变更处于冷却期被
-        压制（被压制建议：adjust_max_num_seqs）」——把只针对 TTFT 的降并发说成
-        ITL 需要的变更；GPU 饱和时 ITL 实际需要扩容。
+        TTFT and ITL are mutually exclusive in the elif chain; when ITL breaches in the same round, only the
+        TTFT adjust_max_num_seqs candidate is generated. Previously the ITL notice copied "the change that
+        should have run is suppressed (suppressed suggestion: adjust_max_num_seqs)" — describing a TTFT-only
+        batch reduction as an ITL change; with GPUs saturated, ITL actually needs scale-up.
         """
         summary = {
             "pending_ttft_violations": 4,
@@ -2052,21 +2114,21 @@ class TestCli:
         }
         assert _echo_unresolved_signals(summary, has_actions=False) is True
         out = capsys.readouterr().out
-        ttft_line = next(line for line in out.splitlines() if "违反 TTFT SLO" in line)
-        itl_line = next(line for line in out.splitlines() if "违反 ITL SLO" in line)
-        assert "本该执行的变更处于上次操作的冷却期内被压制" in ttft_line
-        assert "本该执行的变更处于上次操作的冷却期内被压制" not in itl_line
-        assert "未产出针对 ITL 的可执行动作" in itl_line
-        assert "并非 ITL 违反" in itl_line
+        ttft_line = next(line for line in out.splitlines() if "Violated the TTFT SLO" in line)
+        itl_line = next(line for line in out.splitlines() if "Violated the ITL SLO" in line)
+        assert "the change that should have run is suppressed by the previous action's cooldown" in ttft_line
+        assert "the change that should have run is suppressed by the previous action's cooldown" not in itl_line
+        assert "no executable action targeting ITL" in itl_line
+        assert "not this ITL violation" in itl_line
 
     def test_pending_low_util_with_suppressed_scale_up_does_not_blame_cooldown(
         self, capsys
     ):
-        """回归: 冷却压制的若是扩容，低负载提示不得说「冷却期导致未缩容」.
+        """Regression: when cooldown suppresses a scale-up, the low-load notice must not claim "cooldown prevented the scale-down".
 
-        被压制建议为 scale_replicas 2 -> 3（由 TTFT 触发）时，旧逻辑只比对
-        action 名称就把冷却期当成未缩容的确切原因，并让读者「见上一条被压制
-        建议」——上一条实际是扩容。现须区分方向并回退到「候选均被压制」口径。
+        When the suppressed suggestion is scale_replicas 2 -> 3 (triggered by TTFT), the old logic compared
+        only the action name and treated the cooldown as the exact reason for the missed scale-down, telling
+        readers to "see the suppressed suggestion above" — actually a scale-up; now the direction is distinguished with fallback to "candidate suggestions were suppressed".
         """
         summary = {
             "pending_low_util_windows": 6,
@@ -2082,18 +2144,18 @@ class TestCli:
         }
         assert _echo_unresolved_signals(summary, has_actions=False) is True
         out = capsys.readouterr().out
-        assert "处于冷却期未缩容" not in out
-        assert "候选建议被压制" in out
-        assert "含缩容" not in out
+        assert "no scale-down happened" not in out
+        assert "candidate suggestions were suppressed" in out
+        assert "scale-down candidates" not in out
 
     def test_pending_low_util_deferred_for_scaling_names_the_direction(
         self, capsys
     ):
-        """回归: 同轮存在扩容方向信号时，缩容候选是主动抑制而非冷却拦下.
+        """Regression: when a scale-up signal exists in the same round, the scale-down candidate is actively suppressed, not blocked by cooldown.
 
-        实际工作流中 scaling_up 为真时 decision_engine 根本不会加入缩容候选，
-        输出层旧文案「所有候选建议（含缩容）都被压制」是假话。现据分析标记
-        说明缩容未同时提出的真实原因。
+        In the real workflow, when scaling_up is true the decision_engine never adds scale-down candidates
+        at all; the old output text "all candidate suggestions (including scale-down) were suppressed" is
+        false. The wording now derives the true reason for the absent scale-down from the analysis flags.
         """
         summary = {
             "pending_low_util_windows": 6,
@@ -2110,20 +2172,20 @@ class TestCli:
         }
         assert _echo_unresolved_signals(summary, has_actions=False) is True
         out = capsys.readouterr().out
-        assert "本轮存在扩容方向信号" in out
-        assert "未同时提出缩容" in out
-        assert "含缩容" not in out
+        assert "a scale-up-direction signal exists this cycle" in out
+        assert "no scale-down was proposed alongside it" in out
+        assert "scale-down candidates" not in out
 
     def test_pending_low_util_with_other_suppressed_action_names_cooldown(
         self, capsys
     ):
-        """对照: 被压制的是别的建议时，仍可断言冷却期拦下了已生成的候选.
+        """Control: when a different suggestion is suppressed, it is still fine to assert that cooldown blocked the generated candidates.
 
-        冷却期内已生成的候选都会被拦下，所以这里不再需要猜测列表；
-        但旧文案「所有候选建议（含缩容）」暗示缩容候选必然存在，对单副本或
-        同轮有扩容方向信号的场景并不成立，现只说「候选建议被压制」，并如实
-        说明被压制的是哪一条（见上一条被压制建议），不能含混成「可能被冷却期、
-        错误率门禁或 KV 投影约束拦下」——错误率门禁在代码里不存在。
+        During cooldown, generated candidates are all blocked, so no guess list is needed;
+        but the old text "all candidate suggestions (including scale-down)" implied a scale-down candidate
+        necessarily existed, which is false for single-replica plans or rounds with a scale-up signal.
+        The wording now says only "candidate suggestions were suppressed" and honestly names which one
+        error-rate gate or KV projection" — the error-rate gate does not exist in the code.
         """
         summary = {
             "pending_low_util_windows": 6,
@@ -2138,24 +2200,24 @@ class TestCli:
         }
         assert _echo_unresolved_signals(summary, has_actions=False) is True
         out = capsys.readouterr().out
-        assert "候选建议被压制" in out
-        assert "含缩容" not in out
-        assert "见上一条被压制建议" in out
-        assert "可能被" not in out
-        assert "错误率门禁" not in out
-        assert "处于冷却期未缩容" not in out
+        assert "candidate suggestions were suppressed" in out
+        assert "scale-down candidates" not in out
+        assert "see the suppressed suggestion above" in out
+        assert "might be" not in out
+        assert "error-rate gate" not in out
+        assert "no scale-down happened" not in out
 
     def test_confirmed_ttft_streak_with_suppressed_scale_up_names_cooldown(
         self, capsys
     ):
-        """回归: 冷却期压制扩容时，已确认的 TTFT 违反要写确切原因.
+        """Regression: when a scale-up is suppressed by cooldown, the confirmed TTFT breach must be stated with its exact cause.
 
-        实测同一屏上，上一行已经写「处于上次操作的冷却期内…（被压制建议：
-        scale_replicas，replicas 1 -> 2）（触发原因：TTFT SLO violated for 4
-        consecutive windows）」，下一行却写「但本次未执行任何操作（可能被冷却期
-        或错误率门禁压制）：请核对原因」：一是点名了代码里根本不存在的门禁
-        （`SafeguardEngine.is_allowed` 只有冷却与单次单操作两条规则，错误率偏高
-        只做提示、从不拦动作），二是把已知答案退回成待排查项。
+        Observed on the same screen: one line already says "within the cooldown of the last action...
+        (suppressed suggestion: scale_replicas, replicas 1 -> 2) (trigger: TTFT SLO violated for 4
+        consecutive windows)", and the next line says "no action was executed this cycle (might be cooldown
+        or error-rate gate suppression): please check the cause" — first, naming a gate that does not exist
+        in the code (`SafeguardEngine.is_allowed` has only cooldown and one-action-per-cycle rules; Elevated
+        error rate only warns and never blocks actions), and second, turning a known answer back into a question.
         """
         summary = {
             "pending_ttft_violations": 4,
@@ -2174,29 +2236,29 @@ class TestCli:
         }
         assert _echo_unresolved_signals(summary, has_actions=False) is True
         out = capsys.readouterr().out
-        assert "本该执行的变更处于上次操作的冷却期内被压制" in out
-        assert "被压制建议：scale_replicas，replicas 1 -> 2" in out
-        assert "冷却期结束后会自动重新评估" in out
-        assert "错误率门禁" not in out
-        assert "请核对原因" not in out
+        assert "suppressed by the previous action's cooldown" in out
+        assert "(suppressed suggestion: scale_replicas, replicas 1 -> 2)" in out
+        assert "re-evaluated automatically after the cooldown ends" in out
+        assert "error-rate gate" not in out
+        assert "please check the cause" not in out
 
     def test_confirmed_ttft_streak_without_cooldown_points_at_decision_log(
         self, capsys
     ):
-        """对照: 没有冷却期时不臆造压制机制，改为指向 decision_log."""
+        """Control: without a cooldown, no suppression mechanism may be invented; point at the decision_log instead."""
         summary = {"pending_ttft_violations": 4}
         assert _echo_unresolved_signals(summary, has_actions=False) is True
         out = capsys.readouterr().out
-        assert "但本次未产出可执行动作" in out
+        assert "but no executable action was produced this cycle" in out
         assert "decision_log" in out
-        assert "冷却期" not in out
-        assert "错误率门禁" not in out
+        assert "cooldown" not in out
+        assert "error-rate gate" not in out
 
     def test_reconcile_elevated_error_rate_reports_not_healthy(self, tmp_path):
-        """回归: 延迟正常但错误率偏高时不得报「可接受范围」，应提示人工排查.
+        """Regression: with normal latency but Elevated error rate, the CLI must not report "within acceptable parameters" and must advise manual investigation.
 
-        请求速率须留在规划假设内（0.45 vs 峰值 0.5 req/s），否则会先命中「观测
-        负载远超规划假设」，那就变成「问题不止一个」的另一种口径。
+        The request rate must stay within the planning assumption (0.45 vs peak 0.5 req/s), otherwise
+        "Observed load far exceeds the planning assumption" fires first, becoming another framing of "more than one problem".
         """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
@@ -2226,15 +2288,15 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "错误率" in result.output
-        assert "可接受范围" not in result.output
+        assert "error rate" in result.output
+        assert "within acceptable parameters" not in result.output
 
     def test_reconcile_kv_high_unactionable_reports_not_healthy(self, tmp_path):
-        """回归: KV 偏高但生效 dtype 已是最低占用时不得报「可接受范围」.
+        """Regression: when KV is high but the effective dtype already the lowest-overhead option, the CLI must not report "within acceptable parameters".
 
-        推荐方案为 fp8 权重 + auto KV（等效 fp8，最低占用），KV 利用率 92%
-        高于 0.90 告警线却无自动缓解手段；此前该场景零操作零标记，输出层
-        会把活跃风险信号误报为「部署在可接受范围内」。
+        The Recommended plan is fp8 weights + auto KV (equivalent to fp8, lowest footprint) with KV
+        utilization 92% above the 0.90 alert line yet no automatic mitigation; previously this scenario
+        emitted zero actions and zero flags, and the output layer misreported the active risk signal as "the deployment is within acceptable parameters".
         """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
@@ -2265,18 +2327,17 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "KV cache 利用率持续偏高" in result.output
-        assert "可接受范围" not in result.output
+        assert "KV cache utilization is persistently high" in result.output
+        assert "within acceptable parameters" not in result.output
 
     def test_reconcile_kv_relief_does_not_offer_scale_out_when_pool_is_full(
         self, tmp_path
     ):
-        """回归: 池里没有余卡时，KV 高压建议不能还写「人工评估扩容」.
+        """Regression: when the pool has no spare cards, the KV-high notice must not still suggest "manually evaluate scaling up".
 
-        实测 plan 为 replicas=1 × TP4、池容量 4 卡（正好占满），KV 均值 93% 且
-        生效 dtype 已是最低占用：摘要上方的「池容量 4 卡」与「必要时人工评估扩容」
-        互相矛盾——再开一个副本要 4 张卡，池里一张都没有，当天能做的只有换更大
-        显存的池。
+        Observed in practice: plan replicas=1 x TP4, pool capacity 4 cards (exactly full), KV mean 93% and
+        the effective dtype already the lowest-overhead option: the "pool capacity 4 cards" at the top of
+        the summary contradicts "manually evaluate scaling up if needed" — a new replica needs 4 cards and none remain; the only same-day option is a larger-memory pool.
         """
         plan_out = tmp_path / "plan"
         assert CliRunner().invoke(main, _plan_args(str(plan_out))).exit_code == 0
@@ -2312,16 +2373,16 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "KV cache 利用率持续偏高" in result.output
-        assert "扩容当前不可行" in result.output
-        assert "占满池内 4 张卡中的 4 张" in result.output
-        assert "人工评估扩容或更换" not in result.output
+        assert "KV cache utilization is persistently high" in result.output
+        assert "scaling out is currently infeasible" in result.output
+        assert "holds 4 of the pool's 4 cards" in result.output
+        assert "manually evaluate scaling out or moving to a larger-memory GPU pool" not in result.output
         log = (out / "decision_log.md").read_text(encoding="utf-8")
         assert "scaling out is not available" in log
         assert "consider scaling out or moving" not in log
 
     def test_reconcile_kv_relief_offers_scale_out_when_gpus_remain(self, tmp_path):
-        """对照: 默认 8 卡池里方案只占 4 张，仍可提「扩容」这条可选路径."""
+        """Control: with a default 8-card pool where the plan only uses 4 cards, "scale up" remains a valid optional path."""
         plan_out = tmp_path / "plan"
         assert CliRunner().invoke(main, _plan_args(str(plan_out))).exit_code == 0
         telemetry = tmp_path / "telemetry.jsonl"
@@ -2352,8 +2413,8 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "池里还空着 4 张卡" in result.output
-        assert "扩容当前不可行" not in result.output
+        assert "4 cards remain idle in the pool" in result.output
+        assert "scaling out is currently infeasible" not in result.output
         log = (out / "decision_log.md").read_text(encoding="utf-8")
         assert "spare GPU(s)" in log
         assert "scaling out is not available" not in log
@@ -2361,18 +2422,17 @@ class TestCli:
     def test_reconcile_quality_blocked_kv_does_not_claim_dtype_is_lowest(
         self, tmp_path
     ):
-        """回归: 切 fp8 被质量约束拦下时，不得同时声称「生效 dtype 已是最低占用」.
+        """Regression: when the fp8 switch is blocked by the quality constraint, the CLI must not simultaneously claim "the effective dtype already the lowest-overhead option".
 
-        实测 minimum_quality_retention=0.999 → planner 只能给 bf16 权重（2 字节/
-        token）；KV 持续 92% 时 reconcile 一边印
-        「生效的 KV dtype 已是最低占用，无自动可执行的缓解手段：请人工评估扩容或
-        更换更大显存的 GPU 池」，紧接着又印「切 fp8 被质量约束拦下」。前一句是假
-        话（bf16 并非最低占用，放宽这一条约束就能减半 KV），还会把运维直接推向
-        买卡；decision_log 同样两条并列。
+        Observed: minimum_quality_retention=0.999 -> the planner can only offer bf16 weights (2 bytes/
+        token); with KV persistently at 92% reconcile printed both
+        "the effective KV dtype already the lowest-overhead option, no automatic mitigation: manually
+        evaluate scaling up or moving to a larger-memory GPU pool" and "the fp8 switch is blocked by the
+        quality constraint". The former is false (bf16 is not the lowest footprint; relaxing it halves KV) and pushes operators toward buying cards; decision_log carries both lines too.
         """
         slo = tmp_path / "slo.yaml"
         slo.write_text(
-            (EXAMPLES / "slo.yaml")
+            (EYAMPLES / "slo.yaml")
             .read_text()
             .replace(
                 "minimum_quality_retention: 0.99",
@@ -2383,7 +2443,7 @@ class TestCli:
         plan_args = _plan_args(str(plan_out))
         plan_args[plan_args.index("--slo") + 1] = str(slo)
         assert CliRunner().invoke(main, plan_args).exit_code == 0
-        # 0.999 拒绝 fp8 的质量损失 → 只能推荐 bf16（KV 2 字节/token）
+        # 0.999 rejects the fp8 quality loss -> only bf16 can be recommended (KV 2 bytes/token)
         assert "precision: bf16" in (plan_out / "deployment_plan.yaml").read_text()
         telemetry = tmp_path / "telemetry.jsonl"
         telemetry.write_text(
@@ -2412,19 +2472,18 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "质量约束拦下" in result.output
-        assert "已是最低占用" not in result.output
-        assert "可接受范围" not in result.output
+        assert "blocked by the quality constraint" in result.output
+        assert "already the lowest-overhead option" not in result.output
+        assert "within acceptable parameters" not in result.output
         log = (tmp_path / "recon" / "decision_log.md").read_text()
         assert "blocked by the quality constraint" in log
         assert "already the lowest-overhead option" not in log
 
     def test_reconcile_kv_rising_into_high_band_reports_not_healthy(self, tmp_path):
-        """回归: KV 只在最近窗口越过高水位时，CLI 也不得报「可接受范围」.
+        """Regression: when KV only breaches the high watermark in the latest window, the CLI must not report "within acceptable parameters" either.
 
-        9 个窗口 KV 50%→92%（均值 70%）时均值口径不触发 dtype 切换，此前 CLI
-        直接输出「无需调整：当前部署在可接受范围内」，而同一次运行的分析摘要里
-        KV max 已经是 92%。
+        With KV 50%->92% over 9 windows (mean 70%) the mean-based rule does not trigger the dtype switch;
+        previously the CLI printed "No adjustment needed: the current deployment is within acceptable parameters" while the same run's analysis summary already showed KV max at 92%.
         """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
@@ -2456,16 +2515,16 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "已越过高水位" in result.output
-        assert "无需调整" not in result.output
+        assert "crossed the high watermark" in result.output
+        assert "No adjustment needed" not in result.output
 
     def test_reconcile_rising_wording_reports_consecutive_streak(self, tmp_path):
-        """回归: CLI 的越线计数必须标明是截至最新窗口的连续数，不是总窗占比.
+        """Regression: the CLI breach count must be labeled as the consecutive count up to the latest window, not a share of all windows.
 
-        20 窗里 KV 首窗 95%、末窗 92%、其余 50%，错误率首窗 60%、末窗 6%、
-        其余 0：两者都各有 2 个越线窗口，但截至最新只连续 1 窗。旧文案分别打印
-        「20 个窗口中 1 个越线」与「（1 个窗口越线）」，读起来像 20 窗中只有
-        1 窗越线，与事实不符。
+        Across 20 windows KV is 95% in the first, 92% in the last and 50% otherwise; the error rate is 60% in
+        the first, 6% in the last and 0 otherwise: both have 2 breaching windows but only 1 consecutive up
+        to the latest. The old text printed "1 of 20 windows breached" and "(1 window breached)", reading as
+        if only 1 of 20 windows breached, which does not match the facts.
         """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
@@ -2497,17 +2556,20 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        streak_phrase = "共 20 个窗口，截至最新已连续 1 个窗口越线"
-        assert result.output.count(streak_phrase) == 2, result.output
-        assert "20 个窗口中 1 个越线" not in result.output
-        assert "（1 个窗口越线）" not in result.output
+        streak_phrase = "20 windows total, 1 consecutive above the threshold up to the latest"
+        assert result.output.count(streak_phrase) == 1, result.output
+        assert (
+            result.output.count("20 windows total, 1 consecutive above the line up to the latest") == 1
+        ), result.output
+        assert "20 windows crossed" not in result.output
+        assert "1 window crossed" not in result.output
 
     def test_low_util_suppressed_by_kv_is_not_masked(self, capsys):
-        """回归: CLI 与报告的未解决信号口径必须一致（缩容被 KV 压制也要披露）.
+        """Regression: the CLI and report unresolved-signal scopes must agree (a KV-blocked scale-down must also be disclosed).
 
-        该信号此前只加进了 reconcile 报告，CLI 的判定与输出都漏了它：错误率偏高
-        时 CLI 会照旧输出「延迟指标正常」，无动作时更会打印「无需调整：当前部署
-        在可接受范围内」，而报告里明明写着「缩容被 KV 抑制」。
+        This signal was only added to the reconcile report; the CLI judgment and output both missed it:
+        during Elevated error rate the CLI still printed "Latency metrics are normal", and with no action it
+        printed "No adjustment needed: the current deployment is within acceptable parameters", while the report explicitly said "the scale-down was suppressed by KV".
         """
         summary = {
             "low_util_blocked_by_kv": {
@@ -2523,15 +2585,15 @@ class TestCli:
         assert _has_unresolved_non_error_signal(summary) is True
         assert _echo_unresolved_signals(summary, has_actions=False) is True
         out = capsys.readouterr().out
-        assert "缩到 1 个副本" in out
+        assert "to 1 replica(s)" in out
         assert "184%" in out
-        assert "延迟指标正常" not in out
+        assert "Latency metrics are normal" not in out
 
     def test_unresolved_signal_percentages_keep_precision_above_thresholds(self, capsys):
-        """回归: CLI 摘要里的百分比不能把刚越线的值舍入成阈值本身.
+        """Regression: percentages in the CLI summary must not round a just-breached value into the threshold itself.
 
-        报告层已修复 :.0% 的精度问题，但 CLI 仍把 5.04% 印成「均值 5%」与
-        「最近窗口错误率 5% 已超过 5% 健康阈值」，同样自相矛盾。
+        The report layer fixed the :.0% precision issue, but the CLI still printed 5.04% as "mean 5%" and
+        "The latest window's error rate 5% already exceeds the 5% healthy threshold", equally self-contradictory.
         """
         summary = {
             "error_rate_elevated": True,
@@ -2546,18 +2608,17 @@ class TestCli:
         }
         assert _echo_unresolved_signals(summary, has_actions=False) is True
         out = capsys.readouterr().out
-        assert "错误率偏高（均值 5.04%）" in out
-        assert "最近窗口错误率 5.04% 已超过 5% 健康阈值" in out
-        assert "20 个窗口均值仅 4.5%" in out
-        assert "均值 5%）" not in out
+        assert "Elevated error rate (mean 5.04%)" in out
+        assert "Elevated error rate (mean 5.04%)" in out
+        assert "20-window average is only 4.5%" in out
+        assert "mean 5%)" not in out
 
     def test_error_average_precision_near_health_threshold(self, capsys):
-        """回归: CLI 均值提示 5.0004% 与 4.99996% 均被压成阈值「5%」.
+        """Regression: the CLI mean notice flattened both 5.0004% and 4.99996% into the threshold "5%".
 
-        偏高分支：5.0004% 印成「均值 5%」，等于把刚越线的值说成正好在 5%
-        阈值上。rising 分支：均值 4.99996% 低于阈值，却印成「均值仅 5%」，
-        与紧邻的「5% 健康阈值」持平，显得「仅」字毫无依据。两处现均以阈值
-        为参考保留必要小数位。
+        Elevated branch: 5.0004% printed as "mean 5%", equating a just-breached value with exactly 5%.
+        Rising branch: the mean 4.99996% is below the threshold yet printed as "mean only 5%",
+        matching the adjacent "5% healthy threshold", making "only" groundless. Both spots now keep the necessary decimals against the threshold as reference.
         """
         elevated = {
             "error_rate_elevated": True,
@@ -2566,8 +2627,8 @@ class TestCli:
         }
         assert _echo_unresolved_signals(elevated, has_actions=False) is True
         out = capsys.readouterr().out
-        assert "错误率偏高（均值 5.0004%）" in out
-        assert "错误率偏高（均值 5%）" not in out
+        assert "Elevated error rate (mean 5.0004%)" in out
+        assert "Elevated error rate (mean 5%)" not in out
 
         rising = {
             "error_rate_rising": {
@@ -2580,18 +2641,18 @@ class TestCli:
         }
         assert _echo_unresolved_signals(rising, has_actions=False) is True
         out = capsys.readouterr().out
-        assert "20 个窗口均值仅 4.99996%" in out
-        assert "20 个窗口均值仅 5%" not in out
+        assert "20-window average is only 4.99996%" in out
+        assert "20-window average is only 5%" not in out
 
     def test_scale_up_selected_does_not_emit_scale_down_shortfall_warning(self, tmp_path):
-        """回归: 同轮生成扩容与缩容候选时，选中扩容不得附带缩容余量警告.
+        """Regression: when scale-up and scale-down candidates are generated in the same round, a selected scale-up must not carry the scale-down headroom warning.
 
-        副本 2、TP2、容量余量 21%，连续 6 窗 GPU 20% 但 TTFT 1500ms 越线：
-        TTFT 扩容候选（2→3）排在低负载缩容候选（2→1）之前并被选中，旧实现却
-        在生成缩容候选时就把 scale_down_capacity_shortfall 写入分析，导致 CLI
-        和报告一边给出「scale_replicas 2 -> 3」，一边写「缩容会把余量压到下限
-        以下 / The scale-down above is justified」。现仅在该缩容动作真正被选中时
-        才披露其容量投影。
+        Replicas 2, TP2, capacity headroom 21%, GPUs at 20% for 6 consecutive windows but TTFT 1500ms
+        breaching: the TTFT scale-up candidate (2->3) ranks before the low-load scale-down (2->1) and is
+        selected, yet the old implementation wrote scale_down_capacity_shortfall into the analysis
+        when generating the scale-down candidate, so the CLI and report gave "scale_replicas 2 -> 3"
+        while also writing "the scale-down would push headroom below the floor / The scale-down above is justified"; the projection is now disclosed only when that action is actually selected.
+        is justified". The capacity projection is now disclosed only when that scale-down action
         """
         plan_out = tmp_path / "plan"
         assert CliRunner().invoke(main, _plan_args(str(plan_out))).exit_code == 0
@@ -2637,17 +2698,17 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "建议操作: scale_replicas" in result.output
+        assert "Suggested action: scale_replicas" in result.output
         assert "replicas 2 -> 3" in result.output
-        assert "缩容会把容量余量压到声明下限以下" not in result.output
+        assert "push the capacity headroom below the declared minimum" not in result.output
         log = (out / "decision_log.md").read_text(encoding="utf-8")
         assert "Scale-down drops capacity headroom below the declared minimum" not in log
 
     def test_scale_down_capacity_shortfall_is_reported_in_summary(self, capsys):
-        """回归: 缩容把容量余量压到下限以下时，终端摘要必须写明投影.
+        """Regression: when a scale-down pushes capacity headroom below the declared minimum, the terminal summary must state the projection.
 
-        摘要只说「GPU 偏低，缩容」时，读者会把成本优化当成无损操作：同一份 plan
-        在规划峰值下的容量余量已从 21% 塌到 -58%，以 2 个副本规划时它是过门槛的。
+        A summary that only says "GPU util is low, scale down" makes cost optimization look lossless: the
+        same plan collapses headroom from 21% to -58% at the planned peak, which passed the gate at 2 replicas.
         """
         summary = {
             "scale_down_capacity_shortfall": {
@@ -2661,12 +2722,12 @@ class TestCli:
         assert _has_unresolved_non_error_signal(summary) is True
         assert _echo_unresolved_signals(summary, has_actions=True) is True
         out = capsys.readouterr().out
-        assert "容量余量压到声明下限以下" in out
+        assert "push the capacity headroom below the declared minimum" in out
         assert "-58%" in out
-        assert "重跑 plan" in out
+        assert "re-run plan" in out
 
     def test_reconcile_flags_scale_down_below_capacity_floor(self, tmp_path):
-        """回归: 端到端确认缩容摘要与报告都披露容量代价（贴线 plan）."""
+        """Regression: end-to-end confirm that both the scale-down summary and report disclose the capacity cost (edge-of-the-line plan)."""
         plan_out = tmp_path / "plan"
         args = _plan_args(str(plan_out))
         assert CliRunner().invoke(main, args).exit_code == 0
@@ -2712,12 +2773,12 @@ class TestCli:
         )
         assert result.exit_code == 0, result.output
         assert "scale_replicas replicas 2 -> 1" in result.output
-        assert "容量余量压到声明下限以下" in result.output
+        assert "push the capacity headroom below the declared minimum" in result.output
         assert "-58%" in result.output
         log = (out / "decision_log.md").read_text(encoding="utf-8")
         assert "Scale-down drops capacity headroom below the declared minimum" in log
 
-        # 对照：余量充足时缩容照旧、但不带容量代价提示
+        # control: with ample headroom the scale-down stays as-is, without the capacity-cost notice
         plan_data["estimated_capacity_headroom"] = 0.92
         plan_file.write_text(yaml.safe_dump(plan_data, sort_keys=False), encoding="utf-8")
         out2 = tmp_path / "recon2"
@@ -2735,14 +2796,14 @@ class TestCli:
         )
         assert result2.exit_code == 0, result2.output
         assert "scale_replicas replicas 2 -> 1" in result2.output
-        assert "容量余量压到声明下限以下" not in result2.output
+        assert "push the capacity headroom below the declared minimum" not in result2.output
 
     def test_cooldown_notice_discloses_suppressed_action(self, capsys):
-        """回归: CLI 冷却提示须与 decision_log 一致，写明被压制的建议.
+        """Regression: the CLI cooldown notice must agree with decision_log and name the suppressed suggestion.
 
-        decision_log 已补「Suppressed suggestion: ...」披露，但 CLI 的中文
-        提示漏了同步：运维在终端只看到「检测到需调整的信号」，不知道被压的是
-        扩容还是降并发、幅度多少。
+        decision_log gained the "Suppressed suggestion: ..." disclosure, but the CLI notice was not
+        synchronized: operators only saw "a signal requiring adjustment was detected" without knowing whether the suppressed action was a scale-up or batch reduction, and by how much.
+        whether the suppressed action was a scale-up or a batch reduction, and by how much.
         """
         summary = {
             "cooldown_blocked": True,
@@ -2755,15 +2816,15 @@ class TestCli:
         }
         assert _echo_unresolved_signals(summary, has_actions=False) is True
         out = capsys.readouterr().out
-        assert "冷却期内" in out
+        assert "cooldown is still active" in out
         assert "scale_replicas" in out
         assert "replicas 1 -> 2" in out
 
     def test_cooldown_notice_discloses_trigger_reason(self, capsys):
-        """回归: CLI 冷却提示须带上触发原因，与 decision_log 的 Trigger 同口径.
+        """Regression: the CLI cooldown notice must carry the trigger reason, consistent with decision_log's Trigger.
 
-        OOM 没有 pending_* 兜底披露，只说「有信号被压制」时终端读者看不出压的
-        是 OOM（该立刻人工换池）还是普通缩容（可以等）。
+        OOM has no pending_* fallback disclosure; with only "a signal was suppressed", readers cannot tell whether OOM (needs an immediate manual pool change) or an ordinary scale-down (can wait) was suppressed.
+        cannot tell whether OOM (needs an immediate manual pool change) or an ordinary scale-down (can wait)
         """
         summary = {
             "cooldown_blocked": True,
@@ -2777,24 +2838,26 @@ class TestCli:
         }
         assert _echo_unresolved_signals(summary, has_actions=False) is True
         out = capsys.readouterr().out
-        assert "冷却期内" in out
-        assert "需人工指定目标池" in out
-        assert "触发原因：OOM detected (10 events in the last 5 windows)" in out
+        assert "cooldown is still active" in out
+        assert "(target pool requires manual selection)" in out
+        assert "(trigger: OOM detected (10 events in the last 5 windows))" in out
 
     def test_cooldown_notice_without_action_detail(self, capsys):
-        """对照: 旧产物摘要缺 cooldown_blocked_action 时提示不缺省报错."""
+        """Control: an old artifact summary without cooldown_blocked_action must not trigger a missing-key error."""
         summary = {"cooldown_blocked": True}
         assert _echo_unresolved_signals(summary, has_actions=False) is True
         out = capsys.readouterr().out
-        assert "冷却期内" in out
-        assert "被压制建议" not in out
+        assert "cooldown is still active" in out
+        assert "suppressed suggestion" not in out
 
     def test_unaddressed_latency_notice_after_action(self, capsys):
-        """回归: 动作针对显存/成本时，CLI 仍须点出未处置的延迟违反.
+        """Regression: when the action targets memory/cost, the CLI must still call out
+        the unaddressed latency breach.
 
-        实测 6 个窗口 TTFT 1600ms（阈值 800ms）+ ITL 80ms + KV 97% + OOM 12 次时，
-        CLI 只打印 change_kv_cache_dtype；若不补这条提示，终端读者会认为换 dtype
-        之后延迟问题就解决了。
+        Observed in practice: 6 windows of TTFT 1600ms (threshold 800ms) + ITL 80ms +
+        KV 97% + 12 OOMs, and the CLI printed only change_kv_cache_dtype; without this
+        notice, terminal readers would believe the latency issue is resolved once the
+        dtype is switched.
         """
         summary = {
             "unaddressed_ttft_violations": {
@@ -2806,16 +2869,18 @@ class TestCli:
         }
         assert _echo_unresolved_signals(summary, has_actions=True) is True
         out = capsys.readouterr().out
-        assert "已连续 6 个窗口违反 TTFT SLO" in out
-        assert "1600ms > 阈值 800ms" in out
+        assert "violated the TTFT SLO for 6 consecutive windows" in out
+        assert "1600ms > threshold 800ms" in out
         assert "change_kv_cache_dtype" in out
-        assert "并不处置这条延迟违反" in out
+        assert "does not address this latency violation" in out
 
     def test_unaddressed_latency_notice_keeps_boundary_precision(self, capsys):
-        """回归: 实测 800.4ms > 阈值 800ms 时不得印成「800ms > 阈值 800ms」.
+        """Regression: measured 800.4ms > threshold 800ms must not print as
+        "800ms > threshold 800ms".
 
-        越线判定用原始浮点，终端却用 :.0f 取整，恰好在阈值上方 1ms 内时
-        读者看到的是一句自相矛盾的告警（两数相同却称越线）。
+        Breach detection uses raw floats while the terminal rounds via :.0f; within
+        1ms above the threshold the reader sees a self-contradictory warning (both
+        numbers identical yet calling it a breach).
         """
         summary = {
             "unaddressed_ttft_violations": {
@@ -2827,15 +2892,17 @@ class TestCli:
         }
         assert _echo_unresolved_signals(summary, has_actions=True) is True
         out = capsys.readouterr().out
-        assert "800.4ms > 阈值 800ms" in out
-        assert "800ms > 阈值 800ms" not in out
+        assert "800.4ms > threshold 800ms" in out
+        assert "800ms > threshold 800ms" not in out
 
     def test_unaddressed_latency_notice_when_action_mitigates_queueing(self, capsys):
-        """回归: 动作顺带降排队但不是按延迟选的档时，措辞要区分"不处置"与"档位无关".
+        """Regression: when an action incidentally reduces queueing but was not chosen
+        for latency, wording must distinguish "not addressed" from "tier-agnostic".
 
-        实测 KV 97%、TTFT 连续 6 窗 1600ms 时动作只有 adjust_max_num_seqs
-        64 -> 48；说它"针对显存压力，并不处置延迟"是错的（降批量确实降排队），
-        说沉默更错（2 倍越线在产物里没有痕迹）。
+        Observed in practice: KV 97%, TTFT 1600ms for 6 consecutive windows, and the
+        only action is adjust_max_num_seqs 64 -> 48; calling it "targets memory pressure
+        and does not address latency" is wrong (reducing batch size does reduce
+        queueing), and silence is even worse (a 2x breach leaves no trace in artifacts).
         """
         summary = {
             "unaddressed_ttft_violations": {
@@ -2848,25 +2915,27 @@ class TestCli:
         }
         assert _echo_unresolved_signals(summary, has_actions=True) is True
         out = capsys.readouterr().out
-        assert "已连续 6 个窗口违反 TTFT SLO" in out
-        assert "不是按这条 SLO 选的档" in out
-        assert "服务的是另一路信号" in out
-        assert "执行后需复测该指标" in out
-        assert "并不处置这条延迟违反" not in out
+        assert "violated the TTFT SLO for 6 consecutive windows" in out
+        assert "was not sized for this SLO" in out
+        assert "it serves another signal and only incidentally lowers queueing" in out
+        assert "re-test the metric after execution" in out
+        assert "does not address this latency violation" not in out
 
     def test_unaddressed_latency_key_in_unresolved_key_set(self):
-        """回归: 新键必须进 UNRESOLVED_SIGNAL_KEYS，否则「健康」前提判断漏掉它."""
+        """Regression: new keys must enter UNRESOLVED_SIGNAL_KEYS, otherwise the "healthy" premise check misses them."""
         from autopilot.reporter.reconcile_reporter import UNRESOLVED_SIGNAL_KEYS
 
         assert "unaddressed_ttft_violations" in UNRESOLVED_SIGNAL_KEYS
         assert "unaddressed_itl_violations" in UNRESOLVED_SIGNAL_KEYS
 
     def test_unresolved_signal_key_sets_match_reporter(self):
-        """回归: CLI 与 reporter 的未解决信号键集须来自同一常量.
+        """Regression: the CLI and reporter unresolved-signal key sets must come from the
+        same constant.
 
-        两处各写一份键清单时，新增信号键漏改一处就会口径分裂（783 轮 CLI 漏
-        cooldown_blocked_action 详情即同类遗漏）。现键集由 reporter 导出，
-        这里锁定「import 的就是 reporter 定义的那份」。
+        When each side writes its own key list, adding a new signal key and missing one
+        side splits the two outputs (round 783 CLI missing the cooldown_blocked_action
+        detail is exactly this class of omission). The key set is now exported by the
+        reporter, and this test locks in "the imported one is the reporter-defined one".
         """
         from autopilot.reporter.reconcile_reporter import UNRESOLVED_SIGNAL_KEYS
 
@@ -2874,16 +2943,18 @@ class TestCli:
         assert "kv_high_unactionable" in UNRESOLVED_SIGNAL_KEYS
         assert "load_beyond_plan" in UNRESOLVED_SIGNAL_KEYS
         assert "kv_dtype_quality_blocked" in UNRESOLVED_SIGNAL_KEYS
-        # 与 reporter 侧函数等价：任一键命中时两者同判 True
+        # equivalent to the reporter-side function: when any key hits, both judge True
         summary = {k: {"x": 1} for k in UNRESOLVED_SIGNAL_KEYS}
         assert _has_unresolved_non_error_signal(summary) is True
 
     def test_quality_blocked_kv_notice(self, capsys):
-        """回归: 切 fp8 被质量约束拦下时，CLI 须披露而非说「无需调整」.
+        """Regression: when the fp8 switch is blocked by the quality constraint, the CLI
+        must disclose it rather than say "No adjustment needed".
 
-        plan 侧 0.999 约束下永远不推荐 fp8 方案，reconcile 被同一约束拦下切换后
-        零操作：CLI 此前照打「无需调整：当前部署在可接受范围内」，KV 偏高的容量
-        信号被误报为健康。
+        On the plan side the 0.999 constraint never recommends fp8; reconcile is
+        blocked by the same constraint and ends with zero actions: the CLI previously
+        printed "No adjustment needed: the current deployment is within acceptable
+        parameters", misreporting the elevated-KV capacity signal as healthy.
         """
         summary = {
             "kv_dtype_quality_blocked": {
@@ -2893,15 +2964,17 @@ class TestCli:
         }
         assert _echo_unresolved_signals(summary, has_actions=False) is True
         out = capsys.readouterr().out
-        assert "质量约束" in out
+        assert "quality constraint" in out
         assert "0.999" in out
-        assert "无需调整" not in out
+        assert "No adjustment needed" not in out
 
     def test_reconcile_error_rate_does_not_mask_kv_risk(self, tmp_path):
-        """回归: 错误率偏高时不得吞掉「KV 偏高且无自动缓解手段」的容量风险.
+        """Regression: during Elevated error rate the "KV high with no automatic
+        mitigation" capacity risk must not be swallowed.
 
-        两者是独立提示：此前用 elif 串联，错误率那条会把 KV 92% 的容量风险整条
-        吞掉，运维只看到「排查错误率」，而忽略马上要 OOM 的信号。
+        The two are independent notices: previously chained with elif, the error-rate
+        branch swallowed the whole KV 92% capacity risk, so operators saw only
+        "investigate the error rate" and missed the imminent-OOM signal.
         """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
@@ -2932,15 +3005,18 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "错误率" in result.output
-        assert "KV cache 利用率持续偏高" in result.output
-        assert "可接受范围" not in result.output
+        assert "error rate" in result.output
+        assert "KV cache utilization is persistently high" in result.output
+        assert "within acceptable parameters" not in result.output
 
     def test_reconcile_low_util_unactionable_reports_not_healthy(self, tmp_path):
-        """回归: GPU 低利用但副本数已为 1 时不得报「可接受范围」.
+        """Regression: low GPU utilization with replicas already at 1 must not report
+        "within acceptable parameters".
 
-        缩容候选被 replicas>1 守卫跳过后，此前零操作零标记，输出层会把
-        「利用率 <25% 持续 5 窗」的成本信号误报为「部署在可接受范围内」。
+        After the scale-down candidates were skipped by the replicas>1 guard, the old
+        implementation emitted zero actions and zero flags, and the output layer
+        misreported the "utilization <25% for 5 windows" cost signal as "the deployment is
+        within acceptable parameters".
         """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
@@ -2971,18 +3047,18 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "无法进一步缩容" in result.output
-        assert "可接受范围" not in result.output
-        # 单副本已给出确切原因，不应再补一条「可能被冷却期/错误率门禁/KV 拦下」
-        # 的猜测式提示：真实原因并不在猜测列表里，重复且误导排查方向。
-        assert "请核对原因" not in result.output
+        assert "cannot be scaled down further" in result.output
+        assert "within acceptable parameters" not in result.output
+        # single replica already gives the exact reason; do not append a guess list "might be cooldown/error-rate gate/KV projection"
+        # the guess-style notice: the real cause is not in the guess list, which is both redundant and misleading.
+        assert "please check the cause" not in result.output
 
     def test_reconcile_discloses_plan_over_capacity(self, tmp_path):
-        """回归: plan 自身超出 GPU 上限时，CLI 不得只报「在可接受范围内」."""
+        """Regression: when the plan itself exceeds the GPU limit, the CLI must not report only "within acceptable parameters"."""
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         plan_path = plan_out / "deployment_plan.yaml"
-        # 手工把副本数改到 3：3 × TP4 = 12 卡 > 池容量 8 卡，plan 自身已放不下
+        # manually change replicas to 3: 3 x TP4 = 12 GPUs > pool capacity 8 cards, the plan itself does not fit
         plan_path.write_text(
             plan_path.read_text().replace("\nreplicas: 1\n", "\nreplicas: 3\n")
         )
@@ -3013,16 +3089,16 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "超出 GPU 上限" in result.output
-        assert "12 卡" in result.output
-        assert "当前部署在可接受范围内" not in result.output
+        assert "exceeds the GPU limit" in result.output
+        assert "12 GPUs" in result.output
+        assert "current deployment is within" not in result.output
 
     def test_reconcile_low_util_with_oom_does_not_advise_smaller_pool(self, tmp_path):
-        """回归: OOM 与低利用同周期出现时，建议方向不得自相矛盾.
+        """Regression: when OOM and low utilization appear in the same cycle, the recommendation direction must not contradict itself.
 
-        OOM 触发的主建议是「换更大显存的池」（此处 MAX_NUM_SEQS 已在下限，走
-        change_gpu_pool），而低利用文案照旧写「换更小的池省钱」——同一屏两条
-        方向相反的换池建议，运维无法判断该往哪个方向换。
+        OOM triggers the primary recommendation "move to a larger-memory pool" (here MAY_NUM_SEQS is
+        already at the floor, so change_gpu_pool), while the low-utilization text still writes "move to a
+        smaller pool to save money" — two opposite suggestions on the same screen, leaving operators unable to tell which direction to take.
         """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
@@ -3053,13 +3129,13 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "显存压力" in result.output
-        assert "如需节省成本请人工评估更换更小的 GPU 池" not in result.output
+        assert "memory pressure" in result.output
+        assert "for cost savings, manually evaluate moving to a smaller GPU pool" not in result.output
 
     def test_reconcile_low_util_with_historical_oom_not_called_current_pressure(
         self, tmp_path
     ):
-        """回归: 仅在开头窗口出现过的历史 OOM 不得被说成「本周期存在显存压力」."""
+        """Regression: historical OOMs that only occurred in early windows must not be described as "this cycle shows memory pressure"."""
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         telemetry = tmp_path / "telemetry.jsonl"
@@ -3089,15 +3165,15 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "无法进一步缩容" in result.output
-        assert "如需节省成本请人工评估更换更小的 GPU 池" in result.output
-        assert "本周期存在显存压力" not in result.output
-        assert "本批窗口内曾发生 OOM" in result.output
+        assert "cannot be scaled down further" in result.output
+        assert "for cost savings, manually evaluate moving to a smaller GPU pool" in result.output
+        assert "this cycle shows memory pressure" not in result.output
+        assert "OOM events occurred earlier in this batch of windows" in result.output
 
     def test_reconcile_low_util_with_actionable_kv_high_does_not_advise_smaller_pool(
         self, tmp_path
     ):
-        """回归: KV 偏高已触发切 dtype 时，低利用提示不得建议换更小 GPU 池."""
+        """Regression: when KV-high has already triggered a dtype switch, the low-utilization notice must not suggest a smaller GPU pool."""
         import yaml
 
         plan_out = tmp_path / "plan"
@@ -3136,16 +3212,18 @@ class TestCli:
         )
         assert result.exit_code == 0, result.output
         assert "change_kv_cache_dtype" in result.output
-        assert "本周期存在显存压力" in result.output
-        assert "如需节省成本请人工评估更换更小的 GPU 池" not in result.output
+        assert "this cycle shows memory pressure" in result.output
+        assert "for cost savings, manually evaluate moving to a smaller GPU pool" not in result.output
 
     def test_reconcile_low_util_with_kv_rising_does_not_advise_smaller_pool(
         self, tmp_path
     ):
-        """回归: 最近窗口 KV 越线时，低利用提示不得建议换更小的池.
+        """Regression: when KV breaches in the latest window, the low-utilization notice
+        must not suggest a smaller pool.
 
-        与 OOM 场景同源：kv_high_rising 已提示「换更大显存的池」，若低利用分支
-        仍打印「换更小 GPU 池」，终端同一屏出现方向相反的两条建议。
+        Same root cause as the OOM scenario: kv_high_rising already warns "move to a
+        larger-memory pool"; if the low-utilization branch still prints "move to a
+        smaller GPU pool", the terminal shows two opposite suggestions at once.
         """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
@@ -3177,20 +3255,21 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "换更大显存的池" in result.output
-        assert "本周期存在显存压力" in result.output
-        assert "如需节省成本请人工评估更换更小的 GPU 池" not in result.output
+        assert "move to a larger-memory pool" in result.output
+        assert "this cycle shows memory pressure" in result.output
+        assert "for cost savings, manually evaluate moving to a smaller GPU pool" not in result.output
 
     def test_verbose_flag_adjusts_log_level(self, tmp_path):
-        """-vv 时日志级别为 DEBUG（覆盖 verbose 分支）."""
+        """With -vv the log level is DEBUG (covers the verbose branch)."""
         result = CliRunner().invoke(main, ["-vv", *_plan_args(str(tmp_path / "p"))])
         assert result.exit_code == 0, result.output
 
     def test_reconcile_warns_on_default_slo_thresholds(self, tmp_path):
-        """回归: 无 --slo 且 plan 无 slo_snapshot 时须告警使用了内置默认阈值.
+        """Regression: without --slo and without a plan slo_snapshot, the CLI must warn
+        that built-in default thresholds are in use.
 
-        否则会悄悄用假设的 800/45ms 判定「SLO 违反」，对真实 SLO 更宽松的
-        部署给出错误建议。
+        Otherwise it silently judges "SLO violation" against an assumed 800/45ms and
+        gives wrong recommendations for deployments whose real SLO is looser.
         """
         import yaml
 
@@ -3198,7 +3277,7 @@ class TestCli:
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         plan_file = plan_out / "deployment_plan.yaml"
         data = yaml.safe_load(plan_file.read_text())
-        data.pop("slo_snapshot", None)  # 模拟缺失快照的 plan
+        data.pop("slo_snapshot", None)  # simulate a plan missing its snapshot
         plan_file.write_text(yaml.safe_dump(data, allow_unicode=True))
         telemetry = tmp_path / "telemetry.jsonl"
         telemetry.write_text(
@@ -3227,19 +3306,22 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "内置默认阈值" in result.output
-        # 文案里的数值必须来自 models/slo.py 的同一常量，不能另抄一份
+        assert "built-in default thresholds" in result.output
+        # the numbers in the message must come from the same constants in models/slo.py, not a hand-copied copy
         assert (
-            f"（TTFT {DEFAULT_P95_TTFT_MS:g}ms / ITL {DEFAULT_P95_ITL_MS:g}ms）"
+            f" (TTFT {DEFAULT_P95_TTFT_MS:g}ms / ITL {DEFAULT_P95_ITL_MS:g}ms)"
             in result.output
         )
 
     def test_plan_records_assumed_constraints_for_reconcile(self, tmp_path):
-        """回归: slo.yaml 未声明的阈值要随 plan 产物把出处带给 reconcile.
+        """Regression: thresholds that slo.yaml does not declare must carry their
+        provenance to reconcile via the plan artifacts.
 
-        plan 终端已经告警「slo.yaml 未声明 P95 ITL」，但 deployment_plan.yaml 的
-        slo_snapshot 与显式声明毫无区别，reconcile 只能写「来源：plan 快照」，
-        把内置默认 45ms 当成用户声明的目标去判定违反。
+        plan already warns at the terminal "slo.yaml does not declare P95 ITL", but in
+        deployment_plan.yaml the slo_snapshot is indistinguishable from an explicit
+        declaration, so reconcile can only write "source: plan snapshot
+        (deployment_plan.yaml)" and judge breaches against the built-in default 45ms
+        as if the user had declared it.
         """
         slo = tmp_path / "slo.yaml"
         slo.write_text(
@@ -3269,20 +3351,20 @@ class TestCli:
                 "--plan",
                 str(out / "deployment_plan.yaml"),
                 "--telemetry",
-                str(EXAMPLES / "telemetry.jsonl"),
+                str(EYAMPLES / "telemetry.jsonl"),
                 "--output",
                 str(tmp_path / "recon"),
             ],
         )
         assert recon.exit_code == 0, recon.output
-        assert "从未被声明过" in recon.output
+        assert "were never declared" in recon.output
         assert "⚠️" in recon.output
         log = (tmp_path / "recon" / "decision_log.md").read_text(encoding="utf-8")
         assert "Thresholds assumed, never declared" in log
         assert f"p95 ITL {DEFAULT_P95_ITL_MS:g}ms (built-in default from the plan snapshot)" in log
 
     def test_complete_slo_plan_not_flagged_as_assumed(self, tmp_path):
-        """对照: 六项齐全的 slo.yaml 不该写 slo_assumed_constraints，也不误报."""
+        """Control: a slo.yaml with all six entries must not carry slo_assumed_constraints and must not false-alarm."""
         out = tmp_path / "plan"
         result = CliRunner().invoke(main, _plan_args(str(out)))
         assert result.exit_code == 0, result.output
@@ -3296,18 +3378,18 @@ class TestCli:
                 "--plan",
                 str(out / "deployment_plan.yaml"),
                 "--telemetry",
-                str(EXAMPLES / "telemetry.jsonl"),
+                str(EYAMPLES / "telemetry.jsonl"),
                 "--output",
                 str(tmp_path / "recon"),
             ],
         )
         assert recon.exit_code == 0, recon.output
-        assert "从未被声明过" not in recon.output
+        assert "never declared by anyone" not in recon.output
         log = (tmp_path / "recon" / "decision_log.md").read_text(encoding="utf-8")
         assert "Thresholds assumed, never declared" not in log
 
     def test_reconcile_no_default_warning_with_snapshot(self, tmp_path):
-        """对照: plan 自带 slo_snapshot 时不得出现默认阈值告警."""
+        """Control: with a plan carrying slo_snapshot, the default-threshold warning must not appear."""
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         result = CliRunner().invoke(
@@ -3317,19 +3399,21 @@ class TestCli:
                 "--plan",
                 str(plan_out / "deployment_plan.yaml"),
                 "--telemetry",
-                str(EXAMPLES / "telemetry.jsonl"),
+                str(EYAMPLES / "telemetry.jsonl"),
                 "--output",
                 str(tmp_path / "recon"),
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "内置默认阈值" not in result.output
+        assert "built-in default thresholds" not in result.output
 
     def test_reconcile_echoes_applied_thresholds_and_snapshot_source(self, tmp_path):
-        """回归: 终端摘要必须同时给出「生效阈值」和「阈值来源」.
+        """Regression: the terminal summary must give both the effective threshold and
+        the threshold origin.
 
-        decision_log/摘要里的「违反 SLO」判定若不带阈值，运维无法复核；快照
-        800ms 与显式 --slo 2000ms 对同一份 telemetry 会得出相反结论。
+        Without the threshold, the "SLO violation" verdicts in decision_log/summary
+        cannot be reviewed; a snapshot of 800ms and an explicit --slo of 2000ms lead to
+        opposite conclusions on the same telemetry.
         """
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
@@ -3340,17 +3424,17 @@ class TestCli:
                 "--plan",
                 str(plan_out / "deployment_plan.yaml"),
                 "--telemetry",
-                str(EXAMPLES / "telemetry.jsonl"),
+                str(EYAMPLES / "telemetry.jsonl"),
                 "--output",
                 str(tmp_path / "recon"),
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "阈值: p95 TTFT ≤ 800ms / p95 ITL ≤ 45ms" in result.output
-        assert "来源：plan 快照" in result.output
+        assert "Thresholds: p95 TTFT ≤ 800ms / p95 ITL ≤ 45ms" in result.output
+        assert "source: plan snapshot (deployment_plan.yaml)" in result.output
 
     def test_reconcile_echoes_explicit_slo_thresholds(self, tmp_path):
-        """回归: 显式 --slo 时摘要须显示该文件的阈值与非快照来源."""
+        """Regression: with an explicit --slo, the summary must show that file thresholds and a non-snapshot source."""
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         slo = tmp_path / "loose_slo.yaml"
@@ -3370,7 +3454,7 @@ class TestCli:
                 "--plan",
                 str(plan_out / "deployment_plan.yaml"),
                 "--telemetry",
-                str(EXAMPLES / "telemetry.jsonl"),
+                str(EYAMPLES / "telemetry.jsonl"),
                 "--slo",
                 str(slo),
                 "--output",
@@ -3378,11 +3462,11 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "阈值: p95 TTFT ≤ 2000ms / p95 ITL ≤ 60ms" in result.output
-        assert "来源：显式 --slo 文件" in result.output
+        assert "Thresholds: p95 TTFT ≤ 2000ms / p95 ITL ≤ 60ms" in result.output
+        assert "source: explicit --slo file" in result.output
 
     def _write_plan(self, tmp_path, *, slo_snapshot: str | None, itl_ms: float):
-        """写一份最小 plan（可选 slo_snapshot）+ 5 个窗口的 telemetry."""
+        """Write a minimal plan (optional slo_snapshot) plus 5 windows of telemetry."""
         plan = tmp_path / "plan.yaml"
         text = (
             "gpu_pool: h800-sxm\n"
@@ -3428,10 +3512,12 @@ class TestCli:
     )
 
     def test_partial_slo_keeps_snapshot_threshold(self, tmp_path):
-        """回归: 只写 p95_ttft_ms 的 --slo 不得把 ITL 阈值退回内置默认 45ms.
+        """Regression: an --slo that only sets p95_ttft_ms must not reset the ITL threshold
+        to the built-in default 45ms.
 
-        快照里 ITL=30ms，实测 40ms 属于真实违反；若局部覆盖把 ITL 重置成内置
-        默认 45ms，同一条 telemetry 会被判成「在可接受范围内」，扩容建议直接消失。
+        The snapshot has ITL=30ms and the measured 40ms is a real violation; if a partial
+        override resets ITL to the built-in default 45ms, the same telemetry is judged
+        "within acceptable parameters" and the scale-up recommendation disappears.
         """
         plan, telemetry = self._write_plan(tmp_path, slo_snapshot=self._SNAPSHOT, itl_ms=40)
         slo = tmp_path / "partial_slo.yaml"
@@ -3457,14 +3543,14 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        # 生效阈值必须是「文件里的 TTFT + 快照的 ITL」，不是内置默认 45ms
-        assert "阈值: p95 TTFT ≤ 800ms / p95 ITL ≤ 30ms" in result.output
+        # the effective threshold must be "the file TTFT + the snapshot ITL", not the built-in default 45ms
+        assert "Thresholds: p95 TTFT ≤ 800ms / p95 ITL ≤ 30ms" in result.output
         assert f"ITL ≤ {DEFAULT_P95_ITL_MS:g}ms" not in result.output
-        # 决策也要跟着变：40ms > 30ms 连续 5 个窗口，必须给出扩容动作
-        assert "可接受范围内" not in result.output
+        # the decision must follow: 40ms > 30ms for 5 consecutive windows, an action is required
+        assert "within acceptable parameters" not in result.output
 
     def test_partial_slo_discloses_inherited_threshold(self, tmp_path):
-        """继承来的阈值必须标明来源：不能算作「本次 --slo 文件声明」."""
+        """Inherited thresholds must be labeled with their source: they cannot count as "declared by this --slo file"."""
         plan, telemetry = self._write_plan(tmp_path, slo_snapshot=self._SNAPSHOT, itl_ms=20)
         slo = tmp_path / "partial_slo.yaml"
         slo.write_text(
@@ -3489,14 +3575,14 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "--slo 文件未写出 p95 ITL" in result.output
-        assert "plan 快照" in result.output and "30ms" in result.output
+        assert "--slo file does not declare p95 ITL (inherited plan snapshot's 30ms)" in result.output
+        assert "plan snapshot" in result.output and "30ms" in result.output
         log = (tmp_path / "recon" / "decision_log.md").read_text(encoding="utf-8")
         assert "Thresholds not set by `--slo`" in log
         assert "p95 ITL 30ms (plan snapshot (deployment_plan.yaml))" in log
 
     def test_partial_slo_without_snapshot_warns_on_assumed_threshold(self, tmp_path):
-        """无快照时局部 --slo 的其余阈值来自内置默认，必须按告警披露."""
+        """Without a snapshot, the remaining thresholds of a partial --slo come from built-in defaults and must be disclosed as warnings."""
         plan, telemetry = self._write_plan(tmp_path, slo_snapshot=None, itl_ms=20)
         slo = tmp_path / "partial_slo.yaml"
         slo.write_text(
@@ -3523,14 +3609,16 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert f"p95 ITL ≤ {DEFAULT_P95_ITL_MS:g}ms" in result.output
         assert "⚠️" in result.output
-        assert "内置默认值，从未声明" in result.output
+        assert "built-in default, never declared" in result.output
 
     def test_partial_slo_without_snapshot_ignores_stale_assumed_list(self, tmp_path):
-        """回归: 快照缺失/损坏时残留的 slo_assumed_constraints 不得冒充快照来源.
+        """Regression: when the snapshot is missing/corrupted, a leftover
+        slo_assumed_constraints must not impersonate a snapshot source.
 
-        此时回退的是内置默认阈值；旧实现仍按 assumed 列表把来源标成
-        snapshot_assumed，终端与 decision_log 都写「沿用 plan 快照的 45ms」，
-        与 plan 快照根本不存在的事实矛盾。
+        The fallback is built-in default thresholds; the old implementation still
+        labeled the source snapshot_assumed from the assumed list, and the terminal and
+        decision_log wrote "inherited plan snapshot 45ms" — contradicting the fact that
+        the plan snapshot does not exist at all.
         """
         plan, telemetry = self._write_plan(
             tmp_path, slo_snapshot=None, itl_ms=20
@@ -3564,10 +3652,10 @@ class TestCli:
         )
         assert result.exit_code == 0, result.output
         assert (
-            f"p95 ITL = {DEFAULT_P95_ITL_MS:g}ms（内置默认值，从未声明）"
+            f"p95 ITL = {DEFAULT_P95_ITL_MS:g}ms (built-in default, never declared)"
             in result.output
         )
-        assert "快照沿用的内置默认值" not in result.output
+        assert "built-in default inherited via the snapshot; slo.yaml never declared it" not in result.output
         log = (tmp_path / "recon" / "decision_log.md").read_text(encoding="utf-8")
         assert f"p95 ITL {DEFAULT_P95_ITL_MS:g}ms (built-in default)" in log
         assert "(built-in default from the plan snapshot)" not in log
@@ -3580,10 +3668,13 @@ class TestCli:
     def test_corrupt_state_file_warns_instead_of_silently_dropping_cooldown(
         self, tmp_path
     ):
-        """回归: reconcile_state.json 读不出来时，终端必须说明冷却期本轮不生效.
+        """Regression: when reconcile_state.json cannot be read, the terminal must state
+        that the cooldown does not take effect this cycle.
 
-        曾被静默当作「没有历史」：状态文件被截断/字段被改类型后，上一次刚做的
-        扩容会被立刻重复执行，而终端与产物都显示成「首次调整」。
+        It was previously silently treated as "no history": after the state file was
+        truncated or a field changed type, the scale-up just performed would be
+        immediately repeated while the terminal and artifacts both showed "first
+        adjustment".
         """
         plan, telemetry = self._write_plan(
             tmp_path, slo_snapshot=self._SNAPSHOT, itl_ms=40
@@ -3604,11 +3695,11 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "reconcile_state.json 无法使用" in result.output
-        assert "冷却期不生效" in result.output
+        assert "reconcile_state.json is unusable" in result.output
+        assert "the cooldown does not apply this cycle" in result.output
         log = (out / "decision_log.md").read_text(encoding="utf-8")
         assert "Cooldown history unreadable" in log
-        # 对照: 首次运行（没有状态文件）不得出现该告警
+        # control: on a first run (no state file) this warning must not appear
         fresh = CliRunner().invoke(
             main,
             [
@@ -3622,12 +3713,12 @@ class TestCli:
             ],
         )
         assert fresh.exit_code == 0, fresh.output
-        assert "无法使用" not in fresh.output
+        assert "is unusable" not in fresh.output
 
     def test_duplicate_key_state_file_warns_duplicate_instead_of_last_wins(
         self, tmp_path
     ):
-        """回归: 状态文件重复键须明确告警，不得静默采用最后一个窗口."""
+        """Regression: duplicate keys in the state file must warn explicitly; the last window must not be silently adopted."""
         plan, telemetry = self._write_plan(
             tmp_path, slo_snapshot=self._SNAPSHOT, itl_ms=40
         )
@@ -3650,13 +3741,13 @@ class TestCli:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "reconcile_state.json 无法使用" in result.output
-        assert "JSON 中存在重复键" in result.output
-        assert "冷却期不生效" in result.output
+        assert "reconcile_state.json is unusable" in result.output
+        assert "the JSON contains duplicate keys" in result.output
+        assert "the cooldown does not apply this cycle" in result.output
 
 
 class TestCliErrors:
-    """CLI 输入错误处理."""
+    """CLI input error handling."""
 
     def test_missing_required_option(self):
         result = CliRunner().invoke(main, ["plan"])
@@ -3670,35 +3761,39 @@ class TestCliErrors:
         assert result.exit_code != 0
 
     def test_no_feasible_plan_reports_clean_error(self, tmp_path):
-        """验证: 无可行方案时给出清晰错误信息，而非 traceback."""
+        """Verify: no feasible plan must give a clear error message, not a traceback."""
         import yaml
 
-        cluster = yaml.safe_load((EXAMPLES / "cluster.yaml").read_text())
-        # 把每个池显存压到 1GB，任何精度都装不下 32B 模型 → 无可行候选
+        cluster = yaml.safe_load((EYAMPLES / "cluster.yaml").read_text())
+        # squeeze every pool down to 1GB so no precision fits the 32B model -> no feasible candidate
         for p in cluster["gpu_pools"]:
             p["memory_gb"] = 1.0
         cluster_path = tmp_path / "cluster.yaml"
         cluster_path.write_text(yaml.safe_dump(cluster))
 
         args = _plan_args(str(tmp_path / "plan"))
-        # 替换 --cluster 指向缩小后的集群
+        # point --cluster at the shrunk-down cluster
         i = args.index("--cluster")
         args[i + 1] = str(cluster_path)
         result = CliRunner().invoke(main, args)
         assert result.exit_code != 0
-        assert "无法生成任何可行部署方案" in result.output
-        # 回归: 不能只说「请检查约束条件」，须给出淘汰分布（显存放不下）,否则
-        # 运维无从判断该换池、加卡还是放宽 SLO
-        assert "共评估" in result.output
-        assert "显存放不下" in result.output
-        # 不应泄漏 traceback
+        assert "Cannot generate any feasible deployment plan" in result.output
+        # regression: "please check the constraints" alone is not enough; the elimination
+        # distribution (did not fit in memory) is required, otherwise operators cannot
+        # tell whether to change pools, add cards, or relax the SLO
+        assert "evaluated" in result.output
+        assert "did not fit in memory" in result.output
+        # must not leak a traceback
         assert "Traceback" not in result.output
 
     def test_empty_profiles_reports_clear_error(self, tmp_path):
-        """回归: 空画像文件在加载边界就报错，而不是静默降级后报「无可行方案」.
+        """Regression: an empty profile file must error at the loading boundary, not
+        silently degrade and later report "no feasible plan".
 
-        空 profiles 不会报错却让每次查询都回退到保守默认画像，最终只表现为
-        「无法生成任何可行部署方案」——用户会去换池/加卡，而该做的是补画像。
+        Empty profiles do not error but make every lookup fall back to conservative
+        default profiles, ultimately surfacing only as "Cannot generate any feasible
+        deployment plan" — users would change pools/add cards, while the real fix is
+        adding profiles.
         """
         profiles_path = tmp_path / "profiles.yaml"
         profiles_path.write_text("profiles: []\n")
@@ -3708,14 +3803,17 @@ class TestCliErrors:
         args[i + 1] = str(profiles_path)
         result = CliRunner().invoke(main, args)
         assert result.exit_code != 0
-        assert "profiles 不能为空" in result.output
+        assert "profiles must not be empty" in result.output
         assert "Traceback" not in result.output
 
     def test_empty_gpu_pools_reports_clear_error(self, tmp_path):
-        """回归: cluster.yaml 里一个池都没声明时，报「gpu_pools 不能为空」.
+        """Regression: when cluster.yaml declares no pools at all, report "gpu_pools must
+        not be empty".
 
-        空列表能通过加载，但候选空间直接为空，此前只会报「无法生成任何可行部署
-        方案」，用户会去放宽 SLO 或加显存，而该做的是补一个 GPU 池。
+        An empty list passes loading, but the candidate space is directly empty;
+        previously the only output was "no feasible deployment plan can be generated",
+        sending users off to relax the SLO or add memory, when the real fix is adding a
+        GPU pool.
         """
         cluster_path = tmp_path / "cluster.yaml"
         cluster_path.write_text("gpu_pools: []\n")
@@ -3724,18 +3822,20 @@ class TestCliErrors:
         args[args.index("--cluster") + 1] = str(cluster_path)
         result = CliRunner().invoke(main, args)
         assert result.exit_code != 0
-        assert "gpu_pools 不能为空" in result.output
+        assert "gpu_pools must not be empty" in result.output
         assert "Traceback" not in result.output
 
     def test_invalid_yaml_date_reports_file_path(self, tmp_path):
-        """回归: YAML 中的非法日期标量应报「解析 YAML 失败」并带文件路径.
+        """Regression: an invalid date scalar in YAML must report "failed to parse YAML"
+        with the file path.
 
-        此前 PyYAML 构造阶段抛出的 ValueError 未被包装，CLI 只输出
-        「Error: month must be in 1..12」，丢掉了文件路径与错误上下文。
+        Previously the ValueError raised by PyYAML during construction was not
+        wrapped, and the CLI printed only "Error: month must be in 1..12", dropping the
+        file path and error context.
         """
         model_path = tmp_path / "bad_model.yaml"
         model_path.write_text(
-            (EXAMPLES / "model.yaml").read_text(encoding="utf-8").replace(
+            (EYAMPLES / "model.yaml").read_text(encoding="utf-8").replace(
                 "max_model_len: 32768", "max_model_len: 2024-13-45"
             ),
             encoding="utf-8",
@@ -3745,20 +3845,22 @@ class TestCliErrors:
         args[args.index("--model") + 1] = str(model_path)
         result = CliRunner().invoke(main, args)
         assert result.exit_code != 0
-        assert "解析 YAML 失败" in result.output
+        assert "failed to parse YAML" in result.output
         assert str(model_path) in result.output
         assert "Traceback" not in result.output
 
     def test_empty_candidate_space_gets_actionable_hint(self, tmp_path):
-        """回归: 精度无交集导致一个组合都没枚举到时，报错要指向输入而非 SLO.
+        """Regression: when the precision intersection is empty and no combination is
+        enumerated at all, the error must point at the input rather than the SLO.
 
-        模型支持 bf16/fp8 而后端只声明 fp16 时，候选空间在进入剪枝前就是空的，
-        逐项淘汰计数全为 0；此前报错只有「无法生成任何可行部署方案」，看不出
-        该改哪里。
+        When the model supports bf16/fp8 but the backend only declares fp16, the
+        candidate space is empty before pruning even starts and every per-item
+        elimination count is 0; previously the only error was "Cannot generate any
+        feasible deployment plan", giving no hint about what to change.
         """
         import yaml
 
-        backends = yaml.safe_load((EXAMPLES / "backends.yaml").read_text())
+        backends = yaml.safe_load((EYAMPLES / "backends.yaml").read_text())
         for spec in backends["backends"].values():
             spec["supported_precisions"] = ["fp16"]
         backends_path = tmp_path / "backends.yaml"
@@ -3768,16 +3870,18 @@ class TestCliErrors:
         args[args.index("--backends") + 1] = str(backends_path)
         result = CliRunner().invoke(main, args)
         assert result.exit_code != 0
-        assert "候选空间为空" in result.output
+        assert "the candidate space is empty" in result.output
         assert "supported_precisions" in result.output
         assert "Traceback" not in result.output
 
     def test_zero_token_traffic_reports_clear_error(self, tmp_path):
-        """回归: 流量 token 全为零时报清晰中文诊断，而非裸 pydantic 校验错误.
+        """Regression: all-zero token traffic must report a clear localized diagnostic,
+        not a bare pydantic validation error.
 
-        input_tokens/output_tokens 的合法域含 0，全零流量能把 P99 上下文压到 0，
-        kv_sizing_context_tokens 的 ge=1 校验此前会以「1 validation error for
-        DeploymentPlan」崩溃，运维看不出根因在 traffic 的 token 字段。
+        The legal domain of input_tokens/output_tokens includes 0, and all-zero traffic
+        can push the P99 context down to 0; the ge=1 check on kv_sizing_context_tokens
+        previously crashed with "1 validation error for DeploymentPlan", leaving
+        operators unable to see that the root cause is in the traffic token fields.
         """
         traffic_path = tmp_path / "traffic.jsonl"
         traffic_path.write_text(
@@ -3789,19 +3893,23 @@ class TestCliErrors:
         args[args.index("--traffic") + 1] = str(traffic_path)
         result = CliRunner().invoke(main, args)
         assert result.exit_code != 0
-        assert "P99 上下文长度为 0" in result.output
+        assert "P99 context length is 0" in result.output
         assert "traffic.jsonl" in result.output
         assert "Traceback" not in result.output
         assert "validation error" not in result.output
 
     def test_no_solution_with_unknown_rps_span_points_at_traffic(self, tmp_path):
-        """回归: 观测跨度不足 1 秒导致无解时，报错要指向 traffic 而非加卡/补画像.
+        """Regression: when "observation span is under 1 second" causes infeasibility,
+        the error must point at the traffic, not at adding cards/profiles.
 
-        所有记录同一时间戳时，速率只能按「记录数 / 1 秒」假设：50 条同刻请求会被
-        读成 50 req/s，于是几乎所有组合都「TTFT 超 SLO」而判无解。此时照旧只报
-        「显存放不下 / TTFT 超 SLO / 请先补齐画像」，运维会去加卡或换池，而真正
-        该做的是换一份跨度足够的 traffic——报告路径已声明该假设，无解时却没有
-        报告可读，只能写进这条报错。
+        When all records share one timestamp, the rate can only be assumed as
+        "record count / 1 second": 50 same-instant requests read as 50 req/s, so almost
+        every combination breaches the TTFT SLO and is judged infeasible. The old error
+        only listed "did not fit in memory / TTFT exceeds SLO / add profiles first",
+        sending operators off to add cards or switch pools, when the real fix is
+        replacing the traffic with one of sufficient span — the report path already
+        declares this assumption, but with no report to read when infeasible, it can
+        only go into this error message.
         """
         records = "\n".join(
             '{"timestamp_ms": 1735732800000, "input_tokens": 800,'
@@ -3815,13 +3923,13 @@ class TestCliErrors:
         args[args.index("--traffic") + 1] = str(traffic_path)
         result = CliRunner().invoke(main, args)
         assert result.exit_code != 0
-        assert "无法生成任何可行部署方案" in result.output
-        assert "观测跨度不足 1 秒" in result.output
-        assert "记录数 / 1 秒" in result.output
+        assert "Cannot generate any feasible deployment plan" in result.output
+        assert "observation span is under 1 second" in result.output
+        assert "record count / 1 second" in result.output
         assert "Traceback" not in result.output
 
     def test_unmatched_profiles_points_at_missing_calibration(self, tmp_path):
-        """回归: 画像一条都匹配不上时，无解报错要指出结论建立在默认画像上."""
+        """Regression: when no profile matches at all, the infeasibility error must state that conclusions rest on default profiles."""
         profiles_path = tmp_path / "profiles.yaml"
         profiles_path.write_text(
             "profiles:\n"
@@ -3840,12 +3948,12 @@ class TestCliErrors:
         args[i + 1] = str(profiles_path)
         result = CliRunner().invoke(main, args)
         assert result.exit_code != 0
-        assert "没有任何可用校准画像" in result.output
-        assert "请先补齐画像" in result.output
+        assert "no available calibrated profile" in result.output
+        assert "add profiles first" in result.output
         assert "Traceback" not in result.output
 
     def test_reconcile_invalid_plan_reports_clean_error(self, tmp_path):
-        """验证: reconcile 输入非法时给出清晰错误，而非 traceback."""
+        """Verify: invalid reconcile inputs must give a clear error, not a traceback."""
         bad_plan = tmp_path / "plan.yaml"
         bad_plan.write_text("gpu_pool: p\nreplicas: -5\n")
         result = CliRunner().invoke(
@@ -3855,27 +3963,27 @@ class TestCliErrors:
                 "--plan",
                 str(bad_plan),
                 "--telemetry",
-                str(EXAMPLES / "telemetry.jsonl"),
+                str(EYAMPLES / "telemetry.jsonl"),
                 "--output",
                 str(tmp_path / "recon"),
             ],
         )
         assert result.exit_code != 0
         assert "Traceback" not in result.output
-        # Click 包装后的错误前缀
+        # the error prefix after Click wrapping
         assert "Error" in result.output or "validation" in result.output.lower()
 
     def test_plan_output_path_is_file_reports_clean_error(self, tmp_path):
-        """回归: --output 指向已存在的文件时不应以 FileExistsError traceback 崩溃."""
+        """Regression: --output pointing at an existing file must not crash with a FileExistsError traceback."""
         target = tmp_path / "afile"
         target.write_text("x")
         result = CliRunner().invoke(main, _plan_args(str(target)))
         assert result.exit_code != 0
         assert "Traceback" not in result.output
-        assert "不是目录" in result.output
+        assert "not a directory" in result.output
 
     def test_reconcile_output_path_is_file_reports_clean_error(self, tmp_path):
-        """回归: reconcile 的 --output 指向文件时同样给出清晰错误."""
+        """Regression: the same clear error is required when reconcile --output points at a file."""
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         target = tmp_path / "afile"
@@ -3887,35 +3995,35 @@ class TestCliErrors:
                 "--plan",
                 str(plan_out / "deployment_plan.yaml"),
                 "--telemetry",
-                str(EXAMPLES / "telemetry.jsonl"),
+                str(EYAMPLES / "telemetry.jsonl"),
                 "--output",
                 str(target),
             ],
         )
         assert result.exit_code != 0
         assert "Traceback" not in result.output
-        assert "不是目录" in result.output
+        assert "not a directory" in result.output
 
     def test_plan_unwritable_output_dir_reports_clean_error(self, tmp_path):
-        """回归: 输出目录不可写时不应泄漏 PermissionError traceback."""
+        """Regression: an unwritable output directory must not leak a PermissionError traceback."""
         import os
         import stat
 
         ro = tmp_path / "ro"
         ro.mkdir()
-        ro.chmod(stat.S_IRUSR | stat.S_IXUSR)  # r-x，不可写
+        ro.chmod(stat.S_IRUSR | stat.S_IXUSR)  # r-x, not writable
         try:
             if os.access(str(ro), os.W_OK):
-                pytest.skip("当前以 root 运行，权限位不生效")
+                pytest.skip("running as root: permission bits do not take effect")
             result = CliRunner().invoke(main, _plan_args(str(ro / "out")))
             assert result.exit_code != 0
             assert "Traceback" not in result.output
-            assert "无法创建输出目录" in result.output
+            assert "Cannot create output directory" in result.output
         finally:
             ro.chmod(stat.S_IRWXU)
 
     def test_reconcile_unwritable_output_dir_reports_clean_error(self, tmp_path):
-        """回归: reconcile 输出目录不可写时同样给出清晰错误."""
+        """Regression: an unwritable reconcile output directory must give the same clear error."""
         import os
         import stat
 
@@ -3926,7 +4034,7 @@ class TestCliErrors:
         ro.chmod(stat.S_IRUSR | stat.S_IXUSR)
         try:
             if os.access(str(ro), os.W_OK):
-                pytest.skip("当前以 root 运行，权限位不生效")
+                pytest.skip("running as root: permission bits do not take effect")
             result = CliRunner().invoke(
                 main,
                 [
@@ -3934,25 +4042,25 @@ class TestCliErrors:
                     "--plan",
                     str(plan_out / "deployment_plan.yaml"),
                     "--telemetry",
-                    str(EXAMPLES / "telemetry.jsonl"),
+                    str(EYAMPLES / "telemetry.jsonl"),
                     "--output",
                     str(ro / "out"),
                 ],
             )
             assert result.exit_code != 0
             assert "Traceback" not in result.output
-            assert "无法创建输出目录" in result.output
+            assert "Cannot create output directory" in result.output
         finally:
             ro.chmod(stat.S_IRWXU)
 
     def test_reconcile_state_path_is_directory_reports_clean_error(self, tmp_path):
-        """回归: reconcile_state.json 被外部创建为目录时不应泄漏 traceback."""
+        """Regression: reconcile_state.json externally created as a directory must not leak a traceback."""
         plan_out = tmp_path / "plan"
         CliRunner().invoke(main, _plan_args(str(plan_out)))
         recon = tmp_path / "recon"
         recon.mkdir()
-        # 用目录占位状态文件；scenario_1 的 telemetry 会触发一次操作，
-        # 从而走到 save_last_action_window 的写入分支。
+        # use a directory as the state-file placeholder; scenario_1 telemetry triggers one action,
+        # which reaches the save_last_action_window write branch.
         (recon / "reconcile_state.json").mkdir()
         result = CliRunner().invoke(
             main,
@@ -3961,18 +4069,18 @@ class TestCliErrors:
                 "--plan",
                 str(plan_out / "deployment_plan.yaml"),
                 "--telemetry",
-                str(EXAMPLES / "telemetry.jsonl"),
+                str(EYAMPLES / "telemetry.jsonl"),
                 "--output",
                 str(recon),
             ],
         )
         assert result.exit_code != 0
         assert "Traceback" not in result.output
-        assert "写入跨周期状态文件失败" in result.output
+        assert "failed to write cross-cycle state file" in result.output
 
 
 class TestCliReconcileOutput:
-    """reconcile CLI 输出格式."""
+    """reconcile CLI output format."""
 
     def _write_inputs(self, tmp_path):
         plan = tmp_path / "plan.yaml"
@@ -4016,7 +4124,7 @@ class TestCliReconcileOutput:
         return plan, telemetry
 
     def test_change_gpu_pool_target_placeholder(self, tmp_path):
-        """回归: change_gpu_pool 的 to_value 为空时，CLI 不应打印成 "-> "."""
+        """Regression: when change_gpu_pool to_value is empty, the CLI must not print "-> "."""
         plan, telemetry = self._write_inputs(tmp_path)
         result = CliRunner().invoke(
             main,
@@ -4032,16 +4140,18 @@ class TestCliReconcileOutput:
         )
         assert result.exit_code == 0, result.output
         assert "change_gpu_pool" in result.output
-        assert "-> " not in result.output.replace("-> (需人工指定目标池)", "")
-        assert "需人工指定目标池" in result.output
+        assert "-> " not in result.output.replace("-> (target pool requires manual selection)", "")
+        assert "(target pool requires manual selection)" in result.output
 
     def test_restart_required_action_is_flagged_in_summary(self, tmp_path):
-        """回归: 需重启的操作必须在终端摘要里点明「需重启」.
+        """Regression: restart-required actions must be explicitly called out as
+        "restart required" in the terminal summary.
 
-        change_gpu_pool / change_tp / change_precision 等中高风险操作
-        requires_restart=true。此前 CLI 只打印 risk 等级，decision_log.md 里却有
-        「Requires restart」提示——两处口径不一致，只看终端的运维容易误当在线
-        热更新直接执行。
+        change_gpu_pool / change_tp / change_precision are medium/high-risk actions
+        with requires_restart=true. Previously the CLI printed only the risk level
+        while decision_log.md carried the "Requires restart" note — the two outputs
+        disagreed, and operators reading only the terminal could mistake it for an
+        online hot update and execute it directly.
         """
         plan, telemetry = self._write_inputs(tmp_path)
         result = CliRunner().invoke(
@@ -4057,24 +4167,24 @@ class TestCliReconcileOutput:
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "需重启" in result.output
-        # 同一份输出里 decision_log 也带重启提示，两处一致
+        assert "restart required" in result.output
+        # the decision_log in the same output also carries the restart note; both outputs agree
         log = (tmp_path / "recon" / "decision_log.md").read_text(encoding="utf-8")
         assert "Requires restart" in log
 
     def test_scale_action_summary_has_no_restart_marker(self, tmp_path):
-        """对照: 低风险热更新（scale_replicas）不应出现「需重启」."""
+        """Control: a low-risk hot update (scale_replicas) must not show "restart required"."""
         plan_out = tmp_path / "plan"
         plan_result = CliRunner().invoke(
             main,
             [
                 "plan",
-                "--model", str(EXAMPLES / "model.yaml"),
-                "--cluster", str(EXAMPLES / "cluster.yaml"),
-                "--backends", str(EXAMPLES / "backends.yaml"),
-                "--traffic", str(EXAMPLES / "traffic.jsonl"),
-                "--profiles", str(EXAMPLES / "runtime_profiles.yaml"),
-                "--slo", str(EXAMPLES / "slo.yaml"),
+                "--model", str(EYAMPLES / "model.yaml"),
+                "--cluster", str(EYAMPLES / "cluster.yaml"),
+                "--backends", str(EYAMPLES / "backends.yaml"),
+                "--traffic", str(EYAMPLES / "traffic.jsonl"),
+                "--profiles", str(EYAMPLES / "runtime_profiles.yaml"),
+                "--slo", str(EYAMPLES / "slo.yaml"),
                 "--output", str(plan_out),
             ],
         )
@@ -4086,11 +4196,11 @@ class TestCliReconcileOutput:
                 "--plan",
                 str(plan_out / "deployment_plan.yaml"),
                 "--telemetry",
-                str(EXAMPLES / "telemetry.jsonl"),
+                str(EYAMPLES / "telemetry.jsonl"),
                 "--output",
                 str(tmp_path / "recon"),
             ],
         )
         assert result.exit_code == 0, result.output
-        assert "建议操作" in result.output
-        assert "需重启" not in result.output
+        assert "Suggested action" in result.output
+        assert "restart required" not in result.output

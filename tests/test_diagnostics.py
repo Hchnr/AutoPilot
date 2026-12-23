@@ -1,17 +1,17 @@
-"""候选淘汰统计的诊断文本测试."""
+"""Tests for the diagnostic text of candidate elimination statistics."""
 
 from autopilot.planner.diagnostics import CandidateDiagnostics
 
 
 class TestCandidateDiagnostics:
-    """无解报错里的淘汰分布文案."""
+    """Elimination distribution text in the no-solution error."""
 
     def test_empty_when_nothing_recorded(self):
-        """什么都没记录时不应输出空占位（避免报错尾部多一个「：」）."""
+        """Should not emit an empty placeholder when nothing was recorded (avoids a dangling ":" at the end of the error)."""
         assert CandidateDiagnostics().describe() == ""
 
     def test_every_reason_rendered(self):
-        """每个淘汰原因都要能出现在文案里，且带具体数量."""
+        """Every elimination reason must appear in the text, with concrete counts."""
         d = CandidateDiagnostics(
             considered=10,
             skipped_tp_indivisible=1,
@@ -26,20 +26,20 @@ class TestCandidateDiagnostics:
         )
         text = d.describe()
         for part in [
-            "共评估 10 个组合",
-            "1 个 TP 无法整除 num_kv_heads",
-            "2 个 PP 无法整除 num_layers",
-            "3 个 TP×PP 超过池可用卡数",
-            "4 个质量保持率低于下限",
-            "5 个显存放不下（已尝试压低 max_num_seqs）",
-            "6 个连 1 副本都超出 maximum_gpu_count",
-            "7 个 TTFT 超 SLO",
-            "8 个 ITL 超 SLO",
-            "9 个容量余量低于下限",
+            "evaluated 10 combinations in total",
+            "1 where TP does not divide num_kv_heads",
+            "2 where PP does not divide num_layers",
+            "3 with TP×PP exceeding the pool's available GPUs",
+            "4 with quality retention below the floor",
+            "5 that did not fit in memory (lowering max_num_seqs was attempted)",
+            "6 where even 1 replica exceeds maximum_gpu_count",
+            "7 with TTFT over the SLO",
+            "8 with ITL over the SLO",
+            "9 with capacity headroom below the floor",
         ]:
             assert part in text
 
     def test_zero_counts_are_omitted(self):
-        """为 0 的原因不出现，避免「0 个 TTFT 超 SLO」这类噪音."""
+        """Zero-count reasons must not appear, avoiding noise like "0 with TTFT over the SLO"."""
         text = CandidateDiagnostics(considered=3, rejected_ttft=2).describe()
-        assert text == "共评估 3 个组合，2 个 TTFT 超 SLO"
+        assert text == "evaluated 3 combinations in total; 2 with TTFT over the SLO"

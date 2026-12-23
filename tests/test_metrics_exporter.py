@@ -1,4 +1,4 @@
-"""metrics_exporter：Prometheus 文本格式导出的回归测试."""
+"""Regression tests for the Prometheus text-format export of metrics_exporter."""
 
 from autopilot.models import ReconcileAction
 from autopilot.reporter.metrics_exporter import SIGNAL_KEYS, generate_metrics
@@ -10,7 +10,7 @@ def _action(**overrides) -> ReconcileAction:
         "field": "replicas",
         "from_value": 1,
         "to_value": 2,
-        "reason": "TTFT 连续 3 窗违反 SLO",
+        "reason": "TTFT SLO violated for 3 consecutive windows",
         "confidence": 0.8,
         "risk_level": "low",
         "requires_restart": False,
@@ -62,11 +62,11 @@ def test_metrics_contains_core_samples_and_valid_labels():
     assert "autopilot_oom_events_total 1" in text
     assert 'autopilot_plan_gpu_pool_capacity 8' in text
     assert 'autopilot_load_beyond_plan_ratio 4.0' in text
-    # 激活信号按 label 列出，未激活（cooldown_blocked=False）不出现
+    # Active signals are listed by label; inactive ones (cooldown_blocked=False) do not appear
     assert 'autopilot_signal_active{signal="kv_high_rising"} 1' in text
     assert 'autopilot_signal_active{signal="pending_ttft_violations"} 1' in text
     assert 'signal="cooldown_blocked"' not in text
-    # 动作样本带完整标签，置信度两位小数
+    # Action samples carry the full label set, confidence with two decimals
     assert (
         'autopilot_reconcile_action_info{action="scale_replicas",'
         'field="replicas",from_value="1",to_value="2",risk="low",'
@@ -83,13 +83,13 @@ def test_metrics_label_values_escaped():
                 field='tensor_parallel',
                 from_value=2,
                 to_value=4,
-                reason='KV "偏高"\n持续 3 窗',
+                reason='KV "high"\nfor 3 consecutive windows',
             )
         ],
         _summary(),
         _plan(),
     )
-    assert 'reason=' not in text  # reason 不作为 label
+    assert 'reason=' not in text  # reason is not exported as a label
     assert 'to_value="4"' in text
 
 
@@ -112,13 +112,14 @@ def test_metrics_state_ignored_disclosed():
 
 
 def test_signal_keys_cover_declared_set():
-    """SIGNAL_KEYS 应覆盖 reporter 披露键的信号类条目（防两份清单漂移）.
+    """SIGNAL_KEYS must cover the signal-class keys the reporter discloses (guards against list drift).
 
-    UNRESOLVED_SIGNAL_KEYS 里的 ``scale_down_capacity_shortfall`` 是数值型容量
-    投影而非布尔信号，不进入 ``autopilot_signal_active``；其余披露键都必须同步。
+    ``scale_down_capacity_shortfall`` in UNRESOLVED_SIGNAL_KEYS is a numeric
+    capacity projection, not a boolean signal, and does not enter
+    ``autopilot_signal_active``; every other disclosed key must stay in sync.
     """
     from autopilot.reporter.reconcile_reporter import UNRESOLVED_SIGNAL_KEYS
 
     expected = set(UNRESOLVED_SIGNAL_KEYS) - {"scale_down_capacity_shortfall"}
     for key in expected:
-        assert key in SIGNAL_KEYS, f"披露键 {key} 未纳入指标信号集"
+        assert key in SIGNAL_KEYS, f"Disclosure key {key} is missing from the metric signal set"

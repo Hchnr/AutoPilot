@@ -1,4 +1,4 @@
-"""Profile 查询与缺失处理."""
+"""Profile lookup and missing-profile handling."""
 
 import logging
 from collections import Counter
@@ -12,17 +12,18 @@ from autopilot.models.profile import (
 
 logger = logging.getLogger(__name__)
 
-#: 会产生「校准数据不足」语义的降级来源 → 汇总告警里的中文标签.
-#: TP 插值不在其中：同卡/同后端/同精度的 TP 外推属于正常路径（置信度 0.7 已在
-#: 报告的 Confidence 一节可见），把它也列进告警只会抬高噪声。
-DEGRADED_SOURCES = {"scaled": "跨 GPU 缩放", "default": "保守默认值"}
+#: Degraded sources that carry "insufficient calibration data" semantics -> labels in the summary warning.
+#: TP interpolation is not among them: TP extrapolation on the same GPU/backend/precision
+#: is a normal path (confidence 0.7 is already visible in the report's Confidence
+#: section); listing it in the warning would only add noise.
+DEGRADED_SOURCES = {"scaled": "cross-GPU scaling", "default": "conservative defaults"}
 
-#: 汇总告警里最多列出的示例组合数（完整清单在 DEBUG 日志里）.
+#: Maximum number of example combos listed in the summary warning (full list goes to DEBUG logs).
 MAX_DEGRADED_SAMPLES = 3
 
 
 class ProfileLookupResult:
-    """Profile 查询结果，包含置信度."""
+    """Profile lookup result, including confidence."""
 
     def __init__(
         self,
@@ -36,40 +37,47 @@ class ProfileLookupResult:
 
 
 class ProfileLookup:
-    """Profile 查询引擎，支持多级 fallback.
+    """Profile lookup engine with multi-level fallback.
 
-    查询结果按 ``(gpu_type, backend, precision, tp)`` 缓存：同一组参数在 Plan
-    流程里会被候选生成器（取运行时开销/吞吐）与评分器（估延迟/余量）各查一次，
-    不缓存时同一条降级告警会打印两遍——日志里看起来像两个独立问题，且重复做
-    插值/缩放计算。
+    Lookup results are cached by ``(gpu_type, backend, precision, tp)``: the same
+    parameter set is queried twice in the Plan flow — once by the candidate
+    generator (runtime overhead/throughput) and once by the scorer (latency/
+    headroom). Without caching, the same degradation warning would be printed
+    twice — looking like two independent problems in the logs — and the
+    interpolation/scaling math would be redone.
     """
 
     def __init__(self, profiles: ProfilesConfig):
         self.profiles = profiles.profiles
         self._cache: dict[tuple[str, str, str, int], ProfileLookupResult] = {}
-        # 各级匹配（exact/interpolated/scaled/default）按查询组合去重计数：
-        # 无解时要能回答「这个结论是不是建立在没有校准数据的默认画像上」。
+        # Per-source match counts (exact/interpolated/scaled/default), deduplicated
+        # by query combo: when there is no solution we need to answer "was this
+        # conclusion built on default profiles with no calibration data?"
         self.source_counts: Counter[str] = Counter()
-        # 降级组合明细：逐条打 WARNING 时 3 个示例场景首跑就刷出十余行同一件事，
-        # 聚合成一条汇总（见 degradation_warning）才有可操作性。
+        # Details of degraded combos: warning per combo made a single warmup
+        # of 3 sample scenarios print a dozen lines about the same thing;
+        # aggregating into one summary (see degradation_warning) is the only
+        # actionable form.
         self.degraded_combos: dict[str, list[tuple[str, str, str, int]]] = {}
 
     @property
     def default_hits(self) -> int:
-        """完全无校准数据（走保守默认画像）的查询组合数."""
+        """Number of query combos with no calibration data at all (conservative default profiles)."""
         return self.source_counts["default"]
 
     @property
     def degraded_hits(self) -> int:
-        """缺少校准数据（跨 GPU 缩放 + 保守默认）的查询组合数."""
+        """Number of query combos missing calibration data (cross-GPU scaling + conservative defaults)."""
         return sum(len(v) for v in self.degraded_combos.values())
 
     def degradation_warning(self) -> str | None:
-        """把逐组合降级聚合成一条汇总提示；无降级时返回 ``None``.
+        """Aggregate per-combo degradations into one summary; returns ``None`` when there are none.
 
-        「sglang/fp8 在 H800 与 L40S 上都没有画像」这类问题对每个 tp 都会触发一次
-        降级，逐条告警会把日志刷满却看不出该补哪几条。汇总里给出「缺多少组合 /
-        多少种 gpu+backend+precision / 示例是哪几条」，用户只需补一轮画像。
+        Problems like "no profile for sglang/fp8 on either H800 or L40S" trigger a
+        degradation for every tp; warning per combo floods the log without
+        showing which profiles to add. The summary states "how many combos /
+        how many gpu+backend+precision / which samples" so the user knows
+        exactly one profiling round to run.
         """
         if not self.degraded_combos:
             return None
@@ -83,7 +91,7 @@ class ProfileLookup:
                 continue
             configs = {(g, b, p) for g, b, p, _ in combos}
             seen_configs |= configs
-            parts.append(f"{label} {len(combos)} 个组合")
+            parts.append(f"{label} {len(combos)} combos")
             for gpu, backend, precision, _ in combos:
                 if len(samples) >= MAX_DEGRADED_SAMPLES:
                     break
@@ -92,19 +100,19 @@ class ProfileLookup:
                     samples.append(name)
 
         message = (
-            f"profile 覆盖不足：{self.degraded_hits} 个 "
-            "(gpu_type, backend, precision, tp) 组合没有校准画像"
-            f"（{'、'.join(parts)}；涉及 {len(seen_configs)} 种 gpu/backend/precision），"
-            "这些组合的估算置信度降至 0.5 或 0.3"
+            f"insufficient profile coverage: {self.degraded_hits} "
+            "(gpu_type, backend, precision, tp) combos have no calibrated profile"
+            f" ({'; '.join(parts)}; involving {len(seen_configs)} gpu/backend/precision kinds), "
+            "estimated confidence for these combos drops to 0.5 or 0.3"
         )
         if samples:
-            message += f"；请补齐 runtime_profiles.yaml，例如 {'、'.join(samples)}"
-        return message + "（逐组合明细见 DEBUG 日志）"
+            message += f"; please add runtime_profiles.yaml entries, e.g. {', '.join(samples)}"
+        return message + " (per-combo details in DEBUG logs)"
 
     def _remember(
         self, source: str, gpu_type: str, backend: str, precision: str, tp: int
     ) -> None:
-        """按查询组合记录来源：用于汇总告警与「无解时是否缺画像」的判断."""
+        """Record the source per query combo: drives the summary warning and the "is the no-solution case missing profiles" judgment."""
         self.source_counts[source] += 1
         if source in DEGRADED_SOURCES:
             self.degraded_combos.setdefault(source, []).append(
@@ -118,13 +126,13 @@ class ProfileLookup:
         precision: str,
         tp: int,
     ) -> ProfileLookupResult:
-        """查找最匹配的 profile.
+        """Look up the best-matching profile.
 
-        查找策略:
-        1. 精确匹配
-        2. 同 GPU + 后端，不同 TP → 线性插值
-        3. 同代 GPU 缩放
-        4. 保守默认
+        Lookup strategy:
+        1. Exact match
+        2. Same GPU + backend, different TP -> linear interpolation
+        3. Same-generation GPU scaling
+        4. Conservative default
         """
         key = (gpu_type, backend, precision, tp)
         cached = self._cache.get(key)
@@ -152,16 +160,16 @@ class ProfileLookup:
         precision: str,
         tp: int,
     ) -> ProfileLookupResult:
-        # 1. 精确匹配
+        # 1. Exact match
         exact = self._exact_match(gpu_type, backend, precision, tp)
         if exact:
             return ProfileLookupResult(exact, source="exact", confidence=1.0)
 
-        # 2. 同 GPU + 后端 + 精度，不同 TP → 插值
+        # 2. Same GPU + backend + precision, different TP -> interpolation
         interpolated = self._interpolate_tp(gpu_type, backend, precision, tp)
         if interpolated:
             logger.debug(
-                "profile 降级为 TP 插值: %s/%s/%s tp=%d (confidence=0.7)",
+                "profile degraded to TP interpolation: %s/%s/%s tp=%d (confidence=0.7)",
                 gpu_type,
                 backend,
                 precision,
@@ -171,12 +179,13 @@ class ProfileLookup:
                 interpolated, source="interpolated", confidence=0.7
             )
 
-        # 3. 同代 GPU 缩放（简化：取同后端+精度+tp 的任意 GPU profile，
-        #    按保守系数缩放：吞吐 ×0.8、延迟 ×1.2）
+        # 3. Same-generation GPU scaling (simplified: take any GPU profile with
+        #    the same backend+precision+tp, scaled by conservative factors:
+        #    throughput x0.8, latency x1.2)
         scaled = self._scale_gpu(gpu_type, backend, precision, tp)
         if scaled:
             logger.debug(
-                "profile 降级为跨 GPU 缩放: %s/%s/%s tp=%d (confidence=0.5)",
+                "profile degraded to cross-GPU scaling: %s/%s/%s tp=%d (confidence=0.5)",
                 gpu_type,
                 backend,
                 precision,
@@ -184,9 +193,9 @@ class ProfileLookup:
             )
             return ProfileLookupResult(scaled, source="scaled", confidence=0.5)
 
-        # 4. 保守默认
+        # 4. Conservative default
         logger.debug(
-            "无匹配 profile，使用保守默认值: %s/%s/%s tp=%d (confidence=0.3)",
+            "no matching profile, using conservative defaults: %s/%s/%s tp=%d (confidence=0.3)",
             gpu_type,
             backend,
             precision,
@@ -211,7 +220,7 @@ class ProfileLookup:
     def _interpolate_tp(
         self, gpu_type: str, backend: str, precision: str, tp: int
     ) -> RuntimeProfile | None:
-        """同 GPU/backend/precision 下，不同 TP 的 profile 进行线性插值."""
+        """Linearly interpolate between profiles with different TP under the same GPU/backend/precision."""
         same_config = [
             p
             for p in self.profiles
@@ -222,11 +231,12 @@ class ProfileLookup:
         if len(same_config) < 1:
             return None
 
-        # 只有单档 profile：按 TP 缩放（同 GPU/后端/精度，可信度高于跨 GPU 缩放）
+        # Only one profile tier: scale by TP (same GPU/backend/precision, more
+        # trustworthy than cross-GPU scaling)
         if len(same_config) == 1:
             return self._scale_tp(same_config[0], tp)
 
-        # 找到最近的上下界
+        # Find the nearest lower and upper bounds
         sorted_profiles = sorted(same_config, key=lambda p: p.tp)
         lower = None
         upper = None
@@ -237,12 +247,13 @@ class ProfileLookup:
                 upper = p
 
         if lower is None or upper is None or lower.tp == upper.tp:
-            # 只有一侧，用最近的（same_config 非空保证二者不同时为 None）
+            # Only one side; take the nearest (same_config is non-empty, so they
+            # are not both None)
             nearest = lower or upper
             assert nearest is not None
             return self._scale_tp(nearest, tp)
 
-        # 线性插值
+        # Linear interpolation
         ratio = (tp - lower.tp) / (upper.tp - lower.tp)
         return RuntimeProfile(
             gpu_type=gpu_type,
@@ -276,9 +287,12 @@ class ProfileLookup:
                 + ratio
                 * (upper.runtime_memory_overhead_gb - lower.runtime_memory_overhead_gb)
             ),
-            # 通信惩罚按「拓扑取两档较大值」合并：此前整体取下档，若两档 profile
-            # 声明的惩罚不同（如 pcie 1.33 与 1.4），插值结果会比上档更乐观，
-            # 延迟被系统性低估。插值不应优于任一实测档位。
+            # Merge communication penalties by "take the larger of the two tiers":
+            # previously the lower tier was taken wholesale; when the two tiers
+            # declared different penalties (e.g. pcie 1.33 vs 1.4), the interpolated
+            # result was more optimistic than the upper tier and latency was
+            # systematically underestimated. Interpolation must not beat either
+            # measured tier.
             communication_penalty={
                 key: max(
                     lower.communication_penalty.get(key, 0.0),
@@ -290,22 +304,26 @@ class ProfileLookup:
         )
 
     def _scale_tp(self, base: RuntimeProfile, target_tp: int) -> RuntimeProfile:
-        """根据 TP 变化线性缩放."""
+        """Linearly scale a profile for a TP change."""
         tp_ratio = target_tp / base.tp
-        # 延迟随 TP 偏离基线的幅度单调增加（无论增大或缩小，单一 rank 的工作量都更偏离最优）
+        # Latency increases monotonically with TP deviation from the baseline
+        # (whether growing or shrinking; a single rank's workload drifts further
+        # from optimal either way)
         tp_delta = abs(target_tp - base.tp)
         return RuntimeProfile(
             gpu_type=base.gpu_type,
             backend=base.backend,
             precision=base.precision,
             tp=target_tp,
-            # TP 增大 → prefill 吞吐近似线性增长
+            # Larger TP -> prefill throughput grows roughly linearly
             maximum_prefill_tokens_per_second=base.maximum_prefill_tokens_per_second
             * tp_ratio,
-            # TP 增大 → decode 吞吐增长但受通信开销限制，用 0.8 系数
+            # Larger TP -> decode throughput grows but is limited by
+            # communication overhead; use the 0.8 exponent
             maximum_decode_tokens_per_second=base.maximum_decode_tokens_per_second
             * (tp_ratio**0.8),
-            # TP 偏离基线越大 → 延迟略有增加（通信/负载不均衡）
+            # The further TP deviates from the baseline -> slightly higher
+            # latency (communication / load imbalance)
             base_ttft_ms=base.base_ttft_ms * (1 + 0.05 * tp_delta),
             base_itl_ms=base.base_itl_ms * (1 + 0.03 * tp_delta),
             runtime_memory_overhead_gb=base.runtime_memory_overhead_gb,
@@ -315,14 +333,14 @@ class ProfileLookup:
     def _scale_gpu(
         self, gpu_type: str, backend: str, precision: str, tp: int
     ) -> RuntimeProfile | None:
-        """跨 GPU 类型缩放（简化版：找到同 backend+precision+tp 的 profile）."""
+        """Scale across GPU types (simplified: find a profile with the same backend+precision+tp)."""
         candidates = [
             p
             for p in self.profiles
             if p.backend == backend and p.precision == precision and p.tp == tp
         ]
         if not candidates:
-            # 放宽 tp 约束，再按与原 tp 的接近程度选择
+            # Relax the tp constraint, then pick by closeness to the original tp
             candidates = [
                 p
                 for p in self.profiles
@@ -331,17 +349,22 @@ class ProfileLookup:
         if not candidates:
             return None
 
-        # 确定性且保守的选点：优先取 TP 最接近的 profile；TP 距离并列时取吞吐
-        # **最低**者。此前取吞吐最高者，等价于用最强 GPU 的实测值外推弱卡：
-        # 查询 L40S-48GB 而 profiles 里同时有 H100-80GB(20000 tok/s) 与
-        # A100-40GB(6000 tok/s) 时，会得到 H100×0.8=16000 的 decode 吞吐，
-        # 比最保守取值高 3.3 倍，使 SLO 不可行的配置看起来可行。
+        # Deterministic and conservative anchor: prefer the profile whose TP
+        # is closest; on ties pick the one with the **lowest** throughput.
+        # Previously the highest-throughput profile was chosen, which
+        # extrapolates from the strongest GPU onto weaker cards: querying
+        # L40S-48GB while profiles contain both H100-80GB (20000 tok/s) and
+        # A100-40GB (6000 tok/s) yielded H100 x 0.8 = 16000 decode throughput,
+        # 3.3x above the most conservative pick, making SLO-infeasible
+        # configs look feasible.
         base = min(
             candidates,
             key=lambda p: (abs(p.tp - tp), p.maximum_decode_tokens_per_second),
         )
-        # 基准 profile 的 TP 可能不等于目标 TP（上一步放宽了 tp 约束）：先按
-        # TP 缩放，再叠加跨 GPU 的保守惩罚，避免不同目标 TP 得到相同吞吐。
+        # The base profile's TP may differ from the target TP (the tp constraint
+        # was relaxed above): scale by TP first, then apply the cross-GPU
+        # conservative penalty, so different target TPs don't get the same
+        # throughput.
         tp_scaled = self._scale_tp(base, tp)
         scaled = RuntimeProfile(
             gpu_type=gpu_type,
@@ -362,15 +385,20 @@ class ProfileLookup:
         return self._cap_by_measured(scaled)
 
     def _cap_by_measured(self, estimate: RuntimeProfile) -> RuntimeProfile:
-        """把跨 GPU 缩放结果封顶在「目标 GPU 自身已实测的最优档位」之内.
+        """Cap the cross-GPU scaled result at the best tier actually measured on the target GPU.
 
-        缩放基准来自**另一张卡**，统一的 ×0.8 / ×1.2 折扣并不知道目标卡比基准卡
-        强还是弱。查询 L40S-48GB/vllm/bf16 时基准是 H800 的 bf16 实测
-        （24000 tok/s），折扣后得到 19200 tok/s、TTFT 180ms，反而优于同一张 L40S
-        上实测的 fp8 档位（15000 tok/s、TTFT 250ms）：bf16 比 fp8 吞吐更高、延迟
-        更低在物理上不可能，却会让 bf16 在排序中胜出（同时还多占显存）。因此逐指标
-        取「估算值与同卡实测值中更保守者」；实测档位先按 TP 缩放到目标 TP 再比较
-        （吞吐随 TP 变化，跨 TP 直接比较会引入新的失真）。
+        The scaling baseline comes from a **different card**; the uniform
+        x0.8 / x1.2 discounts cannot know whether the target card is stronger
+        or weaker than the baseline. Querying L40S-48GB/vllm/bf16 used H800's
+        bf16 measurement (24000 tok/s) as baseline; after discounting, that
+        gave 19200 tok/s and TTFT 180ms, better than the fp8 tier actually
+        measured on the same L40S (15000 tok/s, TTFT 250ms): bf16 beating fp8
+        on both throughput and latency is physically impossible, yet it
+        made bf16 win the ranking (while also using more memory). So each
+        metric takes the more conservative of "the estimate vs. what was
+        measured on the same card"; measured tiers are first scaled by TP
+        to the target TP before comparison (throughput varies with TP;
+        comparing across TPs directly introduces new distortion).
         """
         measured = [
             p
@@ -400,8 +428,10 @@ class ProfileLookup:
                 estimate.base_ttft_ms, min(p.base_ttft_ms for p in at_tp)
             ),
             base_itl_ms=max(estimate.base_itl_ms, min(p.base_itl_ms for p in at_tp)),
-            # 运行时开销是「卡 + 后端」的属性：估算值不应低于同卡实测到的开销，
-            # 否则跨 GPU 缩放会系统性低估显存占用。
+            # Runtime overhead is a property of "card + backend": the estimate
+            # must not fall below the overhead actually measured on the same
+            # card, otherwise cross-GPU scaling systematically underestimates
+            # memory usage.
             runtime_memory_overhead_gb=max(
                 estimate.runtime_memory_overhead_gb,
                 max(p.runtime_memory_overhead_gb for p in at_tp),
@@ -412,24 +442,27 @@ class ProfileLookup:
     def _default_profile(
         self, gpu_type: str, backend: str, precision: str, tp: int
     ) -> RuntimeProfile:
-        """完全无数据时的保守默认值.
+        """Conservative defaults when there is no data at all.
 
-        运行时开销复用 ``DEFAULT_RUNTIME_OVERHEAD_GB``（与无 profile_lookup
-        时的回退值同一来源）：此前此处硬编码 8.0，而候选生成器在未提供
-        profile_lookup 时回退 7.0，同一个「无数据」场景出现两个不同的默认显存
-        开销，使显存可行性与峰值估算随调用路径漂移。
+        Runtime overhead reuses ``DEFAULT_RUNTIME_OVERHEAD_GB`` (same source as
+        the fallback when no profile_lookup is provided): previously this
+        hardcoded 8.0 while the candidate generator fell back to 7.0 without a
+        profile_lookup, so the same "no data" scenario produced two different
+        default memory overheads, making memory feasibility and peak
+        estimates drift depending on the call path.
         """
         return RuntimeProfile(
             gpu_type=gpu_type,
             backend=backend,
             precision=precision,
             tp=tp,
-            maximum_prefill_tokens_per_second=5000.0,  # 保守估计
+            maximum_prefill_tokens_per_second=5000.0,  # conservative estimate
             maximum_decode_tokens_per_second=1000.0,
             base_ttft_ms=300.0,
             base_itl_ms=30.0,
             runtime_memory_overhead_gb=DEFAULT_RUNTIME_OVERHEAD_GB,
-            # 与 RuntimeProfile 的默认惩罚同源（NVLink 1.0 / PCIe 1.35），
-            # 此前这里另写 1.5，与文档（PCIe 1.3~1.4）和模型默认都不一致。
+            # Same source as RuntimeProfile's default penalties
+            # (NVLink 1.0 / PCIe 1.35): previously 1.5 was hardcoded here,
+            # inconsistent with both the docs (PCIe 1.3~1.4) and the model default.
             communication_penalty=dict(DEFAULT_COMMUNICATION_PENALTY),
         )

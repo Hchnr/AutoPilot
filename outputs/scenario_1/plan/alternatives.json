@@ -26,11 +26,11 @@
     "score": 0.8279402198830409,
     "confidence": 1.0,
     "rationale": {
-      "tp": "TP=4，将模型切分到 4 张 GPU，减少单卡显存压力；NVLink 互联支持大 TP 的高效通信",
-      "max_num_seqs": "预估并发过低（1.1），「并发 × 1.5」推导的批量不足下限 16（更小的并发上限会拖低单副本吞吐，不如换 TP/PP 或加卡），故取下限 16",
-      "pp": "PP=1，模型规模在 TP 切分后单卡可容纳，无需流水线",
-      "precision": "使用 BF16 全精度，保证最高推理质量",
-      "prefix_cache": "启用 Prefix Cache，流量 prefix 覆盖率 100%、复用率 99.4%，可显著减少重复 prefill 计算"
+      "tp": "TP=4: the model is sharded across 4 GPUs, reducing per-GPU memory pressure; NVLink interconnect supports efficient communication at large TP",
+      "max_num_seqs": "Estimated concurrency too low (1.1); the batch derived from \"concurrency x 1.5\" falls below the floor 16 (a smaller concurrency cap drags down single-replica throughput; switching TP/PP or adding GPUs is better), so the floor 16 is used",
+      "pp": "PP=1: the model fits on a single GPU after TP sharding; no pipeline needed",
+      "precision": "BF16 full precision: guarantees the highest inference quality",
+      "prefix_cache": "Prefix Cache enabled: traffic prefix coverage 100%, reuse rate 99.4%, significantly reduces repeated prefill compute"
     }
   },
   {
@@ -60,11 +60,11 @@
     "score": 0.8279402198830409,
     "confidence": 1.0,
     "rationale": {
-      "tp": "TP=4，将模型切分到 4 张 GPU，减少单卡显存压力；NVLink 互联支持大 TP 的高效通信",
-      "max_num_seqs": "预估并发过低（1.1），「并发 × 1.5」推导的批量不足下限 16（更小的并发上限会拖低单副本吞吐，不如换 TP/PP 或加卡），故取下限 16",
-      "pp": "PP=1，模型规模在 TP 切分后单卡可容纳，无需流水线",
-      "precision": "使用 BF16 全精度，保证最高推理质量",
-      "prefix_cache": "启用 Prefix Cache，流量 prefix 覆盖率 100%、复用率 99.4%，可显著减少重复 prefill 计算"
+      "tp": "TP=4: the model is sharded across 4 GPUs, reducing per-GPU memory pressure; NVLink interconnect supports efficient communication at large TP",
+      "max_num_seqs": "Estimated concurrency too low (1.1); the batch derived from \"concurrency x 1.5\" falls below the floor 16 (a smaller concurrency cap drags down single-replica throughput; switching TP/PP or adding GPUs is better), so the floor 16 is used",
+      "pp": "PP=1: the model fits on a single GPU after TP sharding; no pipeline needed",
+      "precision": "BF16 full precision: guarantees the highest inference quality",
+      "prefix_cache": "Prefix Cache enabled: traffic prefix coverage 100%, reuse rate 99.4%, significantly reduces repeated prefill compute"
     }
   },
   {
@@ -94,11 +94,11 @@
     "score": 0.8216124671052633,
     "confidence": 1.0,
     "rationale": {
-      "tp": "TP=4，将模型切分到 4 张 GPU，减少单卡显存压力；NVLink 互联支持大 TP 的高效通信",
-      "max_num_seqs": "预估并发过低（1.1），「并发 × 1.5」推导的批量不足下限 16（更小的并发上限会拖低单副本吞吐，不如换 TP/PP 或加卡），故取下限 16",
-      "pp": "PP=1，模型规模在 TP 切分后单卡可容纳，无需流水线",
-      "precision": "使用 BF16 全精度，保证最高推理质量",
-      "prefix_cache": "启用 Prefix Cache，流量 prefix 覆盖率 100%、复用率 99.4%，可显著减少重复 prefill 计算"
+      "tp": "TP=4: the model is sharded across 4 GPUs, reducing per-GPU memory pressure; NVLink interconnect supports efficient communication at large TP",
+      "max_num_seqs": "Estimated concurrency too low (1.1); the batch derived from \"concurrency x 1.5\" falls below the floor 16 (a smaller concurrency cap drags down single-replica throughput; switching TP/PP or adding GPUs is better), so the floor 16 is used",
+      "pp": "PP=1: the model fits on a single GPU after TP sharding; no pipeline needed",
+      "precision": "BF16 full precision: guarantees the highest inference quality",
+      "prefix_cache": "Prefix Cache enabled: traffic prefix coverage 100%, reuse rate 99.4%, significantly reduces repeated prefill compute"
     }
   }
 ]

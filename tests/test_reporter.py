@@ -1,4 +1,4 @@
-"""Reporter 单元测试（覆盖 plan/reconcile 报告的各分支）."""
+"""Reporter unit tests (covering the plan/reconcile report branches)."""
 import re
 
 from autopilot.models import (
@@ -103,7 +103,7 @@ def _backends() -> BackendsConfig:
 
 
 class TestPlanReporter:
-    """Plan 报告生成."""
+    """Plan report generation."""
 
     def _render(self, plan: DeploymentPlan, alts=None, workload=None, slo=None) -> str:
         result = PlanResult(
@@ -119,11 +119,14 @@ class TestPlanReporter:
         )
 
     def test_peak_concurrency_disclosed_when_trace_is_bursty(self):
-        """回归: 突发流量下必须同时写出平均/峰值并发，说明 SLO 按哪个算.
+        """Regression: under bursty traffic the report must state both the average
+        and peak concurrency, and which one the SLO check is based on.
 
-        延迟估算按峰值并发（SLO 覆盖峰值时刻的请求），容量余量也按 peak_rps；
-        只写「Estimated concurrency: 6.0」会让读者以为 SLO 判定的分母就是这个
-        平均值，看不出突发时并发高出一个量级。
+        Latency is estimated on peak concurrency (the SLO covers peak-moment
+        requests), and the capacity headroom also uses peak_rps; writing only
+        "Estimated concurrency: 6.0" makes readers take that average as the
+        denominator of the SLO check, missing that concurrency is an order of
+        magnitude higher under bursts.
         """
         report = self._render(
             _plan(), workload=_workload().model_copy(update={"peak_concurrency": 60.0})
@@ -132,19 +135,21 @@ class TestPlanReporter:
         assert "sized on this, not on the average-load figure above" in report
 
     def test_no_peak_concurrency_line_for_smooth_traffic(self):
-        """对照: 峰值与平均并发一致时不重复输出同一行."""
+        """Control: when peak and average concurrency match, the same line is not printed twice."""
         report = self._render(
             _plan(), workload=_workload().model_copy(update={"peak_concurrency": 6.0})
         )
         assert "Peak concurrency" not in report
 
     def test_pp_plan_discloses_unmeasured_pipeline(self):
-        """回归: PP>1 的延迟/吞吐来自 TP 画像，必须声明流水线 bubble 未建模.
+        """Regression: for PP>1 the latency/throughput come from a TP profile; the report must state that pipeline bubbles are not modeled.
 
-        profile 的键是 (gpu, backend, precision, tp)，没有 pp 维度。实测一个只能走
-        PP=2 的 70B 模型，报告给出 P95 TTFT 433ms、容量余量 55.54% 和
-        "High confidence (1.00): Profile data available for this configuration"，
-        读者会以为 PP=2 拓扑也被校准过，而这两项其实只是单段画像的直接搬用。
+        Profile keys are (gpu, backend, precision, tp) with no pipeline
+        dimension. A 70B model that only fits PP=2 got a report reading "P95 TTFT
+        433ms, capacity headroom 55.54%, High confidence (1.00): Profile data
+        available for this configuration" — readers take that as a calibrated
+        PP=2 topology, while both numbers are a direct reuse of a single-stage
+        profile.
         """
         report = self._render(_plan(pipeline_parallel=2))
         assert "⚠️ **PP=2 was never measured**" in report
@@ -154,11 +159,13 @@ class TestPlanReporter:
         assert "PP=2 pipeline behaviour is not separately calibrated" in report
 
     def test_fractional_constraint_and_pipeline_loss_keep_precision(self):
-        """回归: plan 报告的百分比不能截断用户声明的约束与流水线损耗.
+        """Regression: the plan report's percentages must not truncate user-declared
+        constraints and pipeline loss.
 
-        minimum_capacity_headroom=0.125 在摘要与 Required minimum 两处曾被
-        :.0% 印成 12%，PP=8 的 87.5% 流水线效率损失也被印成 88%；现统一
-        走 format_percent（最多两位小数、去掉尾随 0）。
+        minimum_capacity_headroom=0.125 used to be printed as 12% (:.0%) in both
+        the summary and the Required minimum line, and PP=8's 87.5% pipeline
+        efficiency loss as 88%; both now go through format_percent (up to two
+        decimals, trailing zeros dropped).
         """
         slo = SloConfig(
             objective=SloObjective(primary="minimize_hourly_cost"),
@@ -178,7 +185,7 @@ class TestPlanReporter:
         assert "Required minimum: 12%" not in report
 
     def test_pp1_plan_has_no_pipeline_note(self):
-        """对照: PP=1 时画像本就描述该拓扑，不应多出告警行."""
+        """Control: with PP=1 the profile describes this topology by itself, so no extra warning line."""
         report = self._render(_plan())
         assert "was never measured" not in report
         assert "not separately calibrated" not in report
@@ -207,19 +214,20 @@ class TestPlanReporter:
         assert "Estimated memory headroom: 42.00%" in report
 
     def test_gpu_pool_capacity_shown(self):
-        """验证: 报告给出池可用卡数——reconcile 扩容的物理上限，必须可见."""
+        """Verify: the report states the pool's usable GPU count — the physical ceiling of reconcile scale-out, which must be visible."""
         report = self._render(_plan(gpu_pool_capacity=8))
         assert "- GPU Pool Capacity: 8 GPUs" in report
 
     def test_gpu_pool_capacity_absent_for_legacy_plan(self):
-        """验证: 旧 plan（无该字段）不凭空写出池容量."""
+        """Verify: a legacy plan without the field does not invent a capacity line."""
         assert "GPU Pool Capacity" not in self._render(_plan())
 
     def test_concurrency_line_states_serving_time_assumption(self):
-        """验证: 并发数字旁必须写明它是假设值，而不是实测.
+        """Verify: the concurrency figure must be labeled as an assumption, not a measurement.
 
-        并发由「单 token 服务时间」推算，再经「并发 × 1.5」决定 max_num_seqs；
-        只给数字会让运维把它当成实测并发，并据此信任批量上限。
+        Concurrency is derived from a "per-token serving time", which then drives
+        max_num_seqs via "concurrency × 1.5"; a bare number makes operators treat it
+        as measured concurrency and trust the batch ceiling accordingly.
         """
         report = self._render(_plan())
         assert "Estimated concurrency: 6.0" in report
@@ -227,7 +235,7 @@ class TestPlanReporter:
         assert "see Unverified Assumptions" in report
 
     def test_unverified_assumptions_disclose_per_token_serving_time(self):
-        """验证: 假设清单覆盖服务时间假设，并说明它对批量上限的影响方向."""
+        """Verify: the assumptions list covers the serving-time assumption and states how it affects the batch ceiling."""
         report = self._render(_plan())
         section = report.split("## Unverified Assumptions")[1].split("\n## ")[0]
         assert "Per-token serving time is assumed to be 20ms/token for decode" in section
@@ -235,12 +243,14 @@ class TestPlanReporter:
         assert "max num seqs" in section
 
     def test_oversized_context_is_disclosed(self):
-        """回归: P99 上下文超过 max_model_len 时曾静默截断.
+        """Regression: when the P99 context exceeds max_model_len it used to be truncated silently.
 
-        候选生成器把 KV cache 的上下文取 min(P99 input + P99 output,
-        max_model_len)，超出窗口的部分被静默截掉：这些请求在后端根本跑不完一轮
-        （被截断或拒绝），但报告里既没有告警也没有「只对装得下的流量成立」的限定，
-        运维会把这份容量/延迟当成全量流量的结论。
+        The candidate generator caps the KV cache context at min(P99 input +
+        P99 output, max_model_len), silently dropping anything beyond the
+        window: those requests cannot complete a full pass in the backend
+        (truncated or rejected), yet the report carried neither a warning nor
+        the "only holds for traffic that fits" qualifier, so operators read the
+        capacity/latency figures as covering all traffic.
         """
         short_ctx = _model().model_copy(update={"max_model_len": 4096})
         result = PlanResult(recommended=_plan(), alternatives=[], memory_details={})
@@ -252,10 +262,12 @@ class TestPlanReporter:
         assert "P99 input + P99 output = 5800 tokens > max_model_len = 4096" in report
 
     def test_oversized_context_boundary_keeps_precision(self):
-        """回归: 上下文只超出窗口 0.01 token 时，告警不得写成两个相等的数.
+        """Regression: when the context exceeds the window by only 0.01 token, the warning must not read as two equal numbers.
 
-        百分位线性插值会产生小数（如 P99 输入 4095.01 + 输出 1 = 4096.01），
-        旧报告用 :.0f 印成「4096 tokens > max_model_len = 4096」，看起来并未越界。
+        Percentile linear interpolation produces decimals (e.g. P99 input
+        4095.01 + output 1 = 4096.01); the old report printed them via :.0f as
+        "4096 tokens > max_model_len = 4096", which does not look like a
+        violation at all.
         """
         ctx_model = _model().model_copy(update={"max_model_len": 4096})
         workload = _workload().model_copy(
@@ -269,17 +281,19 @@ class TestPlanReporter:
         assert "P99 input + P99 output = 4096 tokens > max_model_len = 4096" not in report
 
     def test_normal_context_has_no_oversize_warning(self):
-        """对照: 装得下的流量不得出现该告警，避免噪声."""
+        """Control: traffic that fits must not trigger the warning (noise control)."""
         report = self._render(_plan())
         assert "exceeds the model context window" not in report
 
     def test_kv_sizing_context_disclosed_with_long_context_risk(self):
-        """回归: 峰值显存只按 P99 上下文估算，报告却当成最坏情况.
+        """Regression: peak memory was estimated on the P99 context only, yet the report presented it as worst-case.
 
-        KV cache 取 min(P99 input + P99 output, max_model_len)（此处 5800 而非
-        32768），但模型可以接受 32k 的请求。此前报告只给「每 token 多少字节」和
-        「峰值显存 X GB、显存余量 Y%」，读者会把后者当成最坏情况的上界——实际
-        几条长上下文请求就能把余量吃光。必须写出估算口径与风险方向。
+        KV cache takes min(P99 input + P99 output, max_model_len) (here 5800, not
+        32768), but the model accepts requests up to 32k. The old report only
+        gave "bytes per token" and "peak memory X GB, headroom Y%", so readers
+        treated the headroom as a worst-case bound — in reality a few
+        long-context requests exhaust it. The sizing basis and the risk
+        direction must both be stated.
         """
         report = self._render(_plan(kv_sizing_context_tokens=5800))
         assert "KV cache sizing context: 5800 tokens per sequence" in report
@@ -288,52 +302,56 @@ class TestPlanReporter:
         assert "~5.65× the KV of the assumed sequence" in report
 
     def test_kv_ratio_just_above_one_keeps_precision(self):
-        """回归: KV 放大倍数略大于 1 时不得印成「~1.0×」.
+        """Regression: when the KV amplification ratio is just above 1, it must not print "~1.0×".
 
-        32768/31500 ≈ 1.04：``:.1f`` 会写成「~1.0× the KV of the assumed
-        sequence」——告警在说余量不是最坏情况上界，数值却与假设相同。
+        32768/31500 ≈ 1.04: ``:.1f`` would write "~1.0× the KV of the assumed
+        sequence" — the warning says the headroom is not a worst-case bound
+        while the number equals the assumption.
         """
         report = self._render(_plan(kv_sizing_context_tokens=31500))
         assert "~1.04× the KV of the assumed sequence" in report
         assert "~1.0× the KV of the assumed sequence" not in report
 
     def test_kv_sizing_context_at_window_has_no_risk_warning(self):
-        """对照: 上下文已按 max_model_len 预留时不得再报长请求风险."""
+        """Control: when the context is already reserved at max_model_len, no long-request risk warning."""
         report = self._render(_plan(kv_sizing_context_tokens=32768))
         assert "KV cache sizing context: 32768 tokens per sequence" in report
         assert "not a worst-case bound" not in report
 
     def test_kv_sizing_context_absent_for_legacy_plan(self):
-        """验证: 旧 plan（无该字段）不凭空写出上下文口径."""
+        """Verify: a legacy plan without the field does not invent a sizing-basis line."""
         assert "KV cache sizing context" not in self._render(_plan())
 
     def test_unverified_assumptions_disclose_kv_sizing_context(self):
-        """验证: 假设清单说明峰值显存/显存余量只对观测负载成立."""
+        """Verify: the assumptions list states that peak memory/headroom only hold for the observed load."""
         report = self._render(_plan(kv_sizing_context_tokens=5800))
         section = report.split("## Unverified Assumptions")[1].split("\n## ")[0]
         assert "KV cache is sized on the trace's P99 context" in section
         assert "not worst-case guarantees" in section
 
     def test_end_to_end_latency_is_estimated_not_just_ttft_itl(self):
-        """回归: p99_e2e_ms 声明了却从不被检查，报告里也没有任何一行提及.
+        """Regression: p99_e2e_ms was declared but never checked, and the report never mentioned it.
 
-        此前报告只写 P95 TTFT 与 P95 ITL，读者会以为 SLO 的三条都被对照过；
-        实测 scenario_3（输出 P99 2977 token）TTFT 277ms + ITL 16ms × 2976
-        ≈ 47.9s，远超声明的 30s，报告却只字未提。现在按「TTFT + ITL × (P99
-        输出 token - 1)」给出端到端估计值：_plan() 300ms + 15ms × 799 = 12285ms。
+        The old report only printed P95 TTFT and P95 ITL, so readers believed all
+        three SLOs were compared; measured on scenario_3 (P99 output 2977 tokens):
+        TTFT 277ms + ITL 16ms × 2976 ≈ 47.9s, far above the declared 30s, with no
+        mention. It now derives an end-to-end estimate from "TTFT + ITL × (P99
+        output tokens - 1)": _plan() 300ms + 15ms × 799 = 12285ms.
         """
         report = self._render(_plan())
         assert "Estimated P99 end-to-end latency: 12285ms" in report
-        # 默认 p99_e2e_ms（10000ms）不是任何人的预算，不得据此报警
+        # The default p99_e2e_ms (10000ms) is nobody's budget; no warning on that basis
         assert "exceeds the declared P99 budget" not in report
 
     def test_end_to_end_formula_is_reproducible_with_fractional_operands(self):
-        """回归: 公式操作数必须能复现结果，不得先舍入再展示.
+        """Regression: formula operands must reproduce the result, not be rounded before display.
 
-        ITL 16.3038ms、TTFT 158.388ms 时旧实现按 :.0f 展示「158 + 16 × 3942」，
-        结果却是用未舍入值算的 64429ms——读者复算得 63230，差 1199ms。这个仓库
-        的信条是「不写阈值就无法复核」，公式必须可复算：操作数与结果都保留所需
-        小数（结果最多两位，复算误差不超过 0.005ms）。
+        With ITL 16.3038ms and TTFT 158.388ms the old implementation printed
+        "158 + 16 × 3942" via :.0f while the result was computed from unrounded
+        values as 64429ms — a reader recomputing gets 63230, off by 1199ms. The
+        repo's creed is "no threshold, no verification"; the formula must be
+        recomputable: operands and result both keep the needed decimals
+        (result at most two, recomputation error within 0.005ms).
         """
         plan = _plan(
             estimated_p95_ttft_ms=158.388, estimated_p95_itl_ms=16.3038
@@ -352,11 +370,13 @@ class TestPlanReporter:
         assert abs(recomputed - float(shown_result)) < 0.005, (line, recomputed)
 
     def test_end_to_end_formula_keeps_precision_beyond_six_significant_digits(self):
-        """回归: 公式操作数按 :g 默认 6 位有效数字与两位小数 token 会失真.
+        """Regression: :g's default 6 significant digits and two-decimal tokens distort the formula operands.
 
-        158.3884 + 16.30384 × 799.333 若被印成「158.388 + 16.3038 × 799.33」，
-        读者复算与展示结果相差约 0.09ms，超过报告承诺的 0.005ms 复算容差。
-        操作数现统一保留 15 位有效数字；对照值恰为整数时仍不补 `.0`。
+        158.3884 + 16.30384 × 799.333 would print as "158.388 + 16.3038 × 799.33",
+        putting the reader's recomputation ~0.09ms off the displayed result —
+        beyond the report's promised 0.005ms recomputation tolerance.
+        Operands now uniformly keep 15 significant digits; a reference value
+        that is exactly an integer still gets no ".0" appended.
         """
         workload = _workload().model_copy(update={"output_tokens_p99": 800.333})
         plan = _plan(estimated_p95_ttft_ms=158.3884, estimated_p95_itl_ms=16.30384)
@@ -375,12 +395,14 @@ class TestPlanReporter:
         assert abs(recomputed - float(shown_result)) < 0.005, (line, recomputed)
 
     def test_p95_latency_line_keeps_boundary_precision_against_slo(self):
-        """回归: 估算值通过 SLO 过滤后，报告行取整不得让它看起来越线.
+        """Regression: after passing the SLO filter, the report line must not round the estimate into looking like a violation.
 
-        estimated_p95_ttft=799.6ms、SLO=799.7ms 能通过严格比较，旧报告用 :.0f
-        印成「800ms (SLO: 799.7ms)」——数字明显超过上限却被写成通过；ITL 同理
-        （44.96ms 印成 45ms 对 45.0ms 上限）。两行现与公式和越线告警同用
-        format_number，能看出来 799.6 < 799.7、44.96 < 45。
+        estimated_p95_ttft=799.6ms against SLO=799.7ms passes the strict
+        comparison, but the old report printed "800ms (SLO: 799.7ms)" via :.0f —
+        a number clearly above the limit labeled as passing; same for ITL
+        (44.96ms printed as 45ms against a 45.0ms limit). Both lines now use
+        format_number like the formula and the breach warnings, so
+        799.6 < 799.7 and 44.96 < 45 are visible.
         """
         slo = SloConfig(
             objective=SloObjective(primary="minimize_hourly_cost"),
@@ -394,7 +416,7 @@ class TestPlanReporter:
         assert "P95 ITL: 45ms" not in report
 
     def test_declared_end_to_end_budget_violation_flagged(self):
-        """回归: 显式声明的 p99_e2e_ms 被方案超出时必须告警，而不是沉默."""
+        """Regression: an explicitly declared p99_e2e_ms exceeded by the plan must be flagged, not passed over silently."""
         slo = SloConfig(
             objective=SloObjective(primary="minimize_hourly_cost"),
             constraints=SloConstraints(p95_ttft_ms=800, p95_itl_ms=45, p99_e2e_ms=8000),
@@ -405,12 +427,13 @@ class TestPlanReporter:
         assert "only enforces P95 TTFT and P95 ITL" in report
 
     def test_declared_end_to_end_budget_violation_keeps_precision(self):
-        """回归: 越过 P99 预算的估算值不得被 :.0f 舍入回阈值本身.
+        """Regression: an estimate crossing the P99 budget must not be rounded back to the budget itself.
 
-        e2e=12285.3995ms、预算 12285.2ms 时旧告警写「12285ms > p99_e2e_ms =
-        12285.2ms」——读者看到的数字明明小于预算却被告知超额。现在越线行用
-        format_number 保留小数，能看出 12285.4 > 12285.2；整数值 12285 仍保
-        持简洁（既有 8000.0ms 对照不受影响）。
+        e2e=12285.3995ms against budget 12285.2ms: the old warning printed
+        "12285ms > p99_e2e_ms = 12285.2ms" — readers see a number smaller than the
+        budget yet are told it is exceeded. The breach line now uses
+        format_number and keeps decimals, showing 12285.4 > 12285.2; an integer
+        value 12285 stays terse (the existing 8000.0ms comparison is unaffected).
         """
         slo = SloConfig(
             objective=SloObjective(primary="minimize_hourly_cost"),
@@ -423,11 +446,11 @@ class TestPlanReporter:
         assert "12285ms > p99_e2e_ms" not in report
 
     def test_declared_end_to_end_budget_beats_rounding_to_budget(self):
-        """回归: 刚越线且两位小数会舍入成预算的估算值仍须看出越线.
+        """Regression: an estimate that just crosses the line and rounds to the budget must still read as a breach.
 
-        10.004 + 10.0 × 799 = 8000.004ms，对 8000ms 预算明确越线；旧实现只按
-        两位小数打印估算值（8000ms），与预算 8000.0ms 并排成了
-        「8000ms > p99_e2e_ms = 8000.0ms」。
+        10.004 + 10.0 × 799 = 8000.004ms clearly exceeds the 8000ms budget; the old
+        implementation printed only the two-decimal estimate (8000ms), which
+        lined up with the budget 8000.0ms as "8000ms > p99_e2e_ms = 8000.0ms".
         """
         slo = SloConfig(
             objective=SloObjective(primary="minimize_hourly_cost"),
@@ -441,12 +464,12 @@ class TestPlanReporter:
         assert "8000ms > p99_e2e_ms" not in report
 
     def test_declared_end_to_end_budget_float_error_boundary_not_flagged(self):
-        """回归: 估算 P99 端到端延迟落在预算浮点误差带内时不得告警.
+        """Regression: an estimate within the budget's float error band must not be flagged.
 
-        300 + 15.000000000000002 × 799 = 12285.000000000002，报告按
-        format_number 打印为 12285ms；旧实现严格 ``>`` 会对预算 12285 输出
-        「12285ms > p99_e2e_ms = 12285.0ms」自相矛盾的超额告警。明确越线
-        （ITL=15.0001 → 12285.0799ms）仍须告警。
+        300 + 15.000000000000002 × 799 = 12285.000000000002, printed as 12285ms by
+        format_number; the old strict ``>`` would emit the self-contradictory
+        warning "12285ms > p99_e2e_ms = 12285.0ms" against a budget of 12285. A
+        genuine breach (ITL=15.0001 → 12285.0799ms) must still warn.
         """
         budget = 12285.0
         slo = SloConfig(
@@ -467,12 +490,14 @@ class TestPlanReporter:
         assert "12285.08ms > p99_e2e_ms = 12285.0ms" in ctrl_report
 
     def test_p99_warning_drops_add_replicas_when_pool_is_full(self):
-        """回归: 方案吃满池容量时，不能还建议「加副本」.
+        """Regression: when the plan fills the pool capacity, "add replicas" cannot be advised.
 
-        推荐方案 replicas=2 × TP4 = 8 张卡，而池容量正是 8：同一份报告上面写着
-        `Total GPUs: 8`、`GPU Pool Capacity: 8 GPUs`，下面却建议「add replicas
-        / a faster pool」——池里一张余卡都没有，照做只能先去扩池。这类建议必须
-        先算额度，剩不下一个副本就直说要先抬额度。
+        The recommended plan is replicas=2 × TP4 = 8 GPUs and the pool capacity
+        is exactly 8: the same report shows `Total GPUs: 8` and `GPU Pool
+        Capacity: 8 GPUs` at the top while advising "add replicas / a faster
+        pool" below — not a single spare card remains in the pool, so acting on
+        it only leads to expanding the pool first. Such advice must be sized
+        against the allowance, and when not even one replica fits, say so.
         """
         slo = SloConfig(
             objective=SloObjective(primary="minimize_hourly_cost"),
@@ -484,7 +509,7 @@ class TestPlanReporter:
         assert "Either add replicas" not in report
 
     def test_p99_warning_drops_add_replicas_when_gpu_budget_is_full(self):
-        """回归: 吃满 maximum_gpu_count（池更大也没用）时同样不许说「加副本」."""
+        """Regression: when maximum_gpu_count is exhausted (the pool being larger does not help), "add replicas" is equally out of reach."""
         slo = SloConfig(
             objective=SloObjective(primary="minimize_hourly_cost"),
             constraints=SloConstraints(
@@ -499,7 +524,7 @@ class TestPlanReporter:
         assert "Either add replicas" not in report
 
     def test_p99_warning_keeps_add_replicas_when_a_replica_fits(self):
-        """对照: 还剩得下一个副本时保留「加副本或换更快的池」，不得误报额度用尽."""
+        """Control: when one more replica fits, keep "add replicas / a faster pool"; do not misreport the allowance as exhausted."""
         slo = SloConfig(
             objective=SloObjective(primary="minimize_hourly_cost"),
             constraints=SloConstraints(p95_ttft_ms=800, p95_itl_ms=45, p99_e2e_ms=8000),
@@ -509,7 +534,7 @@ class TestPlanReporter:
         assert "remain under" not in report
 
     def test_declared_end_to_end_budget_met_has_no_warning(self):
-        """对照: 声明的预算够宽时只给估计值，不得刷出警告."""
+        """Control: when the declared budget is wide enough, only the estimate is printed, no warning."""
         slo = SloConfig(
             objective=SloObjective(primary="minimize_hourly_cost"),
             constraints=SloConstraints(
@@ -522,11 +547,13 @@ class TestPlanReporter:
         assert "P95 ITL × (P99 output tokens - 1)" in report
 
     def test_fractional_token_percentiles_keep_precision(self):
-        """回归: token 百分位是线性插值小数，摘要与公式操作数曾各自取整.
+        """Regression: token percentiles are linear-interpolated decimals; the summary and the formula operands used to round separately.
 
-        P99 输出 3943.1 在 Workload Summary 里印成 3943，公式却写 3942.1 + 1；
-        读者按顶部数字复算会差 0.1 token（长输出时 ITL 乘积放大约 1.6ms）。
-        现所有百分位、E2E 公式操作数与未验证假设说明统一用 format_number。
+        P99 output 3943.1 was printed as 3943 in Workload Summary while the
+        formula wrote 3942.1 + 1; recomputing from the top number is off by
+        0.1 token (the ITL product amplifies that to about 1.6ms on long
+        outputs). All percentiles, E2E formula operands and the unverified
+        assumption notes now go through format_number.
         """
         workload = _workload()
         workload.input_tokens_p50 = 2000.25
@@ -541,49 +568,50 @@ class TestPlanReporter:
         assert "× 799.5)" in report
         assert "(800.5 tokens)" in report
         assert "× 800)" not in report
-        # 对照：整数值仍简写为整数，不强行补 .0
+        # Control: integer values still print as integers, no forced ".0"
         assert "P50=2000.0" not in report
 
     def test_format_number_never_prints_negative_zero(self):
-        """回归: format_number(-0.0 / -0.001) 曾输出 ``-0``，format_percent
-        随之输出 ``-0%``；舍入到两位后就是 0，不应展示成负零."""
+        """Regression: format_number(-0.0 / -0.001) used to print ``-0``, and format_percent followed with ``-0%``; rounded to two decimals it is 0 and must not display as negative zero."""
         from autopilot.formatting import format_number, format_percent
 
         assert format_number(-0.0) == "0"
         assert format_number(-0.001) == "0"
         assert format_percent(-0.0) == "0%"
         assert format_percent(-0.00001) == "0%"
-        # 负控: 真正保留两位后非零的负数仍带负号
+        # Negative control: negative numbers that remain nonzero after two decimals keep the sign
         assert format_number(-0.006) == "-0.01"
         assert format_percent(-0.05) == "-5%"
         assert format_number(0.004) == "0"
 
     def test_format_reference_disambiguates_threshold_collision(self):
-        """回归: 仅两位小数仍会与阈值撞显示时，按需增加小数位区分."""
+        """Regression: two decimals alone can still collide with the threshold on display; decimals are added on demand to disambiguate."""
         from autopilot.formatting import format_number, format_percent
 
         assert format_percent(0.05004, reference=0.05) == "5.004%"
         assert format_number(8000.004, reference=8000.0) == "8000.004"
-        # 负控: 已有精度足够区分时保持一致，不强行加长
+        # Negative control: when the existing precision already distinguishes, keep it consistent, do not force extra digits
         assert format_percent(0.6, reference=0.05) == "60%"
         assert format_number(12285.3995, reference=12285.2) == "12285.4"
-        # 值恰等于参照值时立即返回，不陷入补精度循环
+        # When the value equals the reference, return immediately instead of falling into a precision-padding loop
         assert format_percent(0.05, reference=0.05) == "5%"
         assert format_number(8000.0, reference=8000.0) == "8000"
 
     def test_unverified_assumptions_disclose_end_to_end_is_derived(self):
-        """验证: 假设清单写明端到端是推算值，且 p99_e2e_ms 不参与候选过滤."""
+        """Verify: the assumptions list states that the end-to-end figure is derived and that p99_e2e_ms never filters candidates."""
         report = self._render(_plan())
         section = report.split("## Unverified Assumptions")[1].split("\n## ")[0]
         assert "End-to-end latency is derived, not measured" in section
         assert "p99_e2e_ms in slo.yaml is never used to reject candidates" in section
 
     def test_assumed_constraints_disclosed_when_slo_omits_fields(self):
-        """回归: slo.yaml 漏写的约束取了内置默认值，报告必须点名而不是伪装成声明值.
+        """Regression: constraints missing from slo.yaml took built-in defaults, and the report must name them instead of passing them off as declared values.
 
-        ``_slo()`` 只声明 TTFT/ITL，其余四项走内置默认。报告若一律写
-        ``SLO: ... max GPU count 16``，读者会当成自己写的目标：真实 SLO 更宽松时
-        方案被过度预留，更严格时推荐方案不达标而报告仍在自夸「已满足」。
+        ``_slo()`` declares only TTFT/ITL; the other four items fall back to
+        built-in defaults. If the report always writes ``SLO: ... max GPU count
+        16``, readers take that as their own declared target: when the real SLO
+        is looser the plan is over-provisioned; when it is stricter the
+        recommended plan misses the SLO while the report still claims "met".
         """
         report = self._render(_plan())
         assumed_lines = [
@@ -602,7 +630,7 @@ class TestPlanReporter:
         assert "can violate it" in section
 
     def test_fully_declared_slo_has_no_assumed_constraints_line(self):
-        """对照: 六项约束都写在 slo.yaml 里时不产生「内置默认」提示."""
+        """Control: with all six constraints declared in slo.yaml, no built-in-default note."""
         slo = SloConfig(
             objective=SloObjective(primary="minimize_hourly_cost"),
             constraints=SloConstraints(
@@ -619,11 +647,13 @@ class TestPlanReporter:
         assert "fall back to built-in defaults" not in report
 
     def test_unverified_assumptions_disclose_backend_version_floor(self):
-        """回归: backends.yaml 的 version 只是声明，AutoPilot 从不校验实际版本.
+        """Regression: the version field in backends.yaml is only a declaration; AutoPilot never verifies the actual version.
 
-        此前该字段只有输入、没有任何产物痕迹：运维写 version: ">=0.6.0" 后，
-        report 里一个字都没有，会以为版本已被检查（而 prefix cache / chunked
-        prefill 的能力正建立在版本之上）。现在按方案实际用到的后端逐个披露。
+        Previously this field was input-only with no artifact trace: after
+        writing version: ">=0.6.0", the report said nothing, and operators
+        believed the version was checked (while prefix cache / chunked prefill
+        capabilities are built on it). It is now disclosed per backend the plan
+        actually uses.
         """
         report = self._render(_plan())
         section = report.split("## Unverified Assumptions")[1].split("\n## ")[0]
@@ -631,7 +661,7 @@ class TestPlanReporter:
         assert "declared, not verified" in section
 
     def test_backend_version_floor_omitted_when_not_declared(self):
-        """对照: 未声明版本时不凭空编造一条「>=0.1.0」的假设."""
+        """Control: with no declared version, the assumptions list does not invent a ">=0.1.0" entry."""
         backends = BackendsConfig.from_dict(
             {
                 "backends": {
@@ -651,24 +681,22 @@ class TestPlanReporter:
         assert "Backend version floors" not in section
 
     def test_no_alternatives_explained(self):
-        """回归: 只有推荐方案时旧报告只渲染一张表头，读者无法区分
-        「其余候选都被硬约束淘汰」与「报告生成出错/数据缺失」。
+        """Regression: with only the recommended plan, the old report rendered a bare table header; readers could not distinguish "all other candidates were eliminated by hard constraints" from "report generation failed / data missing".
         """
         report = self._render(_plan())
         assert "| # | GPU Pool" not in report
-        assert "除推荐方案外没有其他可行方案" in report
+        assert "No other feasible plan exists besides the recommended one" in report
 
     def test_alternatives_table_rendered_when_present(self):
-        """对照: 有备选时仍输出表格，且不出现「没有其他可行方案」的说明."""
+        """Control: with alternatives, the table is still rendered and the "no other feasible plan" note is absent."""
         report = self._render(
             _plan(), alts=[_plan(gpu_pool="l40s", estimated_hourly_cost=12.0)]
         )
         assert "| 1 | l40s" in report
-        assert "除推荐方案外没有其他可行方案" not in report
+        assert "No other feasible plan exists besides the recommended one" not in report
 
     def test_prefix_coverage_shown(self):
-        """回归: 报告须同时给出 prefix 覆盖率，否则「复用率 50% 却关闭
-        Prefix Cache」会让读者困惑（真正瓶颈是覆盖率）。
+        """Regression: the report must give the prefix coverage rate, otherwise "50% reuse rate yet Prefix Cache disabled" confuses readers (the real bottleneck is the coverage rate).
         """
         workload = WorkloadSummary(
             input_tokens_p50=1000,
@@ -700,20 +728,22 @@ class TestPlanReporter:
         assert "Prefill Chunk Size" not in report
 
     def test_rps_span_unknown_disclosed(self):
-        """回归: 观测跨度为 0 时报告必须声明 RPS 是假设值而非实测.
+        """Regression: with a zero observation span, the report must state that RPS is an assumed value, not a measured one.
 
-        workload 只有同时间戳记录（或单条记录）时，avg_rps 退化为「记录数 / 1 秒」。
-        报告此前直接写 "Average RPS: 10.00"，读者会把它当实测吞吐，按此采购时会
-        高估容量；真实跨度更长时甚至会被「无可行方案」误导。
+        When the workload only has same-timestamp records (or a single record),
+        avg_rps degrades to "record count / 1 second". The report previously
+        wrote "Average RPS: 10.00" directly, so readers treated it as measured
+        throughput; provisioning by it overstates capacity, and with a longer
+        real span it can even be misled by "no feasible plan".
         """
         workload = _workload().model_copy(update={"rps_span_unknown": True})
         report = self._render(_plan(), workload=workload)
         assert "**RPS basis is assumed, not measured**" in report
-        # 必须给出可执行的补救动作，而不只是承认不确定
+        # An actionable remediation must be given, not just an admission of uncertainty
         assert "re-export the trace with real per-request timestamps" in report
 
     def test_plan_report_low_rate_time_pattern_valley_not_rounded_to_zero(self):
-        """回归: 低速率时间模式下非零谷值 1/300 RPS 不得印成 valley=0.00 RPS."""
+        """Regression: the nonzero valley value 1/300 RPS in a low-rate time pattern must not print as valley=0.00 RPS."""
         workload = _workload().model_copy(
             update={
                 "avg_rps": 0.005,
@@ -728,20 +758,20 @@ class TestPlanReporter:
         assert "valley=0.00 RPS" not in report
 
     def test_plan_report_low_measured_rps_not_rounded_to_zero(self):
-        """回归: 低速率实测 trace 不得把均值/峰值印成 0.00 RPS."""
+        """Regression: a low-rate measured trace must not print mean/peak as 0.00 RPS."""
         workload = _workload().model_copy(
             update={"avg_rps": 0.003, "peak_rps": 0.004}
         )
         report = self._render(_plan(), workload=workload)
         assert "- Average RPS: 0.003, Peak RPS: 0.004" in report
         assert "0.00, Peak RPS: 0.00" not in report
-        # 对照: 正常速率仍保留两位小数格式
+        # Control: normal rates still keep the two-decimal format
         assert "Average RPS: 10.00, Peak RPS: 15.00" in self._render(
             _plan(), workload=_workload()
         )
 
     def test_reconcile_report_low_request_rate_not_rounded_to_zero(self):
-        """回归: reconcile 观测请求率 0.003/0.004 不得印成 avg=0.00, max=0.00."""
+        """Regression: the observed request rate 0.003/0.004 in reconcile must not print as avg=0.00, max=0.00."""
         result = ReconcileResult(
             actions=[],
             analysis_summary={
@@ -755,7 +785,7 @@ class TestPlanReporter:
         assert "avg=0.00, max=0.00" not in report
 
     def test_rps_basis_note_absent_when_span_measured(self):
-        """对照: 有正跨度的正常 trace 不得出现该声明（否则告警失去意义）."""
+        """Control: a normal trace with a positive span must not carry that disclosure (otherwise the warning loses its meaning)."""
         report = self._render(_plan(), workload=_workload())
         assert "RPS basis is assumed" not in report
 
@@ -766,16 +796,16 @@ class TestPlanReporter:
         assert "Medium confidence" in self._render(_plan(confidence=0.6))
 
     def test_interpolated_confidence_includes_latency_caveat(self):
-        """回归: 同卡插值的置信度正好是 0.7，此前 `< 0.7` 把它排除在
-        Unverified Assumptions 的「插值/跨卡/默认画像延迟估算可能有偏差」
-        声明之外，与 Confidence 一节的「Profile interpolated」自相矛盾。"""
+        """Regression: interpolated confidence is exactly 0.7, and the old `< 0.7` check excluded it from
+        the Unverified Assumptions disclosure "interpolated/scaled/default profile latency estimates may be
+        off", contradicting the Confidence section's "Profile interpolated"."""
         caveat = "Latency estimates are based on interpolated"
         for confidence in (0.7, 0.75, 0.6):
             section = self._render(_plan(confidence=confidence)).split(
                 "## Unverified Assumptions"
             )[1].split("\n## ")[0]
             assert caveat in section, confidence
-        # 负控: 精确匹配画像（>= 0.8）不应出现该声明
+        # Negative control: exactly-matched profiles (>= 0.8) must not carry the disclosure
         exact_section = self._render(_plan(confidence=1.0)).split(
             "## Unverified Assumptions"
         )[1].split("\n## ")[0]
@@ -786,11 +816,13 @@ class TestPlanReporter:
         assert caveat not in boundary_section
 
     def test_confidence_scaled_names_cross_gpu_provenance(self):
-        """回归: 0.5（跨 GPU 缩放）不能说成「本卡插值」.
+        """Regression: 0.5 (scaled across GPU types) must not be described as "interpolated on this GPU".
 
-        0.7 = 同 GPU 不同 TP 插值/缩放；0.5 = 拿别的 GPU 的实测值 ×0.8 惩罚。
-        此前两者共用「interpolated from similar configurations」，读者会误以为
-        数字来自同款 GPU 的实测插值，从而低估跨卡外推的风险。
+        0.7 = interpolation/scaling across TPs on the same GPU; 0.5 = taking
+        another GPU's measured values times a 0.8 penalty. Both previously
+        shared the wording "interpolated from similar configurations", making
+        readers think the numbers came from same-GPU measured interpolation and
+        underestimating the risk of cross-GPU extrapolation.
         """
         scaled = self._render(_plan(confidence=0.5))
         assert "scaled from a different GPU type" in scaled
@@ -815,8 +847,7 @@ class TestPlanReporter:
         assert "lower cost" in report
 
     def test_alternatives_table_distinguishes_kv_dtype(self):
-        """回归: 两个备选仅 kv_cache_dtype 不同（fp8 vs auto）时，表格须能区分，
-        否则两行渲染完全一致，用户无法分辨差异。
+        """Regression: when two alternatives differ only in kv_cache_dtype (fp8 vs auto), the table must distinguish them, otherwise the two rows render identically and the user cannot tell the difference.
         """
         fp8 = _plan(kv_cache_dtype="fp8")
         auto = _plan(kv_cache_dtype="auto")
@@ -826,20 +857,19 @@ class TestPlanReporter:
         assert "| auto(→bf16) |" in report
 
     def test_alternatives_auto_kv_resolved_to_weight_precision(self):
-        """回归: 备选行 KV dtype 为 auto 时须标注按权重精度解析后的实际 dtype，
-        否则运维无法从备选表看出实际显存占用口径。
+        """Regression: when the KV dtype is auto, the row must annotate the dtype resolved from the weight precision, otherwise operators cannot read the actual memory footprint off the alternatives table.
         """
         report = self._render(_plan(), alts=[_plan()])
         assert "auto(→bf16)" in report
 
     def test_alternatives_explicit_kv_dtype_not_annotated(self):
-        """显式 dtype（如 fp8）不追加解析标注。"""
+        """An explicit dtype (e.g. fp8) gets no resolved-dtype annotation."""
         report = self._render(_plan(), alts=[_plan(kv_cache_dtype="fp8")])
         assert "| fp8 |" in report
         assert "auto(" not in report
 
     def test_alternatives_auto_kv_int4_precision(self):
-        """int4 权重下 auto 解析为 int4 KV（0.5 字节/元素），标注须跟随。"""
+        """With int4 weights, auto resolves to int4 KV (0.5 bytes/element); the annotation must follow."""
         report = self._render(_plan(), alts=[_plan(precision="int4")])
         assert "auto(→int4)" in report
 
@@ -858,10 +888,11 @@ class TestPlanReporter:
         assert _describe_tradeoff(rec, same) == "similar profile"
 
     def test_describe_tradeoff_ttft_only_differs_is_not_latency_claim(self):
-        """回归: 只有 TTFT 有差异、ITL 相同时不得概括成 higher/lower latency.
+        """Regression: when only TTFT differs and ITL is identical, it must not be summarized as higher/lower latency.
 
-        「latency」这个词让读者以为端到端解码也更快/更慢，而证据只有首 token
-        一项。ITL 持平时必须只写 higher/lower TTFT。
+        The word "latency" makes readers believe end-to-end decoding is
+        faster/slower too, while the evidence covers only the first token.
+        With ITL unchanged, it must say only higher/lower TTFT.
         """
         rec = _plan(replicas=2, estimated_p95_ttft_ms=300.0, estimated_p95_itl_ms=20.0)
         higher_ttft = _plan(
@@ -875,17 +906,19 @@ class TestPlanReporter:
         )
 
     def test_describe_tradeoff_less_headroom(self):
-        """回归: 备选 headroom 更低且成本/延迟持平时不得误写 similar profile。"""
+        """Regression: when the alternative's headroom is lower while cost/latency are equal, it must not be miswritten as "similar profile"."""
         rec = _plan(replicas=2, estimated_capacity_headroom=0.4)
         worse = _plan(replicas=2, estimated_capacity_headroom=0.2)
         assert _describe_tradeoff(rec, worse) == "less headroom"
 
     def test_describe_tradeoff_mixed_latency_directions(self):
-        """回归: TTFT 更低但 ITL 更高时不得一笔带过写成 lower latency.
+        """Regression: when TTFT is lower but ITL is higher, it must not be glossed over as "lower latency".
 
-        备选 batch 上限更大的典型形态就是「TTFT 更低（排队波次更少）但 ITL 更高
-        （单批更大）」：旧实现只比较 TTFT，备选表会写 lower latency，与备选逐
-        token 更慢的事实相反——读者按这句话选型会直接损害解码 SLO。
+        The typical shape of an alternative with a larger batch limit is
+        "lower TTFT (fewer queueing waves) but higher ITL (larger batches)":
+        the old implementation compared TTFT only, so the alternatives table
+        said "lower latency" — the opposite of the fact that decoding is slower
+        per token; choosing by that line directly harms the decode SLO.
         """
         rec = _plan(
             replicas=2, estimated_p95_ttft_ms=400.0, estimated_p95_itl_ms=15.0
@@ -899,13 +932,13 @@ class TestPlanReporter:
         assert _describe_tradeoff(mixed, rec) == "higher TTFT, lower ITL"
 
     def test_describe_tradeoff_itl_only_direction(self):
-        """对照: TTFT 相同、ITL 单独更差时也要写 higher ITL，而非沉默。"""
+        """Control: when TTFT is identical and only ITL is worse, it must say higher ITL, not stay silent."""
         rec = _plan(replicas=2, estimated_p95_itl_ms=15.0)
         worse_itl = _plan(replicas=2, estimated_p95_itl_ms=45.0)
         assert _describe_tradeoff(rec, worse_itl) == "higher ITL"
 
     def test_describe_tradeoff_same_direction_latency(self):
-        """对照: TTFT 与 ITL 同向时仍用概括词 lower/higher latency。"""
+        """Control: when TTFT and ITL move the same direction, keep the summary word lower/higher latency."""
         rec = _plan(
             replicas=2, estimated_p95_ttft_ms=400.0, estimated_p95_itl_ms=30.0
         )
@@ -916,14 +949,15 @@ class TestPlanReporter:
 
 
 class TestReconcileReporter:
-    """Reconcile 报告生成."""
+    """Reconcile report generation."""
 
     def test_current_deployment_shows_pp_and_pool_capacity(self):
-        """回归: Current Deployment 必须给出 PP 与池容量，否则无法核算总卡数/扩容上限.
+        """Regression: Current Deployment must give PP and pool capacity, otherwise the total GPU count / scale-out ceiling cannot be accounted for.
 
-        总卡数 = replicas × TP × PP，而 scale_replicas 的上限取「GPU 预算 / 池容量」
-        较小者。此前只列 Replicas 与 TP：读者算不出当前占用，也无法判断扩容建议在
-        池里是否放得下。
+        Total GPUs = replicas × TP × PP, and the scale_replicas ceiling is the
+        smaller of "GPU budget / pool capacity". Previously only Replicas and
+        TP were listed: readers could neither compute the current footprint
+        nor tell whether a suggested scale-up fits in the pool.
         """
         result = ReconcileResult(
             actions=[],
@@ -944,7 +978,7 @@ class TestReconcileReporter:
         assert "- GPU Pool Capacity: 8 GPUs" in report
 
     def test_current_deployment_omits_capacity_for_legacy_plan(self):
-        """对照: 旧产物没有 gpu_pool_capacity 时不得凭空写出容量行."""
+        """Control: legacy artifacts without gpu_pool_capacity must not invent a capacity line."""
         result = ReconcileResult(
             actions=[],
             analysis_summary={"status": "analyzed", "windows": 3},
@@ -955,7 +989,7 @@ class TestReconcileReporter:
         assert "- PP: 1" in report
 
     def test_no_data(self):
-        """回归: 无 telemetry 数据时不应声称「在可接受范围内」（零证据结论）."""
+        """Regression: with no telemetry data, the report must not claim "within acceptable parameters" (a conclusion drawn from zero evidence)."""
         result = ReconcileResult(actions=[], analysis_summary={"status": "no_data"})
         report = generate_reconcile_report(result)
         assert "No telemetry data available" in report
@@ -963,7 +997,7 @@ class TestReconcileReporter:
         assert "within acceptable parameters" not in report
 
     def test_no_action_healthy_analysis(self):
-        """对照: 有正常分析且无操作时才提示部署在可接受范围内."""
+        """Control: only with a normal analysis and no operations is the deployment described as within acceptable parameters."""
         result = ReconcileResult(
             actions=[], analysis_summary={"status": "analyzed", "windows": 5}
         )
@@ -972,13 +1006,14 @@ class TestReconcileReporter:
         assert "Insufficient data" not in report
 
     def test_load_beyond_plan_suppresses_healthy_verdict(self):
-        """回归: 观测负载远超规划假设时，报告不得同时给出「在可接受范围内」.
+        """Regression: when the observed load far exceeds the planning assumption, the report must not also say "within acceptable parameters".
 
-        plan 的副本数/容量余量/延迟估算全部来自 traffic.jsonl 的速率。此前
-        scenario_2 的报告第一段就写着「telemetry 峰值 5.50 req/s，而 plan 是按
-        0.18 req/s 规划的（30 倍）」，末尾却照旧输出
-        「No action needed. Current deployment is within acceptable parameters.」
-        ——把「输入过期」说成了「已经调好」。
+        The plan's replica count / capacity headroom / latency estimates all
+        derive from traffic.jsonl's rates. Previously scenario_2's report
+        opened with "telemetry peaks at 5.50 req/s while the plan is sized for
+        0.18 req/s (30×)", and the tail still printed
+        "No action needed. Current deployment is within acceptable parameters."
+        — restating "stale input" as "already tuned".
         """
         result = ReconcileResult(
             actions=[],
@@ -1000,7 +1035,7 @@ class TestReconcileReporter:
         assert "within acceptable parameters" not in report
 
     def test_pending_low_util_deferred_for_scaling_states_reason(self):
-        """回归: 同轮有扩容信号时，报告应说明缩容未提出而非含糊称未缩容."""
+        """Regression: when a scale-up-direction signal exists in the same cycle, the report must say why scale-down was not proposed rather than vaguely claiming none was made."""
         result = ReconcileResult(
             actions=[],
             analysis_summary={
@@ -1015,8 +1050,8 @@ class TestReconcileReporter:
         assert "not a statement that the deployment is healthy" in report
 
     def test_load_beyond_plan_ratio_keeps_decimal_precision(self):
-        """回归: ratio 2.4 用 ``:.0f`` 会被印成「2× more」，与紧邻的
-        1.20 req/s / 0.50 req/s 对不上，也抹掉了刚越过 2 倍的量级信息。
+        """Regression: ratio 2.4 printed via ``:.0f`` would read "2× more", mismatching the adjacent
+        1.20 req/s / 0.50 req/s and erasing the just-crossed-2x magnitude information.
         """
         result = ReconcileResult(
             actions=[],
@@ -1036,7 +1071,7 @@ class TestReconcileReporter:
         assert "out of date (2.4× the planned peak)" in report
 
     def test_load_beyond_plan_low_rates_do_not_round_to_zero(self):
-        """回归: 低速率下 0.004/0.002 用 ``:.2f`` 并排印成 0.00 vs 0.00 却称 2 倍."""
+        """Regression: with low rates, 0.004/0.002 printed via ``:.2f`` side by side as 0.00 vs 0.00 while claiming 2x."""
         result = ReconcileResult(
             actions=[],
             analysis_summary={
@@ -1058,7 +1093,7 @@ class TestReconcileReporter:
         assert "0.00 req/s" not in report
 
     def test_historical_oom_not_reported_as_healthy(self):
-        """回归: OOM 只发生在旧窗口时，报告须说明时间且不得称「在可接受范围内」."""
+        """Regression: when OOMs happened only in older windows, the report must state the timing and must not claim "within acceptable parameters"."""
         result = ReconcileResult(
             actions=[],
             analysis_summary={
@@ -1084,7 +1119,7 @@ class TestReconcileReporter:
         assert "within acceptable parameters" not in report
 
     def test_latest_window_error_spike_suppresses_healthy_verdict(self):
-        """回归: 最新窗口错误率越线、均值未越线时，报告不得称「在可接受范围内」."""
+        """Regression: when the latest window's error rate crosses the line but the average does not, the report must not claim "within acceptable parameters"."""
         result = ReconcileResult(
             actions=[],
             analysis_summary={
@@ -1106,10 +1141,12 @@ class TestReconcileReporter:
         assert "within acceptable parameters" not in report
 
     def test_latest_error_spike_just_above_threshold_keeps_precision(self):
-        """回归: 5.04% 不能四舍五入成「5%, above the 5% threshold」.
+        """Regression: 5.04% must not be rounded into "5%, above the 5% threshold".
 
-        观测错误率略高于 5% 阈值时，旧输出用 ``:.0%`` 把最新值与阈值都压成
-        ``5%``，同一句里「5% 高于 5% 阈值」自相矛盾；均值也可能被压成阈值本身。
+        When the observed error rate is just above the 5% threshold, the old
+        output pressed both the latest value and the threshold into ``5%``
+        via :.0%, so the same sentence read "5% is above the 5% threshold" —
+        self-contradictory; the average could be pressed to the threshold too.
         """
         result = ReconcileResult(
             actions=[],
@@ -1131,7 +1168,7 @@ class TestReconcileReporter:
         assert "5%, above the 5%" not in report
 
     def test_latest_error_spike_two_decimal_collision_keeps_precision(self):
-        """回归: 错误率 5.004% 对 5% 阈值曾被两位小数压成「5% 超过 5%」."""
+        """Regression: error rate 5.004% against a 5% threshold was previously compressed into "5% over 5%" by two decimals."""
         result = ReconcileResult(
             actions=[],
             analysis_summary={
@@ -1151,11 +1188,14 @@ class TestReconcileReporter:
         assert "(5%, above the 5% health threshold)" not in report
 
     def test_elevated_error_average_above_threshold_keeps_precision(self):
-        """回归: 均值 5.0004% 略高于 5% 阈值时，不得印成「Elevated (5%)」.
+        """Regression: when the mean 5.0004% is just above the 5% threshold, it must not print as "Elevated (5%)".
 
-        阈值比较已容忍浮点误差，但报告仍用默认两位小数展示均值：5.0004% 被
-        舍入成 5%。文案一边把 5% 标成偏高，一边它正好等于 5% 健康阈值，读者
-        无法判断究竟越线还是持平。现以阈值为参考按需保留精度。
+        The threshold comparison already tolerates float error, but the report
+        still displayed the mean with the default two decimals: 5.0004% was
+        rounded to 5%. The text called 5% elevated while it exactly equals the
+        5% health threshold, leaving readers unable to tell whether it is a
+        violation or a tie. It now keeps precision as needed against the
+        threshold.
         """
         result = ReconcileResult(
             actions=[],
@@ -1171,11 +1211,13 @@ class TestReconcileReporter:
         assert "Elevated error rate (5%)." not in report
 
     def test_latest_error_spike_average_below_threshold_keeps_precision(self):
-        """回归: 均值 4.99996% 低于 5% 阈值时，不得印成「stays at 5%」.
+        """Regression: when the mean 4.99996% is below the 5% threshold, it must not print as "stays at 5%".
 
-        rising 文案用「均值仅」强调均值尚未越线；若均值 4.99996% 被舍入为 5%，
-        同一句就出现「stays at 5%」与「5% health threshold」的持平矛盾，误导为
-        均值已越线。现以阈值为参考显示 4.99996%。
+        The rising wording says "the mean is only" to stress that the mean has
+        not crossed the line; if 4.99996% was rounded to 5%, the same sentence
+        would pair "stays at 5%" with "5% health threshold" — a tie contradiction
+        implying the mean had crossed. It now displays 4.99996% against the
+        threshold as the reference.
         """
         result = ReconcileResult(
             actions=[],
@@ -1196,11 +1238,13 @@ class TestReconcileReporter:
         assert "20-window average stays at 5%" not in report
 
     def test_remaining_report_percentages_keep_precision(self):
-        """回归: 报告其余比例展示也曾用 :.0% / :.1% 截断小数.
+        """Regression: the remaining percentage displays in the report also used :.0% / :.1% truncation.
 
-        GPU/KV 原始指标、Elevated error rate（5.04% 曾印成 5.0%）、KV 无手段
-        与上升（90.04% 曾印成 90%）、缩容被 KV 压制、容量余量塌陷都可能把
-        刚越线的数值舍入成阈值本身；现统一走 format_percent。
+        Raw GPU/KV metrics, Elevated error rate (5.04% printed as 5.0%), KV
+        unactionable and rising (90.04% printed as 90%), scale-down blocked by
+        KV and capacity-headroom collapse could all round a just-crossed
+        value into the threshold itself; they now all go through
+        format_percent.
         """
         result = ReconcileResult(
             actions=[],
@@ -1247,13 +1291,15 @@ class TestReconcileReporter:
         assert "would leave 20.04% (minimum 20.04%)" in report
 
     def test_load_beyond_plan_with_action_does_not_deny_change(self):
-        """回归: 同周期已有动作时，报告不得再说「没有任何配置变更是合理的」.
+        """Regression: when actions exist in the same cycle, the report must not also say "no configuration change is justified".
 
-        实测：scenario_1 plan（按 0.50 req/s 规划）+ 峰值 21 req/s 且 TTFT 连续
-        违反 6 窗，报告一边列着 `adjust_max_num_seqs 64 -> 38`，一边在 Unresolved
-        Signals 里写「No configuration change is justified by this telemetry」——
-        同屏自相矛盾。动作本身确实救不了「plan 输入过期」，但措辞必须改成
-        「动作建立在过期基线上，不构成重新选型」。
+        Measured: scenario_1 plan (sized for 0.50 req/s) with a 21 req/s peak and
+        TTFT violated for 6 consecutive windows listed `adjust_max_num_seqs
+        64 -> 38` while Unresolved Signals read "No configuration change is
+        justified by this telemetry" — self-contradictory on one screen. The
+        action indeed cannot fix "plan input out of date", but the wording must
+        become "the action is computed on the stale baseline and is not a
+        re-sizing".
         """
         result = ReconcileResult(
             actions=[
@@ -1285,7 +1331,7 @@ class TestReconcileReporter:
         assert "within acceptable parameters" not in report
 
     def test_load_beyond_plan_does_not_duplicate_other_notes(self):
-        """对照: 负载超规划与错误率偏高是两件事，须逐条输出而非互相替代."""
+        """Control: load beyond the plan and elevated error rate are two separate things and must be listed one by one."""
         result = ReconcileResult(
             actions=[],
             analysis_summary={
@@ -1304,11 +1350,11 @@ class TestReconcileReporter:
         report = generate_reconcile_report(result)
         assert "Plan input is out of date" in report
         assert "Elevated error rate (30%)." in report
-        # 错误率提示里「延迟与 SLO 正常」的前提已被 plan 过期推翻
+        # The error-rate note's "latency metrics are normal" premise is refuted by the stale plan
         assert "Latency and SLO metrics are within bounds" not in report
 
     def test_applied_thresholds_and_source_reported(self):
-        """回归: 报告须写明生效阈值与来源，否则「违反 SLO」判定无法复核."""
+        """Regression: the report must state the effective thresholds and their source, otherwise the "SLO violated" verdict cannot be reviewed."""
         for src, label in (
             ("explicit", "explicit --slo file"),
             ("snapshot", "plan snapshot (deployment_plan.yaml)"),
@@ -1328,7 +1374,7 @@ class TestReconcileReporter:
             assert f"source: {label}" in report
 
     def test_threshold_line_absent_without_recorded_thresholds(self):
-        """对照: 未记录阈值（旧产物/手工构造）时不得凭空编造阈值行."""
+        """Control: with no recorded thresholds (legacy artifacts / hand-built dicts), no fabricated threshold line."""
         result = ReconcileResult(
             actions=[], analysis_summary={"status": "analyzed", "windows": 3}
         )
@@ -1336,7 +1382,7 @@ class TestReconcileReporter:
         assert "SLO thresholds applied" not in report
 
     def test_default_slo_source_disclosed(self):
-        """回归: 阈值来自内置默认时须显式声明（不能悄悄用假设的 800/45ms 判定）."""
+        """Regression: when the threshold comes from a built-in default it must be declared explicitly (never silently judged against assumed 800/45ms)."""
         result = ReconcileResult(
             actions=[],
             analysis_summary={
@@ -1347,13 +1393,13 @@ class TestReconcileReporter:
         )
         report = generate_reconcile_report(result)
         assert "SLO thresholds unknown" in report
-        # 文案数值必须来自 models/slo.py 的同一常量（曾经这里是手抄的 800/45）
+        # The values must come from the same constants in models/slo.py (this used to be a hand-copied 800/45)
         assert (
             f"(TTFT {DEFAULT_P95_TTFT_MS:g}ms / ITL {DEFAULT_P95_ITL_MS:g}ms)" in report
         )
 
     def test_snapshot_slo_source_not_warned(self):
-        """对照: 阈值来自 plan 快照/显式文件时不产生默认阈值告警."""
+        """Control: when the threshold comes from the plan snapshot / an explicit file, no built-in-default warning."""
         for src in ("snapshot", "explicit"):
             result = ReconcileResult(
                 actions=[],
@@ -1367,10 +1413,11 @@ class TestReconcileReporter:
             assert "SLO thresholds unknown" not in report
 
     def test_partial_explicit_slo_discloses_inherited_threshold(self):
-        """回归: --slo 未写出的阈值须标明来源（快照/内置默认），而非算作文件声明.
+        """Regression: thresholds not written in --slo must be labeled with their source (snapshot / built-in default), not counted as file declarations.
 
-        否则「来源：显式 --slo 文件」会把从快照继承来的 ITL 阈值说成用户声明值，
-        运维无法判断某个数字该不该照办。
+        Otherwise "source: explicit --slo file" presents an ITL inherited from
+        the snapshot as a user declaration, and operators cannot tell whether
+        a number should be obeyed.
         """
         result = ReconcileResult(
             actions=[],
@@ -1388,15 +1435,16 @@ class TestReconcileReporter:
         report = generate_reconcile_report(result)
         assert "Thresholds not set by `--slo`" in report
         assert "p95 ITL 30ms (plan snapshot (deployment_plan.yaml))" in report
-        # 已声明的 TTFT 不应出现在「未写出」清单里
+        # The declared TTFT must not appear in the "not written" list
         assert "p95 TTFT 1500ms" not in report
 
     def test_assumed_snapshot_threshold_flagged_as_never_declared(self):
-        """回归: 快照里的阈值本身只是内置默认时，必须写明「从未被声明」.
+        """Regression: when a snapshot threshold is itself a built-in default, it must be marked "never declared".
 
-        plan 阶段已告警「slo.yaml 未声明 P95 ITL」，但 reconcile 若只写
-        「source: plan snapshot」，45ms 看起来就是用户声明的目标，据此判定的
-        ITL 违反与扩容建议都可能是错的。
+        The plan stage already warned "slo.yaml does not declare P95 ITL", but if
+        reconcile only writes "source: plan snapshot", 45ms reads like a
+        user-declared target, and the ITL violation verdict and scale-up
+        recommendation derived from it may be wrong.
         """
         result = ReconcileResult(
             actions=[],
@@ -1420,16 +1468,18 @@ class TestReconcileReporter:
             f"p95 ITL {DEFAULT_P95_ITL_MS:g}ms (built-in default from the plan snapshot)"
             in report
         )
-        # 快照里由 slo.yaml 真正声明过的 TTFT 不得被点名
+        # The TTFT truly declared in the snapshot's slo.yaml must not be named
         assert "p95 TTFT 800ms (built-in default" not in report
-        # 仍有快照，不该退化成「完全没有 SLO 信息」的告警
+        # A snapshot still exists, so no "no SLO information at all" warning
         assert "SLO thresholds unknown" not in report
 
     def test_partial_explicit_over_assumed_snapshot_warns(self):
-        """回归: --slo 缺项继承到的又是内置默认时，提示不能弱化成「想覆盖就写」.
+        """Regression: when --slo inherits a built-in default, the note must not be weakened to "write it to override".
 
-        这份 plan 的 ITL 快照值从未被任何人声明过；只写「未由 --slo 设置」会让
-        运维以为把它抄进 --slo 就对了，而真正要做的是补全 slo.yaml 重跑 plan。
+        This plan's ITL snapshot value was never declared by anyone; writing
+        only "not set by --slo" makes operators believe copying it into --slo is
+        the fix, while what actually needs doing is completing slo.yaml and
+        re-running plan.
         """
         result = ReconcileResult(
             actions=[],
@@ -1455,13 +1505,16 @@ class TestReconcileReporter:
     def test_partial_explicit_over_declared_snapshot_not_escalated_by_other_assumed_field(
         self,
     ):
-        """回归: 非延迟约束的 snapshot_assumed 不得把继承自快照的声明阈值误升级成告警.
+        """Regression: a snapshot_assumed non-latency constraint must not escalate a snapshot-inherited declared threshold into a warning.
 
-        plan 的 slo.yaml 明确写了 TTFT/ITL，只是没写 maximum_gpu_count 等字段，
-        快照里这些字段记为 snapshot_assumed。reconcile 只用 --slo 覆盖 TTFT 时，
-        继承的 ITL 来源是 snapshot（用户确实声明过），但旧实现遍历全部字段看到
-        maximum_gpu_count=snapshot_assumed 就升级成「内置默认从未声明，请补全
-        slo.yaml 重跑 plan」的 ⚠️ 告警，与同一轮终端给出的普通 ℹ️ 提示矛盾。
+        The plan's slo.yaml explicitly wrote TTFT/ITL but not maximum_gpu_count
+        and friends, so those fields are snapshot_assumed in the snapshot. When
+        reconcile covers TTFT via --slo, the inherited ITL's source is snapshot
+        (a real user declaration), but the old implementation iterated all
+        fields, saw maximum_gpu_count=snapshot_assumed, and escalated to the
+        "built-in default never declared; complete slo.yaml and re-run plan"
+        ⚠️ warning, contradicting the plain ℹ️ note the terminal showed in the
+        same cycle.
         """
         result = ReconcileResult(
             actions=[],
@@ -1483,7 +1536,7 @@ class TestReconcileReporter:
         assert "⚠️ **Thresholds not set by `--slo`**" not in report
         assert "never declared by anyone" not in report
         assert "p95 ITL 30ms (plan snapshot (deployment_plan.yaml))" in report
-        # 对照: 继承列表里真的有 snapshot_assumed 时仍必须升级告警
+        # Control: when the inherited list really contains snapshot_assumed, the escalation must still fire
         assumed_result = ReconcileResult(
             actions=[],
             analysis_summary={
@@ -1505,7 +1558,7 @@ class TestReconcileReporter:
         assert "never declared by anyone" in assumed_report
 
     def test_inherited_threshold_from_default_flagged(self):
-        """无快照时继承值是「无人声明」的内置默认，必须照样写明来源."""
+        """With no snapshot, the inherited value is a built-in default nobody declared; the source must still be stated."""
         result = ReconcileResult(
             actions=[],
             analysis_summary={
@@ -1526,9 +1579,10 @@ class TestReconcileReporter:
         assert f"p95 ITL {DEFAULT_P95_ITL_MS:g}ms (built-in default)" in report
 
     def test_cooldown_suppressed_action_not_reported_as_healthy(self):
-        """回归: 有触发信号但被冷却期压制时，不得声称「在可接受范围内」.
+        """Regression: when a trigger signal fired but was suppressed by the cooldown, the report must not claim "within acceptable parameters".
 
-        否则同一条违反 SLO 的 telemetry 第二次 reconcile 会被误报为部署健康。
+        Otherwise the same SLO-violating telemetry reads as a healthy deployment
+        on the second reconcile.
         """
         result = ReconcileResult(
             actions=[],
@@ -1544,10 +1598,11 @@ class TestReconcileReporter:
         assert "suppressed by cooldown" in report
 
     def test_cooldown_discloses_suppressed_action_detail(self):
-        """回归: 冷却披露须包含被压制建议的内容（动作与参数变化）.
+        """Regression: the cooldown disclosure must include the suppressed suggestion's content (action and parameter change).
 
-        只说「有信号被压制」不说压的是什么，运维无法判断是否需要人工提前
-        执行同样的变更。
+        Saying only "a signal was suppressed" without naming it leaves
+        operators unable to decide whether the same change should be applied
+        manually ahead of schedule.
         """
         result = ReconcileResult(
             actions=[],
@@ -1569,12 +1624,14 @@ class TestReconcileReporter:
         assert "replicas 1 -> 2" in report
 
     def test_cooldown_discloses_trigger_reason(self):
-        """回归: 冷却披露须包含触发原因（被压制动作的 reason）.
+        """Regression: the cooldown disclosure must include the trigger reason (the suppressed action's reason).
 
-        OOM 不像 TTFT/ITL 那样有 pending_* 兜底披露：动作一旦被冷却压制，摘要里
-        只剩一行 "OOM events: 12"，产物正文只有「有信号触发了一次变更」。读者
-        因此看不出触发的是 OOM（该立刻人工换池）还是普通缩容（可以等），也就
-        无法判断要不要人工提前执行。
+        Unlike TTFT/ITL, OOM has no pending_* fallback disclosure: once the
+        action is suppressed, the summary shows only one line "OOM events: 12"
+        and the body only "a signal fired once". Readers cannot tell whether
+        the trigger was OOM (switch pools manually now) or an ordinary
+        scale-down (safe to wait), so they cannot judge whether to act manually
+        in advance.
         """
         reason = (
             "OOM detected (10 events in the last 5 windows); max_num_seqs already "
@@ -1601,7 +1658,7 @@ class TestReconcileReporter:
         assert "within acceptable parameters" not in report
 
     def test_cooldown_without_reason_does_not_emit_empty_trigger(self):
-        """对照: 摘要缺 reason（旧调用方）时不得输出空的 "Trigger: ." 残句."""
+        """Control: when the summary lacks reason (legacy caller), no dangling "Trigger: ." fragment."""
         result = ReconcileResult(
             actions=[],
             analysis_summary={
@@ -1621,9 +1678,10 @@ class TestReconcileReporter:
         assert "replicas 1 -> 2" in report
 
     def test_elevated_error_rate_not_reported_as_healthy(self):
-        """回归: 延迟正常但错误率偏高时，不得声称「在可接受范围内」.
+        """Regression: with normal latency but an elevated error rate, the report must not claim "within acceptable parameters".
 
-        部署失败 37% 请求却报「部署健康」会误导运维放弃排查。
+        Reporting a healthy deployment while 37% of requests fail misleads
+        operators into abandoning investigation.
         """
         result = ReconcileResult(
             actions=[],
@@ -1641,10 +1699,11 @@ class TestReconcileReporter:
         assert "will not fix requests that fail" not in report
 
     def test_elevated_error_rate_reported_alongside_action(self):
-        """回归: 同周期产出动作时，错误率偏高曾被 `not actions` 前置条件整条吞掉.
+        """Regression: when actions exist in the same cycle, an elevated error rate was swallowed whole by the ``not actions`` guard.
 
-        动作只针对延迟/SLO 信号，37% 请求失败不会被这次调整修掉，
-        报告必须单独列出该未解决信号，并说明本次动作不覆盖它。
+        Actions only target latency/SLO signals; a 37% failure rate is not fixed
+        by this adjustment, so the report must list the unresolved signal
+        separately and state that the action does not cover it.
         """
         action = ReconcileAction(
             action="adjust_max_num_seqs",
@@ -1670,15 +1729,17 @@ class TestReconcileReporter:
         assert "## Unresolved Signals" in report
         assert "Elevated error rate (37%)." in report
         assert "will not fix requests that fail" in report
-        # 有动作时不能再写「延迟与 SLO 正常」——那个前提不成立
+        # With actions the "latency metrics are normal" premise fails
         assert "Latency and SLO metrics are within bounds" not in report
 
     def test_elevated_error_rate_with_kv_action_does_not_claim_latency_action(self):
-        """回归: 同周期动作是切 KV dtype 时，不得说动作针对延迟/SLO 信号.
+        """Regression: when this cycle's action is a KV dtype switch, the report must not say the action addresses the latency/SLO signal.
 
-        旧文案固定写 action above only addresses the latency/SLO signal，
-        但触发动作的其实是 KV 偏高，同批数据并无延迟违规——读者会误以为存在
-        延迟 SLO 问题，同时真正被处理/未处理的信号反被说错。
+        The old wording always wrote "action above only addresses the
+        latency/SLO signal", but the trigger was high KV with no latency
+        violation in the same batch — readers would assume a latency SLO problem
+        exists, while the actually handled/unhandled signals are described
+        backwards.
         """
         action = ReconcileAction(
             action="change_kv_cache_dtype",
@@ -1705,12 +1766,14 @@ class TestReconcileReporter:
         assert "only addresses the latency/SLO signal" not in report
 
     def test_kv_watermark_messages_keep_precision_within_rounding_margin(self):
-        """回归: 刚越过/略低于 90% 高水位时，文案不得显示成阈值本身.
+        """Regression: when the value just crosses / sits just under the 90% watermark, the text must not display the threshold itself.
 
-        - 无自动缓解：均值 0.90000001 旧打印 "KV ... high (90%)"，像 90% 本身就是
-          high；
-        - 刚越线：最新 0.90000001 旧打印 "90%" 却称已越过高水位，均值 0.89999999
-          也打印 "90%" 却称未持续偏高，同屏两句互相打脸。
+        - No automated remedy: mean 0.90000001 previously printed "KV ...
+          high (90%)", reading as if 90% itself were high;
+        - Just crossed: latest 0.90000001 previously printed "90%" while
+          claiming it had crossed the watermark, and mean 0.89999999 also
+          printed "90%" while claiming it had not yet become sustained-high —
+          two contradictory sentences on one screen.
         """
         base = {
             "status": "analyzed",
@@ -1746,7 +1809,7 @@ class TestReconcileReporter:
         assert "window (90.000001%) but not yet on average (89.999999% over" in report
 
     def test_low_util_blocked_by_kv_message_keeps_precision_at_watermark(self):
-        """回归: 低负载缩容被 KV 拦下时，刚越线数值不得显示成阈值 90%."""
+        """Regression: when a low-load scale-down is blocked by KV, a just-crossed value must not display as the 90% threshold."""
         summary = {
             "status": "analyzed",
             "windows": 6,
@@ -1767,7 +1830,7 @@ class TestReconcileReporter:
         )
 
     def test_kv_high_unactionable_not_reported_as_healthy(self):
-        """回归: KV 偏高但生效 dtype 已是最低占用时，不得声称「可接受范围」."""
+        """Regression: KV high but the effective dtype already has the lowest overhead — no "acceptable" claim."""
         result = ReconcileResult(
             actions=[],
             analysis_summary={
@@ -1783,7 +1846,7 @@ class TestReconcileReporter:
         assert "no automated relief available" in report
 
     def test_low_util_unactionable_not_reported_as_healthy(self):
-        """回归: GPU 低利用但副本数已为 1 时，不得声称「可接受范围」."""
+        """Regression: GPU low but already a single replica — no "acceptable" claim."""
         result = ReconcileResult(
             actions=[],
             analysis_summary={
@@ -1798,7 +1861,7 @@ class TestReconcileReporter:
         assert "single replica" in report
 
     def test_plan_over_capacity_not_reported_as_healthy(self):
-        """回归: plan 自身超出 GPU 上限时不得输出「No action needed / 可接受」."""
+        """Regression: when the plan itself exceeds the GPU limit, no "No action needed / acceptable" verdict."""
         result = ReconcileResult(
             actions=[],
             analysis_summary={
@@ -1821,11 +1884,12 @@ class TestReconcileReporter:
         assert "within acceptable parameters" not in report
 
     def test_low_util_does_not_advise_smaller_pool_under_memory_pressure(self):
-        """回归: 同周期有 OOM / KV 高位时不得建议「换更小更便宜的池」.
+        """Regression: with OOM / high KV in the same cycle, no "move to a smaller/cheaper pool" advice.
 
-        实测 OOM 12 次、GPU 全程 10%、副本数 1 的报告里，Action 1 的理由是
-        「larger-memory GPU pool」，Unresolved Signals 却写着「smaller/cheaper
-        GPU pool」——同一屏两条方向相反的换池建议。
+        Measured report with 12 OOMs, 10% GPU utilization and 1 replica: Action
+        1's rationale was a larger-memory GPU pool while Unresolved Signals
+        wrote a smaller/cheaper GPU pool — two opposite pool-move advices on one
+        screen.
         """
         result = ReconcileResult(
             actions=[],
@@ -1843,12 +1907,15 @@ class TestReconcileReporter:
         assert "No action needed" not in report
 
     def test_historical_oom_is_not_current_memory_pressure(self):
-        """回归: 早已恢复的历史 OOM 不得把低利用率提示改写成「本周期存在显存压力」.
+        """Regression: a historical OOM that has long recovered must not rewrite the low-utilization note into "this cycle shows memory pressure".
 
-        实测 20 窗中仅第 3 窗 OOM 2 次（最近 5 窗无 OOM）、GPU 全程 10%、副本 1：
-        决策侧已把该 OOM 归为 oom_historical 并写明「最近 5 窗无 OOM、本次不据此
-        改配置」，旧输出层却按累计 total_oom 判定本周期存在显存压力，同一份报告
-        一边说近期无 OOM，一边说本周期有显存压力（OOM 或 KV 接近上限）。
+        Measured: 20 windows with 2 OOMs only in window 3 (none in the recent 5),
+        10% GPU utilization and 1 replica — the decision side already
+        classified it as oom_historical and wrote "no OOM in the recent 5
+        windows, no config change on that basis this cycle", yet the old output
+        layer judged "memory pressure exists" from the cumulative total_oom,
+        so the same report said "no recent OOM" and "memory pressure exists" at
+        once.
         """
         result = ReconcileResult(
             actions=[],
@@ -1873,12 +1940,14 @@ class TestReconcileReporter:
         assert "No action needed" not in report
 
     def test_low_util_does_not_advise_smaller_pool_under_kv_rising(self):
-        """回归: 最近窗口 KV 越线时，低利用提示不得建议换更小的池.
+        """Regression: when the latest window's KV crossed the line, the low-utilization note must not suggest a smaller pool.
 
-        副本数 1、GPU 持续低位、KV 最新窗口 92% 但均值 66% 时，决策侧同时置位
-        low_util_unactionable 与 kv_high_rising：报告一边说「必要时降低
-        max_num_seqs 或换更大显存的池」，一边又说「可人工换更小更便宜的池」。
-        方向相反的两条换池建议不能同屏。
+        1 replica, persistently low GPU, KV 92% in the latest window but 66%
+        on average: the decision side sets both low_util_unactionable and
+        kv_high_rising, and the report said "lower max_num_seqs or move to a
+        larger-memory pool if needed" while also saying "move to a
+        smaller/cheaper pool manually". Two opposite pool-move advices cannot
+        share one screen.
         """
         result = ReconcileResult(
             actions=[],
@@ -1902,10 +1971,11 @@ class TestReconcileReporter:
         assert "No action needed" not in report
 
     def test_kv_dtype_quality_blocked_not_reported_as_healthy(self):
-        """回归: 切 fp8 被质量约束拦下时，decision_log 必须披露而非保持沉默.
+        """Regression: when switching to fp8 is blocked by the quality constraint, decision_log must disclose it instead of staying silent.
 
-        reconcile 被约束拦下切换后零操作，输出层此前照写「No action needed /
-        within acceptable parameters」——KV 偏高的活跃容量信号被误报为健康。
+        After the block, reconcile performed zero operations, yet the output
+        layer still wrote "No action needed / within acceptable parameters" —
+        an active capacity signal misreported as healthy.
         """
         result = ReconcileResult(
             actions=[],
@@ -1926,11 +1996,12 @@ class TestReconcileReporter:
         assert "0.999" in report
 
     def test_both_unactionable_flags_both_reported(self):
-        """回归: 两个 unactionable 标记同时置位时，两条提示都必须输出.
+        """Regression: when both unactionable flags are set, both notes must be emitted.
 
-        此前 reporter 用 elif 串联：「KV 已满且副本数已为 1」这类同时成立的场景
-        只会输出 KV 那条，低利用率/成本信号被静默丢弃（CLI 却两条都打印），
-        留档的 decision_log.md 与终端提示不一致。
+        The old reporter chained them with elif: "KV full and already a single
+        replica" is a simultaneously valid case, but only the KV note came
+        out and the low-utilization / cost signal was silently dropped (the CLI
+        prints both) — the archived decision_log.md disagreed with the terminal.
         """
         result = ReconcileResult(
             actions=[],
@@ -1946,16 +2017,19 @@ class TestReconcileReporter:
         assert "within acceptable parameters" not in report
         assert "No action needed" not in report
         assert "no automated relief available" in report
-        # 两个信号并存即存在显存压力：成本提示改用「不建议换更小的池」的措辞，
-        # 不再反向建议换更便宜的池（KV 那条已建议换更大显存的池）。
+        # Both signals coexisting means memory pressure exists: the cost note
+        # uses the "moving to a smaller pool is not advisable" wording instead of
+        # advising the opposite move (the KV note already suggests a larger pool).
         assert "memory pressure" in report
         assert "evaluate a smaller/cheaper GPU pool manually" not in report
 
     def test_error_rate_does_not_mask_kv_unactionable(self):
-        """回归: 错误率偏高与 KV 偏高不可缓解同时成立时，两条提示都要输出.
+        """Regression: elevated error rate and unactionable KV high can hold simultaneously; both notes must be emitted.
 
-        此前用 elif 串联，错误率那条会整条吞掉 KV 容量风险，decision_log.md 里
-        看不到「KV 92% 且无自动缓解手段」——与 CLI 修复前同样的问题。
+        The elif chain previously swallowed the whole KV capacity risk: with
+        error rate 37% and KV at 92% with no automated relief, decision_log.md
+        never showed "KV at 92% with no automated relief" — the same bug the CLI
+        had before its fix.
         """
         result = ReconcileResult(
             actions=[],
@@ -1977,11 +2051,12 @@ class TestReconcileReporter:
     def test_elevated_error_rate_does_not_claim_latency_healthy_when_pending_violation(
         self,
     ):
-        """回归: 错误率偏高 + 未达阈值的 TTFT 违反同时成立时，不得写「延迟正常」.
+        """Regression: elevated error rate + a below-threshold TTFT violation — no "latency metrics are normal".
 
-        此前错误率提示无条件断言 ``Latency and SLO metrics are within bounds``，
-        而同一份 telemetry 里 TTFT 已连续 2 个窗口超过 SLO（未达 3 窗阈值所以不
-        产出动作），报告上下两段互相打脸。
+        The error-rate note previously asserted ``Latency and SLO metrics are
+        within bounds`` unconditionally, while the same telemetry had TTFT
+        exceeding the SLO for 2 consecutive windows (below the 3-window
+        threshold, hence no action) — the two paragraphs contradicted each other.
         """
         result = ReconcileResult(
             actions=[],
@@ -1996,12 +2071,12 @@ class TestReconcileReporter:
         report = generate_reconcile_report(result)
         assert "Elevated error rate (37%)." in report
         assert "TTFT SLO violated for 2 consecutive" in report
-        # 前提不成立时不能声称延迟指标在界内
+        # The premise fails, so "latency metrics are within bounds" must not appear
         assert "Latency and SLO metrics are within bounds" not in report
         assert "other unresolved signals are listed in this report" in report
 
     def test_elevated_error_rate_alone_keeps_latency_healthy_wording(self):
-        """错误率偏高但无其他信号时，保留「延迟与 SLO 正常」这一有用判断."""
+        """Control: elevated error rate with no other signal keeps the useful "latency metrics are normal" judgment."""
         result = ReconcileResult(
             actions=[],
             analysis_summary={
@@ -2016,12 +2091,14 @@ class TestReconcileReporter:
         assert "other unresolved signals are listed in this report" not in report
 
     def test_pending_itl_does_not_claim_ttft_suppressed_action_is_needed(self):
-        """回归: 被冷却压制的动作来自 TTFT 时，ITL 段落不得宣称它就是所需变更.
+        """Regression: when the suppressed action came from TTFT, the ITL paragraph must not claim it is the needed change.
 
-        双延迟违反时 TTFT 与 ITL 的 elif 只生成 TTFT 候选（如降并发）。旧报告让
-        ITL 段落也写「The change this breach needs is the suppressed suggestion
-        above (adjust_max_num_seqs)」——把针对 TTFT 的降并发错归因为 ITL 处置。
-        现仅当被压制动作 origin 与该指标一致才给出所需变更断言。
+        With both latency metrics violated, the TTFT/ITL elif chain produced
+        only a TTFT candidate (e.g. lower concurrency). The old report let the
+        ITL paragraph write "The change this breach needs is the suppressed
+        suggestion above (adjust_max_num_seqs)" — mis-attributing the TTFT-sized
+        lower-concurrency to the ITL breach. The needed-change assertion is now
+        only made when the suppressed action's origin matches the metric.
         """
         result = ReconcileResult(
             actions=[],
@@ -2054,7 +2131,7 @@ class TestReconcileReporter:
         assert "no action sized for this breach was emitted this cycle" in itl_chunk
 
     def test_cooldown_does_not_mask_error_rate(self):
-        """回归: 冷却期压制操作时，错误率偏高的提示仍须输出."""
+        """Regression: with actions suppressed by the cooldown, the elevated-error-rate note must still be emitted."""
         result = ReconcileResult(
             actions=[],
             analysis_summary={
@@ -2105,12 +2182,12 @@ class TestReconcileReporter:
         assert "OOM events: 2" in report
 
     def test_partial_analysis_dict_does_not_crash(self):
-        """验证: 嵌套指标缺字段时用 .get() 兜底，不抛 KeyError."""
+        """Verify: nested metrics missing fields fall back through .get() without KeyError."""
         analysis = {
             "status": "analyzed",
             "windows": 3,
-            "ttft": {"max": 900, "trend": "stable"},  # 缺 avg
-            "errors": {},  # 缺全部字段
+            "ttft": {"max": 900, "trend": "stable"},  # missing avg
+            "errors": {},  # missing all fields
         }
         result = ReconcileResult(actions=[], analysis_summary=analysis)
         report = generate_reconcile_report(result)
@@ -2118,7 +2195,7 @@ class TestReconcileReporter:
         assert "OOM events: 0" in report
 
     def test_unknown_trend_surfaced_with_note(self):
-        """回归: 窗口数不足时报告写 trend=unknown 并说明原因，而不是兜底 stable."""
+        """Regression: with too few windows the report writes trend=unknown and explains why, instead of falling back to stable."""
         analysis = {
             "status": "analyzed",
             "windows": 2,
@@ -2133,7 +2210,7 @@ class TestReconcileReporter:
         assert "a trend needs at least 3 windows" in report
 
     def test_missing_trend_field_falls_back_to_unknown(self):
-        """回归: 分析字典里没有 trend 字段时兜底 unknown，不能说成 stable."""
+        """Regression: with no trend field in the analysis dict, fall back to unknown, never stable."""
         analysis = {
             "status": "analyzed",
             "windows": 5,
@@ -2144,8 +2221,7 @@ class TestReconcileReporter:
         assert "trend=unknown" in report
 
     def test_change_gpu_pool_empty_target(self):
-        """回归: change_gpu_pool 的 to_value 为空（需人工选池）时，
-        报告不应输出「from A to 空」这种看似损坏的变更描述。
+        """Regression: with change_gpu_pool's to_value empty (target pool requires manual selection), the report must not render a seemingly broken "from A to (empty)" change description.
         """
         action = ReconcileAction(
             action="change_gpu_pool",
@@ -2168,16 +2244,18 @@ class TestReconcileReporter:
 
 
 def test_confidence_level_matches_profile_lookup_sources():
-    """回归: 置信度档位与 ProfileLookup 的 source/confidence 一一对应.
+    """Regression: the confidence tier must match ProfileLookup's source/confidence one-to-one.
 
-    报告文案与 CLI 摘要共用该映射：两处各写一份 0.8/0.6/0.4 时，调阈值必然漏改
-    一处，终端与报告会对同一份方案给出不同档位。
+    The report wording and the CLI summary share this mapping: with each side
+    keeping its own 0.8/0.6/0.4, changing a threshold would inevitably miss one
+    copy and the terminal and report would assign different tiers to the same
+    plan.
     """
-    assert confidence_level(1.0) == "exact"  # 精确匹配
-    assert confidence_level(0.7) == "interpolated"  # 同卡插值
-    assert confidence_level(0.5) == "scaled"  # 跨 GPU 缩放
-    assert confidence_level(0.3) == "default"  # 保守默认
-    # 边界值归入更高一档，避免 0.8/0.6/0.4 恰好落在低档
+    assert confidence_level(1.0) == "exact"  # exact match
+    assert confidence_level(0.7) == "interpolated"  # same-GPU interpolation
+    assert confidence_level(0.5) == "scaled"  # cross-GPU scaling
+    assert confidence_level(0.3) == "default"  # conservative default
+    # Boundary values fall into the higher tier so 0.8/0.6/0.4 never land on the lower one
     assert confidence_level(0.8) == "exact"
     assert confidence_level(0.6) == "interpolated"
     assert confidence_level(0.4) == "scaled"

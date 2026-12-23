@@ -1,102 +1,100 @@
-# 三场景方案分析
+# Three-Scenario Plan Analysis
 
-## 场景概览
+## Scenario Overview
 
-三个场景使用相同模型（Qwen3-32B）和相同集群（H800×8 + L40S×16），通过不同的流量特征和 SLO 约束验证系统在不同工作负载下的决策差异。
+The three scenarios use the same model (Qwen3-32B) and the same cluster (H800×8 + L40S×16), and verify how the system's decisions differ across workloads through distinct traffic characteristics and SLO constraints.
 
-## 输入参数对比
+## Input Parameter Comparison
 
-| | 场景一：客服 Chat | 场景二：长文本生成 | 场景三：混合流量 |
+| | Scenario 1: Customer-service chat | Scenario 2: Long-form generation | Scenario 3: Mixed traffic |
 |--|--|--|--|
-| 请求数 | 500 | 300 | 400 |
-| 输入 P50/P90/P99 | 3562/4653.6/4967.1 | 487/763.1/792.01 | 1280.5/4422.2/5743.08 |
-| 输出 P50/P90/P99 | 303/468.1/498 | 2759.5/3738.2/3943.1 | 457.5/2104.9/2977.1 |
-| 输入/输出比 | 11.5（极重 prefill） | 0.2（极重 decode） | 2.2（混合） |
-| Prefix 覆盖率 | 100% | 9% | 51% |
-| Prefix 复用率 | 0.99 | 0.50 | 0.99 |
-| Interactive 占比 | 91% | 60% | 76% |
-| TTFT SLO | 800ms（严格） | 2000ms（宽松） | 1500ms（中等） |
-| ITL SLO | 45ms | 35ms（严格） | 50ms（宽松） |
-| 最大 GPU 数 | 8 | 8 | 16 |
-| 容量余量要求 | 20% | 15% | 15% |
+| Request count | 500 | 300 | 400 |
+| Input P50/P90/P99 | 3562/4653.6/4967.1 | 487/763.1/792.01 | 1280.5/4422.2/5743.08 |
+| Output P50/P90/P99 | 303/468.1/498 | 2759.5/3738.2/3943.1 | 457.5/2104.9/2977.1 |
+| Input/output ratio | 11.5 (heavily prefill-bound) | 0.2 (heavily decode-bound) | 2.2 (mixed) |
+| Prefix coverage | 100% | 9% | 51% |
+| Prefix reuse rate | 0.99 | 0.50 | 0.99 |
+| Interactive share | 91% | 60% | 76% |
+| TTFT SLO | 800ms (strict) | 2000ms (loose) | 1500ms (moderate) |
+| ITL SLO | 45ms | 35ms (strict) | 50ms (loose) |
+| Max GPU count | 8 | 8 | 16 |
+| Capacity headroom requirement | 20% | 15% | 15% |
 
-## 推荐方案对比
+## Recommended Plan Comparison
 
-| | 场景一 | 场景二 | 场景三 |
+| | Scenario 1 | Scenario 2 | Scenario 3 |
 |--|--|--|--|
-| GPU 池 | H800 NVLink | H800 NVLink | H800 NVLink |
+| GPU pool | H800 NVLink | H800 NVLink | H800 NVLink |
 | TP / PP | 4 / 1 | 4 / 1 | 4 / 1 |
-| 精度 | FP8 | FP8 | FP8 |
-| 副本数 | 1 | 1 | 1 |
-| Prefix Cache | ✅ 启用 | ❌ 关闭 | ✅ 启用 |
-| Chunked Prefill | ✅ 启用 | ✅ 启用 | ✅ 启用 |
-| Prefill Chunk Size | 1024 | 1024 | 1024 |
+| Precision | FP8 | FP8 | FP8 |
+| Replicas | 1 | 1 | 1 |
+| Prefix cache | ✅ enabled | ❌ disabled | ✅ enabled |
+| Chunked prefill | ✅ enabled | ✅ enabled | ✅ enabled |
+| Prefill chunk size | 1024 | 1024 | 1024 |
 | max_num_batched_tokens | 16384 | 6104 | 16384 |
 | max_num_seqs | 16 | 16 | 16 |
-| KV Cache Dtype | auto (fp8) | auto (fp8) | auto (fp8) |
-| 预估单卡显存 | 17.7 GB | 17.3 GB | 19.5 GB |
-| 预估 TTFT | 285.12ms | 158.39ms | 277.41ms |
-| 预估 ITL | 16ms | 16.3ms | 16ms |
-| 每小时成本 | $14.0 | $14.0 | $14.0 |
-| 容量余量 | 92.2% | 88.0% | 96.3% |
+| KV cache dtype | auto (fp8) | auto (fp8) | auto (fp8) |
+| Estimated per-GPU memory | 17.7 GB | 17.3 GB | 19.5 GB |
+| Estimated TTFT | 285.12ms | 158.39ms | 277.41ms |
+| Estimated ITL | 16ms | 16.3ms | 16ms |
+| Hourly cost | $14.0 | $14.0 | $14.0 |
+| Capacity headroom | 92.2% | 88.0% | 96.3% |
 
-## Reconcile 操作对比
+## Reconcile Action Comparison
 
-| | 场景一 | 场景二 | 场景三 |
+| | Scenario 1 | Scenario 2 | Scenario 3 |
 |--|--|--|--|
-| 操作 | scale_replicas → 2 | 无（稳定） | 无（稳定） |
-| 原因 | TTFT 连续 4 窗口违反 | 所有指标正常 | 所有指标正常 |
-| 风险等级 | low | — | — |
+| Action | scale_replicas → 2 | none (stable) | none (stable) |
+| Reason | TTFT violated in 4 consecutive windows | all metrics healthy | all metrics healthy |
+| Risk level | low | — | — |
 
-## 各场景决策逻辑解析
+## Decision Logic per Scenario
 
-### 场景一：客服 Chat
+### Scenario 1: Customer-service chat
 
-**核心特征**：输入极长（P90=4654）、输出短、100% 请求携带 prefix、TTFT 要求严格。
+**Core characteristics**: extremely long inputs (P90=4654), short outputs, 100% of requests carry a prefix, strict TTFT requirement.
 
-**决策逻辑**：
-1. **Prefix Cache 启用** — 覆盖率 100% + 复用率 99%，几乎所有请求都命中缓存，大幅节省 prefill 计算
-2. **Chunked Prefill 启用** — 输入 P90=4654 远超 2048 阈值，需要分块处理避免单次 prefill 阻塞 decode
-3. **Prefill Chunk Size=1024** — 流量为 prefill-heavy（输入远大于输出），选用较小分块以降低超长输入对 TTFT 的阻塞
-4. **Reconcile 扩容** — Telemetry 显示 TTFT 连续违反 SLO（800ms），单副本在流量高峰时吞吐不足
+**Decision logic**:
+1. **Prefix cache enabled** — coverage 100% + reuse 99%; nearly all requests hit the cache, greatly saving prefill compute
+2. **Chunked prefill enabled** — input P90=4654 far exceeds the 2048 threshold; chunking is needed to keep a single prefill from blocking decode
+3. **Prefill chunk size = 1024** — the traffic is prefill-heavy (input far larger than output), so a smaller chunk is chosen to reduce TTFT blocking from very long inputs
+4. **Reconcile scale-up** — telemetry shows TTFT violating the SLO (800ms) in consecutive windows; a single replica lacks throughput at traffic peaks
 
-**为什么选 H800 而非 L40S**：TTFT SLO 仅 800ms，L40S PCIe 通信惩罚 1.4× + 更低 prefill 吞吐会使 TTFT 从 285ms 升至 ~784ms，逼近 SLO 边界且无余量。
+**Why H800 instead of L40S**: the TTFT SLO is only 800ms; L40S's PCIe communication penalty of 1.4× plus lower prefill throughput would push TTFT from 285ms to ~784ms, right at the SLO boundary with no headroom.
 
-### 场景二：长文本生成
+### Scenario 2: Long-form generation
 
-**核心特征**：输入极短（P90=763）、输出极长（P90=3738）、几乎无 prefix、ITL 要求严格。
+**Core characteristics**: extremely short inputs (P90=763), extremely long outputs (P90=3738), almost no prefix, strict ITL requirement.
 
-**决策逻辑**：
-1. **Prefix Cache 关闭** — 覆盖率仅 9%，91% 的请求完全无法受益，启用只会浪费显存
-2. **Chunked Prefill 启用（不是按输入长度判的）** — 输入 P90=763 远低于 2048 阈值，
-   单次 prefill 本可完成；但预算只有 6104 而模型窗口是 32768，关闭分块后 vLLM 直接
-   拒绝启动（一次前向装不下整条 prompt），因此生成端强制打开分块、chunk 压到预算以内
-3. **max_num_batched_tokens=6104** — 输出长序列占用大量 decode 时间，限制 batch token 数避免单请求被过度延迟
-4. **TTFT 较低（155ms）** — 输入短，prefill 几乎不耗时
-5. **Reconcile 无操作** — ITL 16ms 远低于 35ms SLO，系统运行健康
+**Decision logic**:
+1. **Prefix cache disabled** — coverage is only 9%; 91% of requests would gain nothing, so enabling it just wastes memory
+2. **Chunked prefill enabled (not judged by input length)** — input P90=763 is far below the 2048 threshold and a single prefill would suffice; but the budget is only 6104 while the model window is 32768, and with chunking disabled vLLM refuses to start (one forward pass cannot hold the entire prompt), so the generator forces chunking on with the chunk squeezed within the budget
+3. **max_num_batched_tokens=6104** — long output sequences consume large amounts of decode time; limiting the batched token count avoids over-delaying individual requests
+4. **Low TTFT (155ms)** — short inputs mean prefill takes almost no time
+5. **Reconcile takes no action** — ITL 16ms is far below the 35ms SLO; the system is healthy
 
-**为什么显存更低（17.3 GB）**：输入短导致 KV Cache 的 context_length 估算更小（P99 input + P99 output ≈ 4735 vs 场景一的 5465）。
+**Why memory is lower (17.3 GB)**: short inputs make the KV cache's `context_length` estimate smaller (P99 input + P99 output ≈ 4735 vs. 5465 in scenario 1).
 
-### 场景三：混合流量
+### Scenario 3: Mixed traffic
 
-**核心特征**：输入长度跨度极大（P50=1280, P99=5743）、输出中等偏长、51% 请求有 prefix。
+**Core characteristics**: extremely wide input length spread (P50=1280, P99=5743), moderately long outputs, 51% of requests carry a prefix.
 
-**决策逻辑**：
-1. **Prefix Cache 启用** — 覆盖率 51% + 复用率 99%，超过半数请求可受益且命中率极高
-2. **Chunked Prefill 启用** — 输入 P90=4422 > 2048，长尾请求需要分块
-3. **Prefill Chunk Size=1024** — 该场景判定为 decode-heavy（输入/输出比 2.2 < 3），输入 P50=1280 ≤ 2048，默认选用 1024 分块
-4. **显存最高（19.5 GB）** — 输入 P99=5743 + 输出 P99=2977，context_length 估算最大
-5. **Reconcile 无操作** — SLO 宽松（TTFT 1500ms），容量余量 96.3%
+**Decision logic**:
+1. **Prefix cache enabled** — coverage 51% + reuse 99%; more than half of requests benefit with a very high hit rate
+2. **Chunked prefill enabled** — input P90=4422 > 2048; long-tail requests need chunking
+3. **Prefill chunk size = 1024** — this scenario is classified as decode-heavy (input/output ratio 2.2 < 3) and input P50=1280 ≤ 2048, so the default 1024 chunk is chosen
+4. **Highest memory (19.5 GB)** — input P99=5743 + output P99=2977 gives the largest `context_length` estimate
+5. **Reconcile takes no action** — SLO is loose (TTFT 1500ms), capacity headroom 96.3%
 
-**为什么 max_gpu_count=16 但只用了 4**：FP8 TP=4 单副本已满足 SLO，无需更多资源。成本优先目标下不会过度配置。
+**Why only 4 GPUs are used despite max_gpu_count=16**: FP8 TP=4 with a single replica already meets the SLO; no more resources are needed. A cost-first objective does not over-provision.
 
-## 方案一致性分析
+## Plan Consistency Analysis
 
-三个场景都选择了 H800 TP=4 FP8 PP=1 单副本，原因：
-- Qwen3-32B FP8 在 TP=4 下单卡权重仅 ~7.5 GB，80 GB H800 有充足余量
-- TP=4 满足 `num_kv_heads=8` 的整除约束（TP ∈ {1,2,4,8} 均合法），并在显存占用与延迟间取得较好平衡
-- FP8 相比 BF16 显存减半，且质量损失 <0.5% 在 0.99 阈值内
-- PP=1 避免 pipeline bubble 带来的延迟增加
-- H800 NVLink 的通信惩罚为 1.0，比 L40S PCIe 的 1.4 更优
+All three scenarios chose H800 TP=4 FP8 PP=1 single replica. Reasons:
+- Qwen3-32B FP8 at TP=4 needs only ~7.5 GB of weights per GPU; the 80 GB H800 has ample headroom
+- TP=4 satisfies the divisibility constraint of `num_kv_heads=8` (TP ∈ {1,2,4,8} are all valid) and balances memory footprint against latency
+- FP8 halves memory versus BF16, and the quality loss of <0.5% is within the 0.99 threshold
+- PP=1 avoids the latency increase from a pipeline bubble
+- H800 NVLink's communication penalty is 1.0, better than L40S PCIe's 1.4
 
-**差异化体现在功能开关和 batch 参数**，而非基础架构选择——这是合理的，因为模型和集群相同，不同的是工作负载特征。
+**Differentiation shows up in feature toggles and batch parameters**, not in the base infrastructure choice — which is reasonable, since the model and cluster are identical and only the workload characteristics differ.

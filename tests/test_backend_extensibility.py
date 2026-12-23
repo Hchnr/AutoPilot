@@ -1,10 +1,13 @@
-"""扩展性验证：新增 GPU / 推理后端仅需改配置，无需改代码.
+"""Extensibility tests: adding a new GPU / inference backend requires only
+configuration changes, no code changes.
 
-对应 docs/plan.md §10.4「系统是否易于扩展到新的 GPU 和推理后端」与
-background.md §8 评估重点。核心断言：候选生成器对
-``gpu_pools × backends × precisions × TP × PP × KV_dtype`` 做笛卡尔积，
-加入全新的后端名 / GPU 池后系统会自动探索包含它们的组合，且不依赖
-``if backend == "vllm"`` 之类的硬编码分支。
+Corresponds to docs/plan.md §10.4 "is the system easy to extend to new GPUs and
+inference backends" and the background.md §8 evaluation focus. Core assertion:
+the candidate generator takes the Cartesian product of
+``gpu_pools × backends × precisions × TP × PP × KV_dtype``;
+after adding a brand-new backend name / GPU pool, the system automatically
+explores combinations containing them, without relying on hardcoded
+branches like ``if backend == "vllm"``.
 """
 
 import pytest
@@ -86,11 +89,13 @@ def _cluster() -> ClusterSpec:
 
 
 class TestBackendExtensibility:
-    """新增后端/GPU 仅靠配置即可进入搜索空间."""
+    """New backends/GPUs enter the search space via configuration alone."""
 
     def test_brand_new_backend_name_is_explored(self, model, workload, slo):
-        """回归: 加入一个全新的后端名（无任何代码分支），候选生成器应自动
-        探索它并产出方案。若某处硬编码了后端名单，这里会得到空集合."""
+        """Regression: adding a brand-new backend name (with no code branch)
+        should make the candidate generator explore it and produce plans.
+        If a backend whitelist is hardcoded somewhere, this yields an empty
+        set."""
         backends = BackendsConfig.from_dict(
             {
                 "backends": {
@@ -108,11 +113,12 @@ class TestBackendExtensibility:
         candidates = generate_candidates(
             model, _cluster(), backends, workload, estimator, slo
         )
-        assert candidates, "全新后端未被探索，可能存在硬编码后端名单"
+        assert candidates, "brand-new backend was not explored; a hardcoded backend whitelist may exist"
         assert {c.backend for c in candidates} == {"vendorx_engine"}
 
     def test_new_backend_coexists_with_existing(self, model, workload, slo):
-        """新增后端与既有后端应并存，各自产出候选（笛卡尔积扩展）."""
+        """A new backend coexists with existing ones, each producing
+        candidates (Cartesian product expansion)."""
         backends = BackendsConfig.from_dict(
             {
                 "backends": {
@@ -138,7 +144,8 @@ class TestBackendExtensibility:
         assert {c.backend for c in candidates} == {"vllm", "vendorx_engine"}
 
     def test_new_gpu_pool_is_explored(self, model, workload, slo):
-        """回归: 加入全新 GPU 池（无代码改动）应进入搜索空间并产出方案."""
+        """Regression: adding a brand-new GPU pool (no code changes) should
+        enter the search space and produce plans."""
         backends = BackendsConfig.from_dict(
             {
                 "backends": {
@@ -171,9 +178,11 @@ class TestBackendExtensibility:
         assert {c.gpu_pool for c in candidates} == {"vendorz-pool"}
 
     def test_search_space_is_cartesian_product(self, model, workload, slo):
-        """验证: 候选覆盖 gpu_pool × precision × tp 的全部合法组合.
+        """Verify: candidates cover all legal gpu_pool × precision × tp
+        combinations.
 
-        与硬编码规则相反，系统应穷举搜索空间（此处 pp=1、kv=auto）。
+        Unlike hardcoded rules, the system should enumerate the search
+        space (here pp=1, kv=auto).
         """
         backends = BackendsConfig.from_dict(
             {
@@ -193,6 +202,7 @@ class TestBackendExtensibility:
             model, _cluster(), backends, workload, estimator, slo
         )
         combos = {(c.precision, c.tensor_parallel) for c in candidates}
-        # 期望覆盖 2 精度 × 3 TP 中所有显存可行组合；这里只断言主要组合存在
+        # Expect coverage of all memory-feasible combos of 2 precisions x 3 TPs;
+        # here we only assert that the main combos exist
         assert ("fp8", 1) in combos
         assert ("bf16", 2) in combos

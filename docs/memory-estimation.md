@@ -1,121 +1,121 @@
-# 显存估算
+# Memory Estimation
 
-## 目的
+## Purpose
 
-显存估算器判断给定配置（模型 + 精度 + TP + PP + Batch 参数）是否能装入 GPU 显存。这是首要剪枝条件 — 不满足的配置直接丢弃。
+The memory estimator determines whether a given configuration (model + precision + TP + PP + batch parameters) fits into GPU memory. This is the first pruning condition — configurations that fail are discarded immediately.
 
-## 组成部分
+## Components
 
-推理过程中 GPU 显存由三大部分消耗：
+GPU memory during inference is consumed by three major parts:
 
 ```
 ┌─────────────────────────────────────────┐
-│           GPU 显存布局                    │
+│           GPU memory layout             │
 ├─────────────────────────────────────────┤
-│  模型权重           （静态）              │
-│  KV Cache          （动态）              │
-│  运行时开销         （半静态）            │
-│  安全余量           （10%）              │
+│  Model weights        (static)          │
+│  KV Cache             (dynamic)         │
+│  Runtime overhead     (semi-static)     │
+│  Safety margin        (10%)             │
 └─────────────────────────────────────────┘
 ```
 
-## 公式
+## Formulas
 
-### 模型权重显存（每卡）
+### Model weight memory (per GPU)
 
 ```
-weight_per_gpu = 参数量 × 每参数字节数 / TP / PP
+weight_per_gpu = parameter count × bytes per param / TP / PP
 ```
 
-每参数字节数：
-| 精度 | 字节数 |
+Bytes per parameter:
+| Precision | Bytes |
 |------|--------|
 | bf16/fp16 | 2 |
 | fp8/int8  | 1 |
 | int4      | 0.5 |
 
-示例：Qwen3-32B，FP8，TP=4，PP=1
+Example: Qwen3-32B, FP8, TP=4, PP=1
 ```
-32 × 10⁹ × 1 / 4 / 1 = 8 × 10⁹ 字节 ≈ 7.45 GB 每卡
+32 × 10⁹ × 1 / 4 / 1 = 8 × 10⁹ bytes ≈ 7.45 GB per GPU
 ```
 
-### KV Cache 显存（每卡）
+### KV cache memory (per GPU)
 
-每个 Token 在 KV Cache 中占用：
+Per-token KV cache footprint:
 ```
 kv_per_token = 2 × num_layers × num_kv_heads × head_dim × kv_dtype_bytes / TP / PP
 ```
 
-因子 2 是因为 K 和 V 两个张量；PP 切分后每卡仅持有 `num_layers/PP` 层，故一并除以 PP。
-`kv_dtype=auto` 时 `kv_dtype_bytes` 跟随模型权重精度（fp8 权重 → 1 byte，bf16 → 2 bytes）。
+The factor 2 accounts for the K and V tensors; after PP splitting each GPU holds only `num_layers/PP` layers, hence the division by PP.
+When `kv_dtype=auto`, `kv_dtype_bytes` follows the model weight precision (fp8 weights → 1 byte, bf16 → 2 bytes).
 
-KV Cache 总量：
+Total KV cache:
 ```
 kv_total = kv_per_token × max_num_seqs × context_length
 ```
 
-其中 `context_length` 设为 `min(input_p99 + output_p99, max_model_len)`。
+where `context_length` is set to `min(input_p99 + output_p99, max_model_len)`.
 
-取 `min` 的另一半后果同样要写明：当 `input_p99 + output_p99 > max_model_len` 时，超窗请求在后端会被截断或直接拒绝，方案的延迟 / 吞吐 / 显存只对「装得下」的那部分流量成立。plan 报告与 `plan` 终端摘要都会点名这一条（`P99 输入 + P99 输出 = 5000 token 已超过 max_model_len=4096 …`；数值保留必要小数，4096.01 不会取整成 4096 而看不出越界）——它比任何 SLO 超出都更根本：SLO 说的是慢，这条说的是跑不完。
+The other consequence of taking the `min` must also be stated: when `input_p99 + output_p99 > max_model_len`, over-window requests are truncated or rejected outright by the backend, so the plan's latency / throughput / memory conclusions only hold for the portion of traffic that "fits". Both the plan report and the `plan` terminal summary call this out (`P99 input + P99 output = 5000 tokens already exceeds max_model_len=4096 …`; numbers keep necessary decimal places — 4096.01 must not be rounded to 4096, hiding the over-window). This is more fundamental than any SLO violation: SLO violations mean slow; this one means requests never complete.
 
-> 这个 `context_length` 决定了「峰值显存」到底是什么：它是**观测负载下的峰值**，不是最坏情况的上界。同一方案在接近 `max_model_len` 的请求下，单序列 KV 会比假设值大好几倍。因此方案记录 `kv_sizing_context_tokens`，plan 报告在 `## Memory Estimation` 写出这个数字，并在它小于窗口长度时显式告警「显存余量不是最坏情况上界」，`## Unverified Assumptions` 同步声明这条口径——只给「每 token 多少字节」和「峰值 56.5 GB、余量 29%」而省略上下文长度，等于把典型值当上界读。`plan` 的终端摘要同样打印「显存余量 77.8% 不是最坏情况上界：它按 5465 token/序列 估算…约为假设值的 6.0 倍…几条并发的长上下文请求就能吃光余量并 OOM」——这一条尤其不能只留在报告里，因为规划侧藏起来的正是 reconcile 侧的第一优先级信号（OOM 会直接触发降并发）。
+> This `context_length` defines what the "peak memory" actually is: it is the **peak under observed load**, not a worst-case upper bound. Under requests near `max_model_len`, the same plan's per-sequence KV would be several times the assumed value. Therefore plans record `kv_sizing_context_tokens`; the plan report writes this number in `## Memory Estimation` and explicitly warns "memory headroom is not a worst-case upper bound" whenever it is smaller than the window length, with `## Unverified Assumptions` stating the same basis. Giving only "bytes per token" and "peak 56.5 GB, headroom 29%" while omitting the context length amounts to presenting a typical value as an upper bound. The `plan` terminal summary likewise prints "memory headroom 77.8% is not a worst-case upper bound: it is computed at 5465 tokens per sequence… about 6.0× the assumed value… a few concurrent long-context requests can exhaust the headroom and OOM" — this one must not live only in the report, because what the planning side hides is precisely the reconciler's top-priority signal (OOM directly triggers concurrency reduction).
 
-示例：Qwen3-32B，TP=4，bf16 KV，64 并发 × 7000 上下文
+Example: Qwen3-32B, TP=4, bf16 KV, 64 concurrency × 7000 context
 ```
-kv_per_token = 2 × 64 × 8 × 128 × 2 / 4 = 65,536 字节
+kv_per_token = 2 × 64 × 8 × 128 × 2 / 4 = 65,536 bytes
 kv_total = 65,536 × 64 × 7000 ≈ 27.3 GB
 ```
 
-### 运行时开销
+### Runtime overhead
 
-固定估算，覆盖：
-- 前向传播中的激活内存
-- CUDA Graph 捕获缓冲区
-- 框架内部缓冲区（vLLM/SGLang 调度器、Tokenizer 等）
-- 临时张量
+A fixed estimate covering:
+- Activation memory during forward passes
+- CUDA Graph capture buffers
+- Framework internal buffers (vLLM/SGLang scheduler, tokenizer, etc.)
+- Temporary tensors
 
-默认回退值：**7 GB**（代码内唯一默认，`DEFAULT_RUNTIME_OVERHEAD_GB`；`ProfileLookup` 的「无匹配 profile」保守默认也复用该常量，见 `estimator/profile_lookup.py`）。
+Default fallback value: **7 GB** (the only default in code, `DEFAULT_RUNTIME_OVERHEAD_GB`; the "no matching profile" conservative default in `ProfileLookup` reuses the same constant, see `estimator/profile_lookup.py`).
 
-> 该值优先取 runtime profile 中的 `runtime_memory_overhead_gb`（候选生成阶段按 GPU/后端/精度/TP 查询 profile 后传入估算器）。profile 中常见取值 5.0~7.0 GB（小 GPU / SGLang 偏低、H 系列 vLLM 偏高，如三场景的推荐配置用 6.0 GB）；仅当无匹配 profile 时才回退到默认 7 GB。
+> This value prefers `runtime_memory_overhead_gb` from the runtime profile (looked up by GPU/backend/precision/TP during candidate generation and passed into the estimator). Profiles typically carry 5.0–7.0 GB (lower for small GPUs / SGLang, higher for H-series vLLM; e.g., the recommended configurations of the three scenarios use 6.0 GB). Only when no profile matches does it fall back to the default 7 GB.
 
-### 安全余量
+### Safety margin
 
-在小计上乘以 10%，用于应对：
-- 显存碎片
-- 峰值 vs 平均分配差异
-- 长序列时的意外峰值
+A factor of 10% applied to the subtotal, to absorb:
+- Memory fragmentation
+- Peak vs. average allocation differences
+- Unexpected spikes on long sequences
 
-### 总公式
+### Total formula
 
 ```
-total = (模型权重 + KV Cache + 运行时开销) × 1.10
+total = (model weights + KV cache + runtime overhead) × 1.10
 ```
 
-> 单位说明：代码内部统一以 **GiB（1024³ 字节）** 为 GB 口径（`/ 1024**3`）。文档中的数值若按十进制 GB（10⁹）换算会有约 7% 差异，以代码为准。
+> Unit note: the code consistently uses **GiB (1024³ bytes)** as its GB basis (`/ 1024**3`). Numbers in this document converted with decimal GB (10⁹) differ by roughly 7%; the code is authoritative.
 
-## 可行性判断
+## Feasibility Check
 
-配置**可行**的条件：
+A configuration is **feasible** when:
 ```
 total ≤ gpu_memory_gb × 0.95
 ```
 
-0.95 因子为 OS/驱动预留 5% 显存。
+The 0.95 factor reserves 5% of memory for the OS/drivers.
 
-## 参数对显存的影响
+## Effect of Each Parameter on Memory
 
-| 变更 | 显存影响 | 权衡 |
+| Change | Memory effect | Trade-off |
 |------|----------|------|
-| TP ↑ | 权重 ↓，KV ↓ | 需要更多 GPU，通信开销增加 |
-| PP ↑ | 权重 ↓ | Pipeline 气泡，延迟增加 |
-| FP8 精度 | 权重 ↓ 50% | ~0.5% 质量损失 |
-| FP8 KV Cache | KV ↓ 50% | ~0.2% 质量损失 |
-| max_num_seqs ↓ | KV ↓ | 吞吐降低 |
-| 上下文长度 ↓ | KV ↓ | 无法服务长请求 |
+| TP ↑ | Weights ↓, KV ↓ | More GPUs required, higher communication overhead |
+| PP ↑ | Weights ↓ | Pipeline bubble, higher latency |
+| FP8 precision | Weights ↓ 50% | ~0.5% quality loss |
+| FP8 KV cache | KV ↓ 50% | ~0.2% quality loss |
+| max_num_seqs ↓ | KV ↓ | Lower throughput |
+| Context length ↓ | KV ↓ | Long requests cannot be served |
 
-## 局限性
+## Limitations
 
-- 激活内存作为运行时开销的一部分近似处理，未逐层计算
-- 未建模 PagedAttention（vLLM 块级 KV 管理）的显存节省
-- Prefix Cache 共享内存未显式建模
-- 未考虑 Speculative Decoding 的额外显存开销
+- Activation memory is approximated as part of runtime overhead, not computed layer by layer
+- Memory savings from PagedAttention (vLLM's block-level KV management) are not modeled
+- Prefix cache shared memory is not explicitly modeled
+- Extra memory overhead of speculative decoding is not considered

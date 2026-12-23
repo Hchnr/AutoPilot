@@ -1,4 +1,4 @@
-"""模型 Spec 数据结构."""
+"""Model spec data structures."""
 
 import math
 import re
@@ -8,49 +8,54 @@ from pydantic import ConfigDict, Field, field_validator, model_validator
 from autopilot.models.backend import VALID_PRECISIONS
 from autopilot.models.base import StrictInputModel
 
-# 参数量字符串：可选小数 + 可选 B 后缀（大小写不敏感），如 "32B"、"0.5B"、"32"
+# Parameter-count string: optional decimal + optional B suffix
+# (case-insensitive), e.g. "32B", "0.5B", "32"
 _PARAM_COUNT_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*[Bb]?\s*$")
 
-# 当前只对 decoder-only 建模：KV cache 按「2 × num_layers × num_kv_heads × head_dim」
-# 估算、权重按 param_count 估算。接受 MoE / encoder-decoder 等其他取值会让产物
-# 看起来正常，实际却完全按 decoder-only 计算，因此加载期直接拒绝。
+# Currently only decoder-only is modeled: KV cache is estimated as
+# "2 × num_layers × num_kv_heads × head_dim" and weights by param_count.
+# Accepting MoE / encoder-decoder and other values would make the output
+# look correct while actually computing everything as decoder-only,
+# so they are rejected at load time.
 SUPPORTED_ARCHITECTURES = ("decoder_only",)
 
 
 def _parse_param_count_billion(value: str) -> float:
-    """解析参数量字符串为「十亿」单位浮点数.
+    """Parse a parameter-count string into a float in billions.
 
-    接受 "32B" / "0.5b" / "32"（无后缀按十亿解释）。非法格式抛出 ValueError。
+    Accepts "32B" / "0.5b" / "32" (no suffix is interpreted as billions).
+    Raises ValueError for invalid formats.
     """
     m = _PARAM_COUNT_RE.match(value)
     if m is None:
         raise ValueError(
-            f"无法解析参数量: {value!r}（应形如 '32B'、'0.5B' 或 '32'）"
+            f"cannot parse parameter count: {value!r} (expected forms like '32B', '0.5B', or '32')"
         )
     billion = float(m.group(1))
     if not math.isfinite(billion) or not math.isfinite(billion * 1e9):
         raise ValueError(
-            f"参数量过大，无法换算为整数参数量: {value!r}"
-            "（param_count 交由 int() 时会 OverflowError，应加载期拒绝）"
+            f"parameter count is too large to convert to an integer count: {value!r}"
+            " (int() on param_count raises OverflowError, so it is rejected at load time)"
         )
     if billion <= 0:
         raise ValueError(
-            f"参数量必须为正数: {value!r}（0 参数模型物理不存在，"
-            "按 0 估算会让所有候选显存虚宽、置信度虚高）"
+            f"parameter count must be positive: {value!r} (a 0-parameter model does not"
+            " physically exist; estimating with 0 inflates memory headroom and confidence)"
         )
     if int(billion * 1e9) < 1:
         raise ValueError(
-            f"参数量过小，换算为整数参数量不足 1: {value!r}（param_count 取整为 0，"
-            "同样会让所有候选显存虚宽、置信度虚高）"
+            f"parameter count is too small, fewer than 1 after conversion: {value!r}"
+            " (param_count truncates to 0, which likewise inflates memory headroom and confidence)"
         )
     return billion
 
 
 class ModelSpec(StrictInputModel):
-    """模型架构和属性定义.
+    """Model architecture and attribute definitions.
 
-    禁止未知字段：字段名拼写偏差（如 ``num_layer``）会被静默忽略并回退到
-    默认值，导致架构参数错误却不报错。
+    Unknown fields are forbidden: a field-name typo (e.g. ``num_layer``)
+    would be silently ignored and fall back to the default, making the
+    architecture parameters wrong without any error.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -74,68 +79,74 @@ class ModelSpec(StrictInputModel):
 
     @property
     def param_count_billion(self) -> float:
-        """解析参数量为浮点数（单位: 十亿）."""
+        """Parsed parameter count as a float (unit: billions)."""
         return _parse_param_count_billion(self.parameter_count)
 
     @property
     def param_count(self) -> int:
-        """总参数量."""
+        """Total parameter count."""
         return int(self.param_count_billion * 1e9)
 
     @field_validator("parameter_count")
     @classmethod
     def validate_parameter_count(cls, v: str) -> str:
-        """加载期即校验参数量格式，避免错误推迟到候选生成阶段才暴露."""
+        """Validate the parameter count format at load time so the error is
+        not deferred to candidate generation."""
         _parse_param_count_billion(v)
         return v
 
     @field_validator("architecture")
     @classmethod
     def validate_architecture(cls, v: str) -> str:
-        """只接受已建模的架构，避免其他架构被静默按 decoder-only 规划."""
+        """Only accept modeled architectures, avoiding other architectures
+        being silently planned as decoder-only."""
         if v not in SUPPORTED_ARCHITECTURES:
             raise ValueError(
-                f"不支持的架构: {v}, 可选: {list(SUPPORTED_ARCHITECTURES)}"
-                "（KV cache 与权重估算均按 decoder-only 建模）"
+                f"unsupported architecture: {v}, allowed: {list(SUPPORTED_ARCHITECTURES)}"
+                " (both KV cache and weight estimation are modeled as decoder-only)"
             )
         return v
 
     @field_validator("supported_precisions")
     @classmethod
     def validate_precisions(cls, v: list[str]) -> list[str]:
-        """精度取值必须已知且列表非空.
+        """Precision values must be known and the list non-empty.
 
-        空列表能通过逐项校验，但「模型精度 ∩ 后端精度」恒为空，plan 只会报
-        「无法生成任何可行部署方案」——读者会去排查显存/SLO，真实原因是
-        model.yaml 没有声明任何可用精度。与 backend/cluster/profiles 的非空
-        校验保持同一口径，在加载边界说清根因。
+        An empty list passes per-item validation, but
+        "model precision ∩ backend precision" is always empty, so plan
+        only reports "no feasible deployment plan can be generated" —
+        the reader would go check memory/SLO, while the real cause is
+        model.yaml declaring no usable precision. Same convention as the
+        non-empty checks in backend/cluster/profiles: state the root cause
+        at the load boundary.
         """
         if not v:
             raise ValueError(
-                "supported_precisions 不能为空：至少需要声明一种模型支持的精度"
+                "supported_precisions must not be empty: at least one model-supported precision is required"
             )
         for p in v:
             if p not in VALID_PRECISIONS:
-                raise ValueError(f"不支持的精度: {p}, 可选: {VALID_PRECISIONS}")
+                raise ValueError(f"unsupported precision: {p}, allowed: {VALID_PRECISIONS}")
         dupes = sorted({p for p in v if v.count(p) > 1})
         if dupes:
             raise ValueError(
-                f"supported_precisions 不能重复，重复: {dupes}"
-                "（重复项会生成完全相同的候选，挤占备选方案名额）"
+                f"supported_precisions must not contain duplicates, duplicates: {dupes}"
+                " (duplicates generate identical candidates, crowding out the plan slots)"
             )
         return v
 
     @model_validator(mode="after")
     def validate_head_divisibility(self) -> "ModelSpec":
-        """保证 attention head 与 KV head 的整除关系，避免 head_dim 静默截断."""
+        """Ensure attention heads divide KV heads correctly, avoiding silent
+        truncation of head_dim."""
         if self.hidden_size % self.num_attention_heads != 0:
             raise ValueError(
-                f"hidden_size({self.hidden_size}) 必须能被 "
-                f"num_attention_heads({self.num_attention_heads}) 整除"
+                f"hidden_size({self.hidden_size}) must be divisible by "
+                f"num_attention_heads({self.num_attention_heads})"
             )
         if self.num_attention_heads % self.num_kv_heads != 0:
             raise ValueError(
-                f"num_attention_heads({self.num_attention_heads}) 必须能被 "
-                f"num_kv_heads({self.num_kv_heads}) 整除"
+                f"num_attention_heads({self.num_attention_heads}) must be divisible by "
+                f"num_kv_heads({self.num_kv_heads})"
             )
         return self

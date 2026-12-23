@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "autopilot"
 version = "0.1.0"
-description = "大模型 GPU 推理部署自动优化系统"
+description = "Automated optimization system for LLM GPU inference deployment"
 requires-python = ">=3.11"
 dependencies = [
     "click>=8.1.7",
@@ -37,7 +37,7 @@ src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W", "UP", "B"]
-# 现有代码存在大量中文长行描述，不强制 88 列换行
+# Existing code contains long descriptive lines; 88-column wrapping is not enforced
 ignore = ["E501"]
 
 [tool.mypy]

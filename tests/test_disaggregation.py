@@ -71,8 +71,8 @@ class TestAssessDisaggregation:
         advisory = assess_disaggregation(workload, cluster)
         assert advisory is not None
         assert advisory.trigger == "prefill_dominated"
-        assert advisory.prefill_pool_id == "pool-a"  # 最高显存池承接 prefill
-        assert advisory.decode_pool_id == "pool-b"  # 最便宜池承接 decode
+        assert advisory.prefill_pool_id == "pool-a"  # the highest-memory pool takes prefill
+        assert advisory.decode_pool_id == "pool-b"  # the cheapest pool takes decode
         assert "not modeled" in advisory.caveat
 
     def test_decode_dominated_two_pools_advises_split(self):
@@ -83,8 +83,8 @@ class TestAssessDisaggregation:
         advisory = assess_disaggregation(workload, cluster)
         assert advisory is not None
         assert advisory.trigger == "decode_dominated"
-        assert advisory.prefill_pool_id == "pool-b"  # 最便宜池承接 prefill
-        assert advisory.decode_pool_id == "pool-a"  # 最大显存池承接 decode
+        assert advisory.prefill_pool_id == "pool-b"  # the cheapest pool takes prefill
+        assert advisory.decode_pool_id == "pool-a"  # the largest-memory pool takes decode
 
     def test_single_pool_no_advisory(self):
         workload = _workload(io_ratio=4.0)
@@ -101,12 +101,14 @@ class TestAssessDisaggregation:
     def test_identical_pools_collapse_to_one_pool_no_advisory(self):
         workload = _workload(io_ratio=4.0)
         cluster = _cluster([_pool("pool-a"), _pool("pool-b")])
-        # 规格完全一致时 max/min 判据收敛到同一个池：单池上的"分离"不是分离。
+        # When the specs are completely identical, the max/min criteria
+        # converge to the same pool: a "split" over a single pool is not a split.
         assert assess_disaggregation(workload, cluster) is None
 
     def test_boundary_ratio_exact_three_is_not_prefill_dominated(self):
-        # is_prefill_heavy 的判据是 input/output > 3，恰好 3 不触发；对照组
-        # 3.5 触发（见 test_prefill_dominated_two_pools_advises_split 的 4.0）。
+        # The is_prefill_heavy criterion is input/output > 3; exactly 3 does not
+        # trigger; the control case 3.5 triggers (see 4.0 in
+        # test_prefill_dominated_two_pools_advises_split).
         workload = _workload(io_ratio=3.0)
         cluster = _cluster(
             [_pool("pool-a"), _pool("pool-b", memory_gb=48, cost=1.5)]
@@ -114,7 +116,8 @@ class TestAssessDisaggregation:
         assert assess_disaggregation(workload, cluster) is None
 
     def test_boundary_decode_ratio_exactly_four_triggers(self):
-        # output/input >= 4 触发 decode_dominated；对照 0.2（=5）已验证为 True。
+        # output/input >= 4 triggers decode_dominated; the control case 0.2
+        # (=5) is already verified as True.
         workload = _workload(io_ratio=0.25)
         cluster = _cluster(
             [_pool("pool-a"), _pool("pool-b", memory_gb=48, cost=1.5)]

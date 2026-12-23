@@ -1,4 +1,4 @@
-"""候选方案生成器 - 穷举搜索空间并剪枝."""
+"""Candidate plan generator - exhaustively searches the space and prunes it."""
 
 import logging
 import math
@@ -18,15 +18,19 @@ from autopilot.planner.diagnostics import CandidateDiagnostics
 
 logger = logging.getLogger(__name__)
 
-# Prefix Cache 启用阈值（单一来源，供决策与报告理由共用）
+# Prefix Cache enablement thresholds (single source of truth, shared by
+# decisions and report rationales)
 PREFIX_CACHE_MIN_COVERAGE = 0.3
 PREFIX_CACHE_MIN_REUSE = 0.3
 
-# max_num_seqs 下限（单一来源）：低于该值单 replica 吞吐过低，不如换 TP/PP 或加卡
+# max_num_seqs floor (single source of truth): below this a single replica's
+# throughput is too low; switching TP/PP or adding GPUs is a better option.
 MIN_MAX_NUM_SEQS = 16
 
-# 权重精度对质量保持率的影响（单一来源；bf16/fp16 视为无损）。
-# 此前仅对 fp8 计惩罚，导致 int8/int4 被当作无损，质量约束形同虚设。
+# Impact of weight precision on quality retention (single source of truth;
+# bf16/fp16 are treated as lossless).
+# Previously only fp8 incurred a penalty, which made int8/int4 look lossless
+# and turned the quality constraint into a no-op.
 PRECISION_QUALITY_RETENTION: dict[str, float] = {
     "bf16": 1.0,
     "fp16": 1.0,
@@ -35,7 +39,8 @@ PRECISION_QUALITY_RETENTION: dict[str, float] = {
     "int4": 0.96,
 }
 
-# KV Cache dtype 额外带来的质量损失（auto 跟随权重精度，不在此表内）
+# Additional quality loss introduced by the KV cache dtype
+# (``auto`` follows the weight precision and is not listed here)
 KV_DTYPE_QUALITY_RETENTION: dict[str, float] = {
     "fp8": 0.998,
     "int8": 0.998,
@@ -44,11 +49,13 @@ KV_DTYPE_QUALITY_RETENTION: dict[str, float] = {
 
 
 def combined_quality_retention(precision: str, kv_dtype: str) -> float:
-    """权重精度与实际生效 KV dtype 的合并质量保持率（planner/reconcile 同判）.
+    """Combined quality retention of weight precision and the effective KV dtype (same judgment as planner/reconcile).
 
-    ``auto`` 跟随权重精度，因此 fp8 权重 + ``auto`` 与显式 ``fp8`` KV 是同一份
-    物理配置，必须按相同保持率判定。收在一处避免 planner 候选过滤与 reconcile
-    的 fp8 切换门禁各自计算、口径漂移。
+    ``auto`` follows the weight precision, so fp8 weights + ``auto`` and an
+    explicit ``fp8`` KV are the same physical configuration and must be judged
+    by the same retention factor. Keeping this in one place avoids divergent
+    calculations between the planner's candidate filtering and reconcile's
+    fp8-switch gate.
     """
     effective_kv_dtype = precision if kv_dtype == "auto" else kv_dtype
     return PRECISION_QUALITY_RETENTION.get(
@@ -59,10 +66,12 @@ def combined_quality_retention(precision: str, kv_dtype: str) -> float:
 def quality_retention_meets(
     precision: str, kv_dtype: str, minimum_required: float
 ) -> bool:
-    """合并质量保持率是否满足最低要求（恰等于阈值时的浮点噪声视为满足）.
+    """Whether the combined quality retention meets the minimum requirement (float noise when exactly equal to the threshold is treated as meeting it).
 
-    例：int4 权重 + int4 KV 理论保持率 0.96 × 0.995 = 0.9552，浮点乘积为
-    0.9551999999999999，严格 ``<`` 会把等值合法的候选/切换误判为违反约束。
+    Example: int4 weights + int4 KV have a theoretical retention of
+    0.96 x 0.995 = 0.9552; the float product is 0.9551999999999999, and a
+    strict ``<`` would wrongly treat exactly-equal, legitimate
+    candidates/switches as constraint violations.
     """
     retention = combined_quality_retention(precision, kv_dtype)
     if retention >= minimum_required:
@@ -73,12 +82,14 @@ def quality_retention_meets(
 
 
 def exceeds_prefix_cache_threshold(value: float, threshold: float) -> bool:
-    """Prefix Cache 指标是否严格超过阈值（恰等于阈值的浮点噪声视为未超过）.
+    """Whether a Prefix Cache metric strictly exceeds the threshold (float noise when exactly equal to the threshold is treated as not exceeding it).
 
-    复用率由 ``1 - unique/with`` 计算：数学上恰好 30% 的复用率（如 7/10）
-    得到 0.30000000000000004，严格 ``>`` 会误判达标；而覆盖率恰为 30%
-    （3/10）得到 0.29999999999999999 被正确判为未达标。同一阈值下两个口径
-    结论相反，且违背「需 >30%」的语义。
+    The reuse rate is computed as ``1 - unique/with``: a reuse rate that is
+    mathematically exactly 30% (e.g. 7/10) yields 0.30000000000000004, and a
+    strict ``>`` would wrongly treat it as meeting the bar; whereas a coverage
+    of exactly 30% (3/10) yields 0.29999999999999999 and is correctly treated
+    as not meeting it. Under the same threshold, the two metrics would give
+    opposite conclusions, which violates the semantics of "must be > 30%".
     """
     if value <= threshold:
         return False
@@ -92,7 +103,7 @@ def _resolve_profile(
     precision: str,
     tp: int,
 ) -> ProfileLookupResult | None:
-    """一次查询同时得到运行时开销与吞吐能力（避免同参数重复 lookup 重复告警）."""
+    """A single lookup yields both the runtime overhead and the throughput capability (avoids duplicate lookups/warnings for the same parameters)."""
     if profile_lookup is None:
         return None
     return profile_lookup.lookup(
@@ -103,28 +114,29 @@ def _resolve_profile(
 def _warn_unknown_arch_once(
     gpu_type: str, warned: set[tuple[str, str]], aspect: str
 ) -> None:
-    """未知型号的每个未校验方面只告警一次：不替用户猜架构，也不静默放行 fp8."""
+    """Each unverified aspect of an unknown model is warned about only once: never guess the architecture for the user, and never silently allow fp8."""
     key = (gpu_type, aspect)
     if key in warned:
         return
     warned.add(key)
     logger.warning(
-        "无法判断 %s 的 GPU 架构（未收录该型号），因此没有校验 %s 是否受支持；"
-        "请自行确认，或把 gpu_type 改成已知型号",
+        "Unable to determine the GPU architecture of %s (model not catalogued), "
+        "so %s support was not verified; please confirm yourself, or change "
+        "gpu_type to a known model",
         gpu_type,
         aspect,
     )
 
 
 def _resolve_runtime_overhead(profile_result: ProfileLookupResult | None) -> float:
-    """从 profile 查询结果解析运行时开销；无 profile 时回退默认值."""
+    """Resolve the runtime overhead from a profile lookup result; fall back to the default when no profile is available."""
     if profile_result is None:
         return DEFAULT_RUNTIME_OVERHEAD_GB
     return profile_result.profile.runtime_memory_overhead_gb
 
 
 def _max_num_seqs_tier_cap(gpu_memory_gb: float) -> int:
-    """单卡显存档位允许的并发上限（≥80GB / ≥48GB / 更小卡各一档）."""
+    """Concurrency cap allowed by each per-GPU memory tier (>=80GB / >=48GB / smaller cards)."""
     if gpu_memory_gb >= 80:
         return 256
     if gpu_memory_gb >= 48:
@@ -133,10 +145,11 @@ def _max_num_seqs_tier_cap(gpu_memory_gb: float) -> int:
 
 
 def _decide_max_num_seqs(workload: WorkloadSummary, gpu_memory_gb: float) -> int:
-    """根据 workload 并发估算和 GPU 显存决定 max_num_seqs."""
-    # 基础值：并发估算 * 1.5 headroom；不足下限时抬到 MIN_MAX_NUM_SEQS
+    """Decide max_num_seqs from the workload concurrency estimate and GPU memory."""
+    # Base value: concurrency estimate * 1.5 headroom; raised to
+    # MIN_MAX_NUM_SEQS when below the floor
     base = max(int(workload.estimated_concurrency * 1.5), MIN_MAX_NUM_SEQS)
-    # 显存越大允许越多并发
+    # Larger memory allows more concurrency
     return min(base, _max_num_seqs_tier_cap(gpu_memory_gb))
 
 
@@ -152,18 +165,22 @@ def _fit_max_num_seqs(
     gpu_memory_gb: float,
     runtime_overhead_gb: float,
 ) -> tuple[int, float] | None:
-    """把并发上限收敛到「显存实际放得下」的最大值.
+    """Converge the concurrency cap to the largest value that actually fits in memory.
 
-    `_decide_max_num_seqs` 只按显存容量粗分档（≥80/48/<48GB），真正的 KV 占用还
-    取决于 `max_num_seqs × 上下文长度`。高并发 + 长上下文时它估出的并发上限会放不
-    下，旧实现直接把整个 (pool, backend, precision, tp, pp, kv) 组合剪掉，于是出现
-    「压低 max_num_seqs 就能跑，却报无可行方案」的假阴性。
+    `_decide_max_num_seqs` only makes a coarse memory-capacity split
+    (>=80/48/<48GB); the actual KV footprint also depends on
+    `max_num_seqs x context length`. With high concurrency + long contexts its
+    estimate does not fit, and the old implementation pruned the entire
+    (pool, backend, precision, tp, pp, kv) combination, producing the false
+    negative of "lowering max_num_seqs would work, yet no feasible plan exists".
 
-    显存占用随 `max_num_seqs` 单调不减，故先试决策值（常见情形一次命中，行为不变），
-    放不下则在 [MIN_MAX_NUM_SEQS, decided) 上二分，取下限仍放不下才判定该组合不可行。
+    Memory usage is monotonically non-decreasing in `max_num_seqs`, so first
+    try the decided value (the common case hits in one probe, behavior
+    unchanged); if it does not fit, bisect over [MIN_MAX_NUM_SEQS, decided);
+    only if even the floor does not fit is the combination deemed infeasible.
 
     Returns:
-        (max_num_seqs, 估算显存 GB)；下限也不可行时返回 None。
+        (max_num_seqs, estimated memory GB); None when even the floor is infeasible.
     """
 
     def check(seqs: int) -> tuple[bool, float]:
@@ -198,7 +215,7 @@ def _fit_max_num_seqs(
             high = mid - 1
 
     logger.info(
-        "显存受限：max_num_seqs %d → %d（tp=%d pp=%d kv_dtype=%s）",
+        "Memory-constrained: max_num_seqs %d -> %d (tp=%d pp=%d kv_dtype=%s)",
         decided,
         best[0],
         tp,
@@ -209,18 +226,18 @@ def _fit_max_num_seqs(
 
 
 def _decide_batch_tokens(workload: WorkloadSummary, max_num_seqs: int) -> int:
-    """决定 max_num_batched_tokens."""
-    # 取 input P90 * max_num_seqs 的合理上界
+    """Decide max_num_batched_tokens."""
+    # Reasonable upper bound: input P90 * max_num_seqs
     prefill_budget = int(workload.input_tokens_p90 * max_num_seqs * 0.5)
     return max(min(prefill_budget, 16384), 2048)
 
 
 def _decide_prefix_cache(workload: WorkloadSummary) -> bool:
-    """根据 prefix 复用率决定是否开启 prefix cache.
+    """Decide whether to enable prefix cache based on the prefix reuse rate.
 
-    需要同时满足:
-    - 有足够多的请求携带 prefix (>30% 的请求)
-    - prefix 本身有较好的复用率 (>0.3)
+    Requires both:
+    - enough requests carry a prefix (>30% of requests)
+    - the prefix itself has a decent reuse rate (>0.3)
     """
     prefix_coverage = workload.requests_with_prefix / max(workload.total_requests, 1)
     return exceeds_prefix_cache_threshold(
@@ -231,15 +248,16 @@ def _decide_prefix_cache(workload: WorkloadSummary) -> bool:
 
 
 def _decide_chunked_prefill(workload: WorkloadSummary) -> bool:
-    """根据输入长度决定是否开启 chunked prefill."""
+    """Decide whether to enable chunked prefill based on input length."""
     return workload.input_tokens_p90 > 2048
 
 
 def _decide_prefill_chunk_size(workload: WorkloadSummary) -> int:
-    """决定 prefill chunk size.
+    """Decide the prefill chunk size.
 
-    prefill-heavy 场景下使用更小的分块，降低超长输入对首 token 延迟(TTFT)的阻塞；
-    decode-heavy 场景用较大的分块提升吞吐。
+    Prefill-heavy scenarios use smaller chunks to reduce the blocking of very
+    long inputs on time-to-first-token (TTFT); decode-heavy scenarios use
+    larger chunks to improve throughput.
     """
     p50 = workload.input_tokens_p50
     if workload.is_prefill_heavy:
@@ -264,12 +282,14 @@ def generate_candidates(
     profile_lookup: ProfileLookup | None = None,
     diagnostics: CandidateDiagnostics | None = None,
 ) -> list[DeploymentPlan]:
-    """生成所有可行候选方案.
+    """Generate all feasible candidate plans.
 
-    搜索空间: gpu_pool × backend × precision × tp × pp × kv_cache_dtype
-    剪枝: 显存不可行、GPU 数量不够、TP 不能整除 kv_heads、SLO 硬约束
+    Search space: gpu_pool x backend x precision x tp x pp x kv_cache_dtype
+    Pruning: infeasible memory, insufficient GPU count, TP not dividing
+    kv_heads, SLO hard constraints
 
-    ``diagnostics`` 用于记录各剪枝原因命中的次数，无可行方案时报出瓶颈分布。
+    ``diagnostics`` records how often each pruning reason is hit, so that the
+    bottleneck distribution can be reported when no feasible plan exists.
     """
     candidates = []
     constraints = slo.constraints
@@ -277,7 +297,7 @@ def generate_candidates(
 
     for pool in cluster.gpu_pools:
         for backend_name, backend in backends.backends.items():
-            # 交集精度
+            # Intersecting precisions
             common_precisions = [
                 p
                 for p in model.supported_precisions
@@ -285,10 +305,12 @@ def generate_candidates(
             ]
 
             for precision in common_precisions:
-                # fp8 requires gpu_arch >= sm_89（backends.yaml 里就是这句，但
-                # constraints 是自由文本、从未被解析）：A100（sm_80）上照样能选出
-                # fp8 权重或 fp8 KV，而 vLLM 在 sm_80 没有 fp8 kernel，方案到引擎
-                # 初始化就失败。型号未知时不猜，只告警一次、继续生成。
+                # fp8 requires gpu_arch >= sm_89 (this exact rule is in
+                # backends.yaml, but constraints are free text and never
+                # parsed): on A100 (sm_80) fp8 weights or fp8 KV can still be
+                # selected, yet vLLM has no fp8 kernel on sm_80, so the plan
+                # fails at engine init. When the model is unknown, don't
+                # guess - warn once and keep generating.
                 fp8_supported = supports_fp8(pool.gpu_type)
                 if precision == "fp8" and fp8_supported is False:
                     if diagnostics is not None:
@@ -297,31 +319,32 @@ def generate_candidates(
                     continue
                 if fp8_supported is None and precision == "fp8":
                     _warn_unknown_arch_once(
-                        pool.gpu_type, warned_unknown_arch, "fp8 权重精度"
+                        pool.gpu_type, warned_unknown_arch, "fp8 weight precision"
                     )
                 for tp in backend.tp_values:
-                    # TP 必须能整除 num_kv_heads
+                    # TP must divide num_kv_heads
                     if model.num_kv_heads % tp != 0:
                         if diagnostics is not None:
                             diagnostics.considered += 1
                             diagnostics.skipped_tp_indivisible += 1
                         continue
 
-                    # 运行时开销仅取决于 pool/backend/precision/tp，循环外解析一次
+                    # Runtime overhead depends only on pool/backend/precision/tp;
+                    # resolve it once outside the loop
                     profile_result = _resolve_profile(
                         profile_lookup, pool.gpu_type, backend_name, precision, tp
                     )
                     runtime_overhead = _resolve_runtime_overhead(profile_result)
 
                     for pp in backend.pp_values:
-                        # 层数必须能整除 PP
+                        # Layer count must divide PP
                         if model.num_layers % pp != 0:
                             if diagnostics is not None:
                                 diagnostics.considered += 1
                                 diagnostics.skipped_layers_indivisible += 1
                             continue
 
-                        # GPU 数量约束: tp * pp 不能超过 pool count
+                        # GPU count constraint: tp * pp must not exceed the pool count
                         gpus_per_replica = tp * pp
                         if gpus_per_replica > pool.count:
                             if diagnostics is not None:
@@ -332,7 +355,8 @@ def generate_candidates(
                         for kv_dtype in backend.supported_kv_cache_dtypes:
                             if diagnostics is not None:
                                 diagnostics.considered += 1
-                            # fp8 KV cache 同样要 sm_89：A100 上开 fp8 KV 会直接拒绝启动
+                            # fp8 KV cache likewise requires sm_89: enabling
+                            # fp8 KV on A100 gets the startup rejected outright
                             if kv_dtype == "fp8":
                                 if fp8_supported is False:
                                     if diagnostics is not None:
@@ -344,10 +368,13 @@ def generate_candidates(
                                         warned_unknown_arch,
                                         "fp8 KV cache",
                                     )
-                            # 质量约束: 权重精度 + 实际 KV dtype 的损失累乘。
-                            # auto 跟随权重精度，因此 fp8 权重 + auto 与显式 fp8 KV
-                            # 是同一份物理配置，必须按相同保持率判定，否则显式
-                            # fp8 因 0.995×0.998 被剪、auto 却按 0.995 放行。
+                            # Quality constraint: multiply the losses of the
+                            # weight precision and the effective KV dtype.
+                            # auto follows the weight precision, so fp8 weights
+                            # + auto and an explicit fp8 KV are the same
+                            # physical configuration and must be judged by the
+                            # same retention factor; otherwise explicit fp8 is
+                            # pruned for 0.995x0.998 while auto passes at 0.995.
                             if not quality_retention_meets(
                                 precision,
                                 kv_dtype,
@@ -357,7 +384,7 @@ def generate_candidates(
                                     diagnostics.skipped_quality += 1
                                 continue
 
-                            # 决定上下文长度（用 P99 input + output）
+                            # Decide the context length (P99 input + output)
                             context_len = int(
                                 min(
                                     workload.input_tokens_p99
@@ -366,20 +393,28 @@ def generate_candidates(
                                 )
                             )
 
-                            # 流量 token 全为零（或 99%+ 请求 token 为 0 使 P99 退化为
-                            # 0）时上下文长度为 0：KV cache、显存峰值与并发上限全部
-                            # 失去意义（按 0 token 会「装下」无穷并发），且
-                            # kv_sizing_context_tokens 的 ge=1 校验会以裸 pydantic
-                            # 错误崩溃，用户看不出根因在 traffic。在计算处直接拒绝。
+                            # When all traffic tokens are zero (or 99%+ of
+                            # request tokens are 0 so the P99 degenerates to 0),
+                            # the context length is 0: the KV cache, peak
+                            # memory, and concurrency cap all lose meaning
+                            # (0 tokens would "fit" infinite concurrency), and
+                            # the ge=1 validation of kv_sizing_context_tokens
+                            # would crash with a bare pydantic error that hides
+                            # the traffic root cause. Reject at the computation
+                            # site instead.
                             if context_len < 1:
                                 raise ValueError(
-                                    "流量的 P99 上下文长度为 0（input_tokens/output_tokens"
-                                    " 全为零或几乎全为零），无法估算 KV cache 与并发上限；"
-                                    "请检查 traffic.jsonl 的 token 字段是否真实"
+                                    "The traffic's P99 context length is 0 "
+                                    "(input_tokens/output_tokens are all zero or "
+                                    "nearly all zero); cannot estimate the KV cache "
+                                    "or concurrency cap; please check whether the "
+                                    "token fields in traffic.jsonl are real"
                                 )
 
-                            # 并发上限按显存收敛：放不下就压低 max_num_seqs，
-                            # 而不是把整个组合丢掉（否则会误报「无可行方案」）
+                            # Converge the concurrency cap to memory: lower
+                            # max_num_seqs instead of discarding the whole
+                            # combination (otherwise it would be misreported
+                            # as "no feasible plan")
                             fitted = _fit_max_num_seqs(
                                 decided=_decide_max_num_seqs(
                                     workload, pool.memory_gb
@@ -398,18 +433,18 @@ def generate_candidates(
                                     diagnostics.skipped_memory += 1
                                 continue
 
-                            # 决定 batch 参数
+                            # Decide batch parameters
                             max_num_seqs, estimated_mem = fitted
                             max_batched_tokens = _decide_batch_tokens(
                                 workload, max_num_seqs
                             )
 
-                            # 计算可用 replica 数（gpus_per_replica <= pool.count
-                            # 已在上面守卫，故此处至少为 1）
+                            # Available replica count (gpus_per_replica <=
+                            # pool.count is guarded above, so this is at least 1)
                             max_replicas = pool.count // gpus_per_replica
 
-                            # 根据吞吐需求估算需要的 replica
-                            # 简化：确保有足够 headroom
+                            # Estimate the replicas needed for the throughput demand
+                            # Simplification: ensure enough headroom
                             needed_replicas = max(
                                 _estimate_replicas(
                                     workload,
@@ -424,10 +459,10 @@ def generate_candidates(
                             )
                             replicas = min(max(needed_replicas, 1), max_replicas)
 
-                            # GPU 总数约束
+                            # Total GPU count constraint
                             total_gpus = replicas * gpus_per_replica
                             if total_gpus > constraints.maximum_gpu_count:
-                                # 缩减 replica
+                                # Shrink replicas
                                 replicas = (
                                     constraints.maximum_gpu_count // gpus_per_replica
                                 )
@@ -437,7 +472,7 @@ def generate_candidates(
                                     continue
                                 total_gpus = replicas * gpus_per_replica
 
-                            # Cache 决策
+                            # Cache decisions
                             enable_prefix_cache = _decide_prefix_cache(
                                 workload
                             ) and backend.features.get("prefix_cache", False)
@@ -445,14 +480,21 @@ def generate_candidates(
                                 workload
                             ) and backend.features.get("chunked_prefill", False)
                             chunk_size = _decide_prefill_chunk_size(workload)
-                            # 关闭 chunked prefill 时，一次前向必须装下整条 prompt：
-                            # 单批 token 预算就是可服务的上下文上限，而 vLLM 在
-                            # 「关闭 chunked prefill 且预算 < max_model_len」的组合下
-                            # 直接拒绝启动。实测 scenario_2（长生成、短输入）挑出的
-                            # 推荐方案正是 6104 vs 32768、chunked prefill 关闭——工具
-                            # 推荐一份自己都说起不来的配置，再让读者自己去改。这里改为
-                            # 由生成端保证自洽：预算装不下模型窗口就把 chunked prefill
-                            # 打开（chunk 压到预算以内），「关闭」只保留给预算够的模型。
+                            # With chunked prefill disabled, one forward pass
+                            # must fit the entire prompt: the per-batch token
+                            # budget is the servable context limit, and vLLM
+                            # rejects startup outright under the combination
+                            # "chunked prefill off and budget < max_model_len".
+                            # In practice scenario_2 (long generation, short
+                            # input) picked a recommendation of exactly
+                            # 6104 vs 32768 with chunked prefill off - the tool
+                            # would recommend a configuration it cannot itself
+                            # start and leave the reader to fix it. The
+                            # generator therefore guarantees self-consistency:
+                            # if the budget cannot fit the model window, turn
+                            # chunked prefill on (chunk squeezed within the
+                            # budget); "off" is reserved only for models whose
+                            # budget suffices.
                             if (
                                 not enable_chunked
                                 and backend.features.get("chunked_prefill", False)
@@ -461,12 +503,18 @@ def generate_candidates(
                                 enable_chunked = True
                                 chunk_size = min(chunk_size, max_batched_tokens)
 
-                            # 后端没有声明 chunked_prefill 能力时上面那步无法救场，只能
-                            # 反过来让预算覆盖整个窗口：关闭分块时一次前向必须装下整条
-                            # prompt，vLLM 在「预算 < max_model_len」时直接拒绝启动，故
-                            # 预算是被窗口定容的**下界**而不是上限。预算不参与延迟/吞吐
-                            # 估算（见 scorer），把它抬到窗口长度只是把「开不起来的配置」
-                            # 换成「能起来的配置」，不改变分数与容量结论。
+                            # When the backend does not declare the
+                            # chunked_prefill capability, the step above cannot
+                            # help; instead the budget must cover the whole
+                            # window: with chunking off, one forward pass must
+                            # fit the entire prompt, and vLLM rejects startup
+                            # when "budget < max_model_len", so the budget is a
+                            # **lower bound** sized by the window, not a cap.
+                            # The budget does not participate in latency or
+                            # throughput estimation (see scorer); raising it to
+                            # the window length merely turns "a config that
+                            # cannot start" into "one that can", without
+                            # changing the score or capacity conclusions.
                             if (
                                 not enable_chunked
                                 and max_batched_tokens < model.max_model_len
@@ -475,7 +523,7 @@ def generate_candidates(
                                     model.max_model_len, max_num_seqs
                                 )
 
-                            # 成本
+                            # Cost
                             hourly_cost = total_gpus * pool.hourly_cost_per_gpu
 
                             candidate = DeploymentPlan(
@@ -495,12 +543,16 @@ def generate_candidates(
                                 estimated_hourly_cost=hourly_cost,
                                 estimated_peak_memory_per_gpu_gb=estimated_mem,
                                 gpu_pool_capacity=pool.count,
-                                # 显存峰值是按这个上下文长度算出来的：写进方案，
-                                # 产物才能说明「峰值显存」对应多长的请求（而不是
-                                # 让读者以为它覆盖 max_model_len 的最坏情况）。
+                                # The peak memory is computed at this context
+                                # length: record it in the plan so the artifact
+                                # can state what request length "peak memory"
+                                # corresponds to (instead of leaving readers to
+                                # assume it covers the worst case of
+                                # max_model_len).
                                 kv_sizing_context_tokens=context_len,
-                                # 把规划速率写进方案：reconcile 需要判断观测流量
-                                # 是否还在本方案的适用范围内。
+                                # Record the planned rates in the plan: reconcile
+                                # needs to judge whether the observed traffic is
+                                # still within the plan's applicability.
                                 planned_avg_rps=workload.avg_rps,
                                 planned_peak_rps=workload.peak_rps,
                             )
@@ -516,32 +568,40 @@ def _required_replicas_by_capacity(
     workload: WorkloadSummary,
     min_headroom: float,
 ) -> int:
-    """按吞吐能力反推「满足容量余量」所需的最少副本数（无依据时返回 1，即不提要求）.
+    """Derive the minimum replicas needed to satisfy the capacity headroom from throughput capability (returns 1 when there is no basis, i.e. no requirement).
 
-    ``_estimate_replicas`` 只按并发估算，与评分阶段判定容量余量用的**吞吐**口径
-    不一致：长输入但并发低、输出短的负载（如 6 rps、输入 P90 4k、输出 25 token）
-    按并发只需要 1 个副本，而 1 个副本的 prefill 吞吐达不到
-    ``minimum_capacity_headroom``，该组合就在评分阶段被整条淘汰；池子里明明还有
-    卡可以靠加副本来满足，结果要么报「无法生成任何可行部署方案」，要么退而选择
-    评分更差的组合。实测 8×H800-80GB + 上述 trace：修复前推荐 TP=8/1 副本
-    （评分 0.661、confidence 0.70），修复后推荐 TP=4/2 副本（评分 0.732、
-    confidence 1.00、预估 TTFT 269ms vs 338ms），两者总价相同。
+    ``_estimate_replicas`` only estimates by concurrency, which differs from
+    the **throughput** basis the scoring stage uses for capacity headroom:
+    for a workload with long inputs but low concurrency and short outputs
+    (e.g. 6 rps, input P90 4k, output 25 tokens), concurrency requires only
+    1 replica, yet one replica's prefill throughput cannot reach
+    ``minimum_capacity_headroom``, so the combination is eliminated outright
+    at scoring; clearly the pool still has spare GPUs that could be added as
+    replicas, and the result is either "cannot generate any feasible
+    deployment plan" or a worse-scoring combination being chosen instead.
+    Observed with 8xH800-80GB + the trace above: before the fix the
+    recommendation was TP=8/1 replica (score 0.661, confidence 0.70); after
+    the fix it is TP=4/2 replicas (score 0.732, confidence 1.00, estimated
+    TTFT 269ms vs 338ms) at the same total price.
 
-    只在拿到实测或按实测插值/缩放的数据时启用：``source == "default"`` 是保守
-    猜测（prefill 仅 5000 tok/s），按猜测值放大副本数会让无 profile 的 GPU 成本
-    虚高，那种情形仍留给评分阶段用同一份猜测 profile 判定容量余量。
+    Only enabled with measured data or data interpolated/scaled from
+    measurements: ``source == "default"`` is a conservative guess (prefill at
+    only 5000 tok/s); scaling up replicas by a guessed value would inflate the
+    cost of GPUs without a profile. That case is left to the scoring stage,
+    which judges capacity headroom with the same guessed profile.
     """
     if profile_result is None or profile_result.source == "default":
         return 1
     profile = profile_result.profile
     decode_capacity = profile.maximum_decode_tokens_per_second
     prefill_capacity = profile.maximum_prefill_tokens_per_second
-    # 吞吐字段在 RuntimeProfile 上有 gt=0 校验，二者恒为正
+    # The throughput fields have gt=0 validation on RuntimeProfile, so both are always positive
     decode_ratio = workload.peak_rps * workload.output_tokens_p50 / decode_capacity
     prefill_ratio = workload.peak_rps * workload.input_tokens_p90 / prefill_capacity
     needed_value = max(decode_ratio, prefill_ratio) / (1.0 - min_headroom)
-    # 浮点连除在整数边界上可能略微向上偏（2.1 / 0.7 = 3.0000000000000004），
-    # 直接 ceil 会凭空多算一个副本（成本 +33%）。容差内吸附到整数再取整。
+    # Chained float division can drift slightly upward at integer boundaries
+    # (2.1 / 0.7 = 3.0000000000000004); a plain ceil would spuriously add one
+    # replica (cost +33%). Snap to the integer within tolerance before rounding.
     if math.isclose(
         needed_value, round(needed_value), rel_tol=1e-12, abs_tol=1e-9
     ):
@@ -553,14 +613,15 @@ def _required_replicas_by_capacity(
 def _estimate_replicas(
     workload: WorkloadSummary, max_num_seqs: int, headroom: float
 ) -> int:
-    """估算需要的 replica 数（基于并发）."""
-    # 每个 replica 能处理 max_num_seqs 个并发
+    """Estimate the number of replicas needed (based on concurrency)."""
+    # Each replica handles max_num_seqs concurrent requests
     needed_capacity = workload.estimated_concurrency * (1 + headroom)
-    # 考虑突发
+    # Account for bursts
     needed_capacity *= workload.burst_ratio
     needed_value = needed_capacity / max_num_seqs
-    # 需求恰为单副本并发整数倍时（如 20×1.2×1.25 = 30 = max_num_seqs），
-    # int(x)+1 会凭空多算一个副本（成本翻倍）；吸附整数后向上取整。
+    # When the demand is an exact integer multiple of a single replica's
+    # concurrency (e.g. 20x1.2x1.25 = 30 = max_num_seqs), int(x)+1 would
+    # spuriously add one replica (doubling cost); snap to an integer and round up.
     if math.isclose(needed_value, round(needed_value), rel_tol=1e-12, abs_tol=1e-9):
         needed_value = float(round(needed_value))
     replicas = math.ceil(needed_value)

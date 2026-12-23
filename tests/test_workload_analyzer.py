@@ -1,4 +1,4 @@
-"""Workload 分析器测试."""
+"""Workload analyzer tests."""
 
 import pytest
 
@@ -22,7 +22,7 @@ def _make_records(
     priority="interactive",
     burst=False,
 ) -> list[TrafficRecord]:
-    """生成测试流量数据."""
+    """Generate test traffic data."""
     import random
 
     random.seed(42)
@@ -30,9 +30,9 @@ def _make_records(
     records = []
     for i in range(count):
         if burst and i < count // 5:
-            ts = base_ts + random.randint(0, 60_000)  # 20% 集中在1分钟
+            ts = base_ts + random.randint(0, 60_000)  # 20% concentrated in 1 minute
         else:
-            ts = base_ts + random.randint(0, 3_600_000)  # 分散在1小时
+            ts = base_ts + random.randint(0, 3_600_000)  # spread over 1 hour
         records.append(
             TrafficRecord(
                 timestamp_ms=ts,
@@ -46,10 +46,10 @@ def _make_records(
 
 
 class TestWorkloadAnalyzer:
-    """Workload 分析器测试集."""
+    """Workload analyzer test suite."""
 
     def test_token_distribution(self):
-        """验证 Token 长度分布计算."""
+        """Verify token length distribution computation."""
         records = _make_records(100, input_range=(1000, 3000), output_range=(200, 600))
         result = analyze_workload(records)
 
@@ -60,7 +60,7 @@ class TestWorkloadAnalyzer:
         assert result.output_tokens_p90 >= result.output_tokens_p50
 
     def test_rps_calculation(self):
-        """验证 RPS 计算."""
+        """Verify RPS computation."""
         records = _make_records(200)
         result = analyze_workload(records)
 
@@ -69,7 +69,7 @@ class TestWorkloadAnalyzer:
         assert result.burst_ratio >= 1.0
 
     def test_burst_detection(self):
-        """验证突发流量检测."""
+        """Verify bursty traffic detection."""
         steady_records = _make_records(200, burst=False)
         bursty_records = _make_records(200, burst=True)
 
@@ -79,9 +79,10 @@ class TestWorkloadAnalyzer:
         assert bursty_result.burst_ratio > steady_result.burst_ratio
 
     def test_boundary_aligned_timestamps_no_explosion(self):
-        """验证: 时间戳恰好落在窗口边界(末桶 span=0)时 peak_rps 不爆炸.
+        """Verify: timestamps landing exactly on window boundaries (last bucket span=0) don't blow up peak_rps.
 
-        回归: 此前末桶跨度被 clamp 到 1e-6 秒，导致 peak_rps≈1e6、burst_ratio≈5e7。
+        Regression: the last bucket's span was previously clamped to 1e-6s,
+        producing peak_rps≈1e6 and burst_ratio≈5e7.
         """
         records = [
             TrafficRecord(
@@ -93,16 +94,19 @@ class TestWorkloadAnalyzer:
             for i in range(10)
         ]
         result = analyze_workload(records)
-        # 每窗口 1 条记录 / 60s ≈ 0.0167 RPS，峰谷比应是有界的个位数
+        # 1 record per 60s window ≈ 0.0167 RPS; the peak/valley ratio should be a bounded single digit
         assert result.peak_rps < 1.0
         assert result.burst_ratio < 100.0
 
     def test_stray_trailing_record_no_peak_explosion(self):
-        """验证: 窗口边界上的孤立尾随记录不使 peak_rps 爆炸.
+        """Verify: a stray trailing record at a window edge doesn't explode peak_rps.
 
-        回归: 早期实现用「桶内真实跨度」归一化，末尾只有一个孤立记录时跨度
-        仅 1ms，peak_rps 会被抬到约 1000、burst_ratio 达数百，进而错误拉高
-        下游容量需求。改用固定窗口时长口径后应彻底消除该敏感性。
+        Regression: the early implementation normalized by "actual span
+        within the bucket"; with a single isolated record at the end the span
+        was only 1ms, pushing peak_rps to ~1000 and burst_ratio into the
+        hundreds, which then inflated downstream capacity requirements.
+        Switching to the fixed-window-duration convention should remove
+        that sensitivity entirely.
         """
         records = [
             TrafficRecord(
@@ -113,7 +117,7 @@ class TestWorkloadAnalyzer:
             )
             for i in range(100)
         ]
-        # 追加 1 条落在 60s 边界刚过 1ms 的孤立记录
+        # Append one isolated record 1ms past the 60s boundary
         records.append(
             TrafficRecord(
                 timestamp_ms=60_001,
@@ -123,19 +127,22 @@ class TestWorkloadAnalyzer:
             )
         )
         result = analyze_workload(records)
-        # 100 条集中在 10s（≈10 RPS）+ 1 条孤立记录，峰值不应因孤立记录失控
+        # 100 records within 10s (≈10 RPS) + 1 isolated record; the peak must not run away because of it
         assert result.peak_rps < 20.0
         assert result.burst_ratio < 20.0
 
     def test_short_trace_burst_is_detected(self):
-        """验证: 观测时长不足一个窗口（如 30s 压测）时仍能识别尖峰.
+        """Verify: bursts are still detected when the observation span is shorter than one window (e.g. a 30s load test).
 
-        回归: 此前固定用 60s 做分母，30s 数据的窗口内请求数永远 ≤ 总数，peak 必然
-        低于 avg 并被 max(peak, avg) 兜底 —— 任何短 trace 的 burst_ratio 恒为 1.0，
-        「前 10% 时间打 10 倍流量」与完全均匀的 trace 得到完全相同的分析结果，
-        下游 burst 预留余量被静默取消。改为短 trace 用「时长/4」作窗口。
+        Regression: the denominator was previously fixed at 60s, so for 30s
+        data requests within a window never exceeded the total, peak always
+        fell below avg and was floored by max(peak, avg) — burst_ratio was
+        pinned at 1.0 for any short trace, giving "10x traffic in the first
+        10% of time" the same result as a fully uniform trace, silently
+        cancelling downstream burst headroom. Short traces now use
+        "duration / 4" as the window.
         """
-        # 300 条请求，30s 内均匀分布 vs 全部挤在前 10% 时间
+        # 300 requests: uniformly spread over 30s vs crammed into the first 10%
         uniform = [
             TrafficRecord(
                 timestamp_ms=int(i / 300 * 30_000), input_tokens=500, output_tokens=100
@@ -153,14 +160,14 @@ class TestWorkloadAnalyzer:
         uniform_result = analyze_workload(uniform)
         spiky_result = analyze_workload(spiky)
 
-        # 均匀流量不应因窗口变小而凭空出现突发
+        # Uniform traffic must not gain a burst from the smaller window
         assert uniform_result.burst_ratio < 1.2
         assert spiky_result.burst_ratio > 2.0
         assert spiky_result.peak_rps > uniform_result.peak_rps * 2
 
     def test_long_trace_keeps_one_minute_window(self):
-        """验证: 观测时长 ≥ 60s 时窗口口径不变（仍按整 60s 归一化）."""
-        # 600s 内均匀 600 条 = 1 RPS；滑动窗口内约 60 条 / 60s ≈ 1 RPS
+        """Verify: the window convention is unchanged for spans ≥ 60s (still normalized by the full 60s)."""
+        # 600 requests uniformly over 600s = 1 RPS; a 60s sliding window holds ~60 requests ≈ 1 RPS
         records = [
             TrafficRecord(timestamp_ms=i * 1_000, input_tokens=100, output_tokens=50)
             for i in range(600)
@@ -171,9 +178,9 @@ class TestWorkloadAnalyzer:
         assert result.burst_ratio < 1.1
 
     def test_time_pattern_detects_peak(self):
-        """验证: 明显峰谷流量能识别出时间模式，且峰谷值口径一致."""
+        """Verify: traffic with clear peaks and valleys is detected, with consistent peak/valley conventions."""
         records = []
-        # 前 5 分钟密集（600 条），后 55 分钟稀疏（300 条）
+        # Dense first 5 minutes (600 records), sparse last 55 minutes (300 records)
         records += [
             TrafficRecord(timestamp_ms=i * 500, input_tokens=100, output_tokens=50)
             for i in range(600)
@@ -189,14 +196,15 @@ class TestWorkloadAnalyzer:
         assert result.peak_window_rps > result.valley_window_rps
 
     def test_time_pattern_empty_middle_bucket_detected(self):
-        """回归: 中间完全空闲的窗口（0 请求）是真实观测值，不是缺失数据.
+        """Regression: a fully idle window in the middle (0 requests) is a real observation, not missing data.
 
-        defaultdict 只物化非空桶，早期实现按 ``buckets.items()`` 遍历，会把
-        完整覆盖区间内计数为 0 的中间桶整桶丢掉，使含停机空洞的流量被误判为
-        「样本不足、无时间模式」。
+        defaultdict only materializes non-empty buckets; the early
+        implementation iterated ``buckets.items()``, dropping entire
+        zero-count buckets inside the fully covered range, so traffic with
+        downtime holes was misjudged as "not enough samples, no time pattern".
         """
         W = 300_000
-        base = (1_700_000_000_000 // W) * W  # 桶对齐起点
+        base = (1_700_000_000_000 // W) * W  # bucket-aligned start
         records = []
         for bucket, n in enumerate((10, 0, 10)):
             for i in range(n):
@@ -207,7 +215,7 @@ class TestWorkloadAnalyzer:
                         output_tokens=50,
                     )
                 )
-        # 末尾补一条开启下一桶，使第 2 个桶被判定为完整覆盖
+        # Append one record at the start of the next bucket so bucket 2 counts as fully covered
         records.append(
             TrafficRecord(
                 timestamp_ms=base + 3 * W, input_tokens=100, output_tokens=50
@@ -218,12 +226,14 @@ class TestWorkloadAnalyzer:
         assert result["valley_window_rps"] == 0.0
 
     def test_time_pattern_two_bursts_with_idle_gap_detected(self):
-        """回归: 两段突发 + 中间整段空闲时，非空桶只有 2 个但完整窗口足够.
+        """Regression: two bursts with a fully idle stretch in between have only 2 non-empty buckets but enough complete windows.
 
-        10:00 与 10:20 各 12 条请求，中间 3 个 5 分钟窗口整段空闲（0 RPS）。
-        早期前置守卫 ``if len(buckets) < 3`` 只看非空桶（=2）就直接返回
-        「无时间模式」，与紧随其后的「空闲窗口是真实观测值」注释矛盾：
-        实际完整覆盖 10:00-10:20 共 4 个窗口（12, 0, 0, 0 条），峰谷差显著。
+        12 requests at 10:00 and 12 at 10:20, with 3 idle 5-minute windows in
+        between (0 RPS). The early guard ``if len(buckets) < 3`` looked only at
+        non-empty buckets (=2) and returned "no time pattern" immediately,
+        contradicting the adjacent "idle windows are real observations"
+        comment: the fully covered 10:00-10:20 range has 4 complete windows
+        (12, 0, 0, 0), a clear peak-valley difference.
         """
         W = 300_000
         base = (1_700_000_000_000 // W) * W
@@ -243,11 +253,11 @@ class TestWorkloadAnalyzer:
         assert result["peak_window_rps"] == pytest.approx(12 / 300.0)
 
     def test_time_pattern_insufficient_complete_windows_still_skipped(self):
-        """对照: 完整窗口不足 3 个时仍不得报出时间模式（不因去掉守卫而放宽）."""
+        """Counter-case: fewer than 3 complete windows must still not report a time pattern (no loosening after removing the guard)."""
         W = 300_000
         base = (1_700_000_000_000 // W) * W
         records = []
-        # 只有桶 0 是完整覆盖区间（桶 1 被末尾部分覆盖，不计入）
+        # Only bucket 0 is fully covered (bucket 1 is partially covered at the end, excluded)
         for bucket in (0, 1):
             for i in range(12):
                 records.append(
@@ -263,30 +273,29 @@ class TestWorkloadAnalyzer:
         assert result["valley_window_rps"] == 0.0
 
     def test_time_pattern_partial_bucket_not_valley(self):
-        """验证: 首/末部分桶不被误判为谷值（改用绝对对齐 + 固定窗口时长后）.
-
-        回归: 早期按「桶内真实跨度」归一化，末尾部分桶跨度极小会被低估成谷值，
-        使均匀流量被误判为存在时间模式。
-        """
-        # 均匀分布 40 分钟，跨 8 个完整 5 分钟桶（无部分桶）
+        """Verify: leading/trailing partial buckets aren't misjudged as valleys (after switching to absolute alignment + fixed window duration)."""
+        # Uniformly spread over 40 minutes, spanning 8 complete 5-minute buckets (no partial buckets)
         records = [
             TrafficRecord(timestamp_ms=i * 30_000, input_tokens=100, output_tokens=50)
             for i in range(80)
         ]
         result = analyze_workload(records)
-        # 均匀流量不应被识别为有明显时间模式
+        # Uniform traffic must not be classified as having a time pattern
         assert result.has_time_pattern is False
 
     def test_time_pattern_uniform_across_boundary_not_detected(self):
-        """回归: 均匀流量跨窗口边界且完整窗口不足 3 个时，不得误报时间模式.
+        """Regression: uniform traffic crossing window boundaries with fewer than 3 complete windows must not be misreported as a time pattern.
 
-        早期在「完整窗口 < 3」时回退到全部桶（含首/末部分桶）。均匀流量落在
-        窗口边界附近时，首/末部分桶计数天然偏低，会被当成谷值，于是 peak 与
-        valley 相差可达 10 倍，把**完全均匀**的流量误判为存在明显峰谷。
+        The early version fell back to all buckets (including leading/trailing
+        partial ones) when "complete windows < 3". Uniform traffic landing near
+        a window boundary makes leading/trailing partial buckets naturally
+        hold fewer requests, so they were taken as valleys, putting peak and
+        valley up to 10x apart and misclassifying **perfectly uniform** traffic
+        as having obvious peaks and valleys.
         """
         wm = 300_000
         n = 22
-        lo = int(0.9 * wm)  # 起点落在 0 号桶靠后位置，制造两端的部分桶
+        lo = int(0.9 * wm)  # start late in bucket 0, creating partial buckets on both ends
         hi = int(3.1 * wm)
         step = (hi - lo) / (n - 1)
         records = [
@@ -301,14 +310,16 @@ class TestWorkloadAnalyzer:
         assert result.valley_window_rps == 0.0
 
     def test_time_pattern_low_volume_uniform_not_detected(self):
-        """回归: 低量均匀流量的整窗口计数差（最多 1 条）不得被误判为峰谷.
+        """Regression: whole-window count differences (at most 1 record) in low-volume uniform traffic must not be misjudged as peaks/valleys.
 
-        均匀间隔的请求按整窗口分桶时，各桶计数最多相差 1 条（取整误差）。
-        当流量很低时，这 1 条差异会占均值很大比例（如 1 条 vs 2 条 → 相对差
-        100%），使**完全均匀**的流量被误报为存在时间模式。绝对差小于 1 条记录
-        的差异属分桶量化伪影，应判定为无时间模式。
+        Uniformly spaced requests bucketed by full windows differ by at most
+        1 record per bucket (rounding error). At low volume that 1-record
+        difference is a large share of the mean (e.g. 1 vs 2 -> 100% relative
+        difference), misreporting **perfectly uniform** traffic as a time
+        pattern. Absolute differences below 1 record are bucketing
+        quantization artifacts and should be classified as no time pattern.
         """
-        # 20 条均匀分布在 1 小时（12 个 5 分钟窗口），各桶计数仅 1~2 条
+        # 20 records spread over 1 hour (12 five-minute windows), each bucket holding only 1-2 records
         n = 20
         span = 3_600_000
         base = 1_700_000_000_000
@@ -324,8 +335,8 @@ class TestWorkloadAnalyzer:
         assert result.has_time_pattern is False
 
     def test_prefix_reuse_high(self):
-        """验证高 prefix 复用率."""
-        # 所有请求都用同一个 prefix
+        """Verify high prefix reuse rate."""
+        # All requests use the same prefix
         records = _make_records(100, prefix_ids=["shared-prefix"])
         result = analyze_workload(records)
 
@@ -334,8 +345,8 @@ class TestWorkloadAnalyzer:
         assert result.requests_with_prefix == 100
 
     def test_prefix_reuse_low(self):
-        """验证低 prefix 复用率."""
-        # 每个请求用唯一 prefix
+        """Verify low prefix reuse rate."""
+        # Each request uses a unique prefix
         records = []
         for i in range(100):
             records.append(
@@ -351,26 +362,26 @@ class TestWorkloadAnalyzer:
         assert result.prefix_reuse_rate == 0.0
 
     def test_prefix_reuse_none(self):
-        """验证无 prefix 时."""
+        """Verify behavior when there is no prefix."""
         records = _make_records(100, prefix_ids=None)
         result = analyze_workload(records)
         assert result.prefix_reuse_rate == 0.0
         assert result.requests_with_prefix == 0
 
     def test_workload_classification_prefill_heavy(self):
-        """验证 prefill-heavy 分类."""
+        """Verify prefill-heavy classification."""
         records = _make_records(100, input_range=(5000, 10000), output_range=(100, 200))
         result = analyze_workload(records)
         assert result.is_prefill_heavy is True
 
     def test_workload_classification_decode_heavy(self):
-        """验证 decode-heavy 分类."""
+        """Verify decode-heavy classification."""
         records = _make_records(100, input_range=(100, 300), output_range=(1000, 3000))
         result = analyze_workload(records)
         assert result.is_prefill_heavy is False
 
     def test_latency_sensitive(self):
-        """验证延迟敏感分类."""
+        """Verify latency-sensitive classification."""
         records = _make_records(100, priority="interactive")
         result = analyze_workload(records)
         assert result.is_latency_sensitive is True
@@ -380,16 +391,17 @@ class TestWorkloadAnalyzer:
         assert result.is_latency_sensitive is False
 
     def test_concurrency_estimation(self):
-        """验证并发估算."""
+        """Verify concurrency estimation."""
         records = _make_records(200)
         result = analyze_workload(records)
         assert result.estimated_concurrency > 0
 
     def test_concurrency_uses_documented_per_token_serving_time(self):
-        """验证: 并发估算可被公式复现——它由「单 token 服务时间」假设直接决定.
+        """Verify: concurrency estimation is reproducible from the formula — it is directly determined by the "per-token service time" assumption.
 
-        该假设既决定报告里的 Estimated concurrency，也通过「并发 × 1.5」决定生产
-        配置的 max_num_seqs，所以必须能从常量精确复现，否则文档与实现会漂移。
+        That assumption determines both the report's Estimated concurrency and,
+        via "concurrency × 1.5", max_num_seqs in production configs, so it must be
+        reproducible exactly from the constants or docs and implementation drift.
         """
         records = [
             TrafficRecord(
@@ -406,21 +418,22 @@ class TestWorkloadAnalyzer:
         assert result.estimated_concurrency == pytest.approx(
             result.avg_rps * expected_s, rel=1e-9
         )
-        # 文档与报告对外承诺的就是这两个数值，改动需同步报告与文档
+        # These two values are what docs and the report promise externally;
+        # changing them requires syncing report and docs
         assert ASSUMED_DECODE_MS_PER_TOKEN == 20.0
         assert ASSUMED_PREFILL_MS_PER_TOKEN == 0.5
 
     def test_empty_records_raises(self):
-        """验证空记录报错."""
+        """Verify empty records raise."""
         with pytest.raises(ValueError):
             analyze_workload([])
 
 
 class TestDegenerateInputs:
-    """退化输入分支：空数据 / 零时长等极端输入不崩溃且语义合理."""
+    """Degenerate-input branches: empty data / zero duration and other extreme inputs must not crash and must stay semantically sensible."""
 
     def test_empty_helpers_return_zero(self):
-        """空数据时各内部辅助函数应返回中性值."""
+        """Internal helpers return neutral values on empty data."""
         assert _percentile([], 50) == 0.0
         assert _max_window_rps([], 60_000) == 0.0
         assert _compute_rps([]) == {
@@ -435,10 +448,11 @@ class TestDegenerateInputs:
         }
 
     def test_all_same_timestamp_zero_duration(self):
-        """全部记录同时间戳（跨度为 0）时不得除零，退化为逐条计数.
+        """All records sharing one timestamp (zero span) must not divide by zero; degrade to per-record counting.
 
-        duration_s <= 0 分支把 avg/peak 都置为记录数（等效 1 秒口径），
-        burst_ratio 为 1（无突发证据）。
+        The duration_s <= 0 branch sets both avg/peak to the record count
+        (equivalent to a 1-second convention), with burst_ratio 1 (no burst
+        evidence).
         """
         records = [
             TrafficRecord(timestamp_ms=1719100800000, input_tokens=100, output_tokens=50)
@@ -450,7 +464,7 @@ class TestDegenerateInputs:
         assert result["burst_ratio"] == 1.0
 
     def test_same_timestamp_full_analysis(self):
-        """同时间戳流量走完整 analyze_workload 不崩溃且各字段有界."""
+        """Same-timestamp traffic must survive the full analyze_workload with bounded fields."""
         records = [
             TrafficRecord(timestamp_ms=1719100800000, input_tokens=100, output_tokens=50)
             for _ in range(10)
@@ -461,12 +475,14 @@ class TestDegenerateInputs:
         assert result.has_time_pattern is False
 
     def test_sub_second_span_is_not_treated_as_measured_rps(self):
-        """回归: 毫秒级跨度会把 2 条请求算成 2000 rps.
+        """Regression: a millisecond-scale span turns 2 requests into 2000 rps.
 
-        跨度 1ms 的 trace 按实测折算得到 2000 RPS，plan 会把所有组合判成
-        「TTFT 超 SLO」，最终报「无法生成任何可行部署方案，请加卡/换池」——真正
-        的原因只是 trace 太短、RPS 无法测量。跨度不足 1 秒时应与零跨度同样退化
-        为「记录数 / 1 秒」并打上 rps_span_unknown。
+        A trace with a 1ms span converted to 2000 RPS by the measured
+        convention, so the plan judged every combo "TTFT over SLO" and finally
+        reported "no feasible deployment plan; add cards / switch pools" —
+        the real cause was just a too-short trace where RPS is unmeasurable.
+        Spans under 1 second should degrade the same way as a zero span:
+        "record count / 1 second" plus rps_span_unknown.
         """
         two_ms = [
             TrafficRecord(
@@ -475,12 +491,13 @@ class TestDegenerateInputs:
             for i in range(2)
         ]
         summary = analyze_workload(two_ms)
-        assert summary.avg_rps == 2.0  # 不是 2000.0
+        assert summary.avg_rps == 2.0  # not 2000.0
         assert summary.peak_rps == 2.0
         assert summary.burst_ratio == 1.0
         assert summary.rps_span_unknown is True
 
-        # 跨度刚好 1 秒：可测量，按实测折算（2 条 / 1 s = 2 rps）且不标记
+        # Span exactly 1 second: measurable, converted from measurement
+        # (2 records / 1 s = 2 rps) and not flagged
         one_s = [
             TrafficRecord(
                 timestamp_ms=1719100800000 + i * 1000,
@@ -494,10 +511,11 @@ class TestDegenerateInputs:
         assert measured.rps_span_unknown is False
 
     def test_zero_span_marks_rps_as_assumed(self):
-        """观测跨度为 0 时 RPS 是「记录数 / 1 秒」假设值，必须标记 rps_span_unknown.
+        """With a zero observation span, RPS is the "record count / 1 second" assumption and must be flagged rps_span_unknown.
 
-        该标记驱动报告里的 ⚠️ 声明：没有它，10 条同刻请求会被当作实测 10 rps，
-        真实跨度更长时容量/成本被严重高估。
+        The flag drives the ⚠️ disclaimer in the report: without it, 10
+        same-moment requests would be treated as a measured 10 rps, severely
+        overestimating capacity/cost when the real span is longer.
         """
         same_ts = [
             TrafficRecord(timestamp_ms=1719100800000, input_tokens=100, output_tokens=50)
@@ -505,11 +523,11 @@ class TestDegenerateInputs:
         ]
         assert analyze_workload(same_ts).rps_span_unknown is True
 
-        # 单条记录同样没有可测量的跨度
+        # A single record likewise has no measurable span
         single = [TrafficRecord(timestamp_ms=1719100800000, input_tokens=100, output_tokens=50)]
         assert analyze_workload(single).rps_span_unknown is True
 
-        # 有任何正跨度时 RPS 是实测值，不得误报
+        # With any positive span, RPS is measured and must not be misflagged
         spread = [
             TrafficRecord(timestamp_ms=1719100800000 + i * 60_000, input_tokens=100, output_tokens=50)
             for i in range(10)
@@ -517,13 +535,14 @@ class TestDegenerateInputs:
         assert analyze_workload(spread).rps_span_unknown is False
 
     def test_time_pattern_exact_half_mean_boundary_stays_false(self):
-        """回归: 峰谷差恰好等于均值 50% 的边界不得因浮点噪声误报时间模式.
+        """Regression: a peak-valley difference exactly equal to 50% of the mean must not be misreported as a time pattern by floating-point noise.
 
-        3 个完整 300s 桶内计数为 (5, 5, 8)：peak-valley=3/300，
-        mean*0.5=(18/300/3)*0.5=3/300，数学上只是「等于」而非「超过」50%；
-        但 8/300-5/300 与 (18/300)/6 的浮点表示相差一个 ULP，严格 `>` 会误判。
+        Three complete 300s buckets with counts (5, 5, 8): peak-valley = 3/300,
+        mean*0.5 = (18/300/3)*0.5 = 3/300 — mathematically "equal", not "over".
+        But 8/300 - 5/300 and (18/300)/6 differ by one ULP in floating point, so
+        a strict `>` misjudges.
         """
-        base = 1719100800000  # 恰好对齐 300s 窗口边界
+        base = 1719100800000  # exactly aligned with a 300s window boundary
         records = []
         for bucket, count in enumerate((5, 5, 8)):
             for i in range(count):
@@ -534,7 +553,8 @@ class TestDegenerateInputs:
                         output_tokens=50,
                     )
                 )
-        # 下个窗口起点的一条记录用于把 max_ts 推到第三桶完整结束处（该桶本身不完整）
+        # One record at the start of the next window pushes max_ts to where the
+        # third bucket fully ends (that bucket itself is incomplete)
         records.append(
             TrafficRecord(timestamp_ms=base + 900_000, input_tokens=100, output_tokens=50)
         )
@@ -543,7 +563,8 @@ class TestDegenerateInputs:
         assert result["valley_window_rps"] == pytest.approx(5 / 300.0)
         assert result["has_time_pattern"] is False
 
-        # 对照：把峰值提高到 (5, 5, 9)，峰谷差真实超过阈值 50%，必须判为有时间模式
+        # Control: raise the peak to (5, 5, 9); the peak-valley difference then
+        # truly exceeds the 50% threshold and must be a time pattern
         above = [
             record
             for record in records
@@ -561,7 +582,7 @@ class TestDegenerateInputs:
         assert _compute_time_pattern(above)["has_time_pattern"] is True
 
     def test_time_pattern_below_min_records(self):
-        """记录数不足 10 时不检测时间模式，峰谷值归零."""
+        """No time-pattern detection below 10 records; peaks and valleys zeroed."""
         records = [
             TrafficRecord(timestamp_ms=1719100800000 + i * 1000, input_tokens=100, output_tokens=50)
             for i in range(5)
@@ -569,20 +590,23 @@ class TestDegenerateInputs:
         assert _compute_time_pattern(records)["has_time_pattern"] is False
 
     def test_percentile_interpolation(self):
-        """百分位插值：单元素与两元素边界的线性插值正确."""
+        """Percentile interpolation: linear interpolation at the single- and two-element boundaries is correct."""
         assert _percentile([5.0], 50) == 5.0
         assert _percentile([0.0, 10.0], 50) == 5.0
         assert _percentile([0.0, 10.0], 100) == 10.0
 
     def test_peak_concurrency_uses_peak_rps(self):
-        """回归: 峰值并发与平均并发同一公式，只是把 avg_rps 换成 peak_rps.
+        """Regression: peak concurrency uses the same formula as average concurrency, just with avg_rps swapped for peak_rps.
 
-        延迟/SLO 判定按峰值并发估算（SLO 覆盖峰值时刻的请求），而容量余量
-        本来就按 peak_rps 算；两处口径必须同源，否则突发流量的 TTFT 会被
-        低估 burst_ratio 倍，「峰值必然超 SLO」的方案会以「在 SLO 内」被推荐。
+        Latency/SLO decisions use peak-scale concurrency (SLO commitments
+        cover requests at peak moments), while capacity headroom is already
+        computed from peak_rps; both must share the same convention, otherwise
+        TTFT under bursty traffic is underestimated by burst_ratio and
+        "peak surely exceeds SLO" plans get recommended as "within SLO".
         """
         base = 1719100800000
-        # 前 10 秒打完 100 条，最后一条把跨度拉到 ~20 分钟：avg 低、60s 窗峰值高
+        # 100 records within the first 10 seconds; the last record stretches the
+        # span to ~20 minutes: low avg, high 60s-window peak
         records = [
             TrafficRecord(timestamp_ms=base + i * 100, input_tokens=1000, output_tokens=100)
             for i in range(100)
@@ -601,11 +625,11 @@ class TestDegenerateInputs:
         assert result.estimated_concurrency == pytest.approx(
             result.avg_rps * processing_s, rel=1e-9
         )
-        # 突发形态下峰值并发必须明显高于平均并发
+        # Under bursty shape, peak concurrency must clearly exceed average
         assert result.peak_concurrency > result.estimated_concurrency * 1.5
 
     def test_uniform_traffic_peak_and_average_concurrency_agree(self):
-        """对照: 峰值并发不得低于平均并发（否则 SLO 判定会被放松）."""
+        """Counter-case: peak concurrency must not fall below average concurrency (otherwise the SLO decision gets relaxed)."""
         for records in (_make_records(200), _make_records(50)):
             result = analyze_workload(records)
             assert result.peak_concurrency >= result.estimated_concurrency
