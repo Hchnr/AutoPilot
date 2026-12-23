@@ -10,6 +10,7 @@ sleep) would fabricate token latencies.
 """
 
 import json
+import math
 import statistics
 import threading
 import time
@@ -29,6 +30,10 @@ class RequestSample:
     itl_ms: list[float] = field(default_factory=list)
     output_tokens: int = 0
     error: str | None = None
+    # Seconds since the start of the run (monotonic clock); used to slice the
+    # samples into telemetry windows.
+    start_offset_s: float = 0.0
+    end_offset_s: float = 0.0
 
 
 @dataclass
@@ -46,17 +51,18 @@ class BenchResult:
 
 
 def _p95(values: list[float]) -> float:
-    """95th percentile with linear interpolation (nearest-rank-ish).
+    """95th percentile, nearest-rank (never extrapolates past the max).
 
-    Verify measures reality, it does not reproduce the planner's exact
-    percentile convention; ``statistics.quantiles`` keeps this dependency-free
-    and deterministic.
+    Verify measures reality: an interpolating estimator
+    (``statistics.quantiles``) can return a value above the largest observed
+    sample when the list is short (two samples would report 1.4x the slower
+    one), which then reads as an SLO violation that never happened.
     """
     if not values:
         return 0.0
-    if len(values) == 1:
-        return values[0]
-    return statistics.quantiles(values, n=100)[94]
+    ordered = sorted(values)
+    index = max(0, math.ceil(0.95 * len(ordered)) - 1)
+    return ordered[index]
 
 
 def summarize(result: BenchResult) -> dict:
@@ -119,7 +125,7 @@ def _post_stream(url: str, payload: dict, timeout: float) -> RequestSample:
 
 
 def run_benchmark(
-    base_url: str,
+    base_url: str | list[str],
     *,
     prompt: str,
     max_tokens: int,
@@ -127,10 +133,17 @@ def run_benchmark(
     concurrency: int,
     timeout: float = 300.0,
 ) -> BenchResult:
-    """Fire ``requests`` streaming completions, ``concurrency`` at a time."""
+    """Fire ``requests`` streaming completions, ``concurrency`` at a time.
+
+    ``base_url`` may be a list of replica base URLs; requests are spread
+    round-robin across them (one connection per request, no client-side
+    stickiness).
+    """
     if requests < 1 or concurrency < 1:
         raise BenchError("requests and concurrency must be >= 1")
-    url = f"{base_url}/v1/chat/completions"
+    base_urls = [base_url] if isinstance(base_url, str) else list(base_url)
+    if not base_urls:
+        raise BenchError("at least one base_url is required")
     payload = {
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": max_tokens,
@@ -139,14 +152,21 @@ def run_benchmark(
     samples: list[RequestSample] = []
     lock = threading.Lock()
     queue = list(range(requests))
+    next_replica = 0
 
     def worker() -> None:
+        nonlocal next_replica
         while True:
             with lock:
                 if not queue:
                     return
                 queue.pop()
+                url = f"{base_urls[next_replica % len(base_urls)]}/v1/chat/completions"
+                next_replica += 1
+            start_offset = time.monotonic() - start
             sample = _post_stream(url, payload, timeout)
+            sample.start_offset_s = start_offset
+            sample.end_offset_s = time.monotonic() - start
             with lock:
                 samples.append(sample)
 
@@ -180,34 +200,58 @@ def scrape_kv_usage(base_url: str, timeout: float = 5.0) -> float | None:
 
 
 def write_telemetry(
-    summary: dict,
+    result: BenchResult,
     kv_usage: float | None,
     out_path: Path,
     *,
-    window_seconds: float,
-) -> None:
+    window_seconds: float = 300.0,
+    start_time: float | None = None,
+) -> int:
     """Emit the measured load as reconcile-compatible telemetry windows.
+
+    Samples are bucketed by their completion offset, so each line carries the
+    p95 TTFT/ITL actually observed in that window (not the whole-run number
+    copied everywhere) and its own request rate / error rate. With the
+    default 300-second window the rows line up with reconcile's 5-minute
+    window index, which is what lets reconcile count consecutive violating
+    windows and act.
 
     ``gpu_utilization`` is a placeholder 0.0 (llama.cpp's /metrics does not
     expose a GPU utilization ratio; on CPU/Metal hosts there is no such
     number at all) — every consumer of these windows must be told, and the
-    verify report prints that warning next to the emitted path.
+    verify report prints that warning next to the emitted path. A placeholder
+    can only ever look "idle", so a long enough run could accumulate low
+    utilization windows; reconcile still requires five consecutive ones and
+    KV headroom before scaling down.
+
+    Returns the number of windows written.
     """
     from autopilot.models.telemetry import TelemetryRecord
 
-    windows = max(1, round(summary["wall_seconds"] / window_seconds))
-    wall = summary["wall_seconds"]
-    per_window_rps = summary["requests"] / wall if wall > 0 else 0.0
-    start = time.time()
+    if window_seconds <= 0:
+        raise BenchError("window_seconds must be > 0")
+    windows = max(1, math.ceil(result.wall_seconds / window_seconds))
+    base_epoch = time.time() if start_time is None else start_time
     lines = []
     for i in range(windows):
+        bucket = [
+            s for s in result.samples if min(int(s.end_offset_s // window_seconds), windows - 1) == i
+        ]
+        ok = [s for s in bucket if s.error is None]
+        ttfts = [s.ttft_ms for s in ok if s.ttft_ms is not None]
+        itls = [v for s in ok for v in s.itl_ms]
+        errors = sum(1 for s in bucket if s.error is not None)
         record = TelemetryRecord(
-            timestamp=time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(start + i * window_seconds)),
-            request_rate=round(per_window_rps, 4),
-            p95_ttft_ms=summary["p95_ttft_ms"],
-            p95_itl_ms=summary["p95_itl_ms"],
+            timestamp=time.strftime(
+                "%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(base_epoch + i * window_seconds)
+            ),
+            request_rate=round(len(bucket) / window_seconds, 4),
+            p95_ttft_ms=round(_p95(ttfts), 2),
+            p95_itl_ms=round(_p95(itls), 2),
             gpu_utilization=0.0,
             kv_cache_utilization=round(kv_usage, 4) if kv_usage is not None else 0.0,
+            error_rate=round(errors / len(bucket), 4) if bucket else 0.0,
         )
         lines.append(record.model_dump_json())
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return windows

@@ -1,7 +1,9 @@
 gpu_pools:
   - id: local-16gb
     gpu_type: Apple-Silicon-16GB
-    count: 1
+    # Two process slots on the same local host: each replica is a separate
+    # llama-server process sharing the devices (see backends.yaml).
+    count: 2
     memory_gb: 16
     topology: pcie
     hourly_cost_per_gpu: 0.0

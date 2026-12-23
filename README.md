@@ -117,15 +117,66 @@ Scope and disclosures:
 - Only plans with `backend: llama.cpp` are verifiable. Plans for vLLM/SGLang
   are backend-agnostic on the planning side, but `verify` launches
   `llama-server`, so a non-llama.cpp plan is rejected up front.
-- `llama-server` is a single process: plans with `replicas != 1` or
-  `tp/pp != 1` are rejected rather than measured as a different configuration.
 - Everything the plan asks for that llama.cpp cannot express is listed in the
   report's **Unverified Assumptions** section (precision comes from the GGUF
   you pass, fp8 KV falls back to f16, pool placement/gpu_memory_utilization
-  don't exist, prompt chunking cannot be disabled).
-- `--emit-telemetry` writes windows whose `gpu_utilization` is a placeholder
-  `0.0` (llama.cpp exposes no GPU utilization ratio); the report says so next
-  to the emitted path. `SLO` pass/fail is judged only when SLO is supplied.
+  don't exist, prompt chunking cannot be disabled). `tp/pp != 1` plans are
+  rejected up front (llama.cpp has no tensor/pipeline parallelism).
+- **Multi-replica plans are verified as written**: `replicas: N` launches N
+  `llama-server` processes on `--port .. --port+N-1` and spreads requests
+  round-robin across them. The disclosure notes that all replicas share this
+  one host's devices/memory, so inter-replica contention is measured rather
+  than modeled.
+- `--emit-telemetry` writes one record per real window (default 300s, matching
+  reconcile's 5-minute window index) with that window's own p95 TTFT/ITL,
+  request rate and error rate — so reconcile can count consecutive violating
+  windows and act. `gpu_utilization` is a placeholder `0.0` (llama.cpp exposes
+  no GPU utilization ratio); the report says so next to the emitted path.
+
+#### Dynamic closed loop on a local host
+
+A 4-window staged run turns the static check into the real loop: low load in
+window 0, sustained high load in windows 1–3, `--emit-telemetry` to
+`telemetry.jsonl`, then
+
+```bash
+autopilot reconcile --plan outputs/scenario_4/plan/deployment_plan.yaml \
+  --telemetry outputs/scenario_4/dyn/telemetry.jsonl \
+  --output outputs/scenario_4/dyn/reconcile/
+autopilot apply --plan outputs/scenario_4/plan/deployment_plan.yaml \
+  --actions outputs/scenario_4/dyn/reconcile/actions.json \
+  --output outputs/scenario_4/dyn/apply/
+# verify again: the plan now has replicas: 2, so verify launches two processes
+```
+
+Reconcile needs **3 consecutive 5-minute windows** of the same signal before it
+scales up (5 windows for scale-down, 15 minutes cooldown between actions), so
+"timely" here means ~15 minutes of sustained violation by design — the
+anti-flapping confirmation is deliberate, not a detection delay bug. A
+single `verify` burst shorter than 5 minutes therefore produces one window and
+no action; the `scenario_4` SLO (`p95_itl_ms: 60`) is calibrated so the real
+local measurements separate cleanly: one replica under concurrency 32 measures
+p95 ITL ~70–95ms (violates), while low load measures ~17ms.
+
+Measured on an Apple M4 16GB with `qwen2.5-0.5b-instruct-q4_k_m.gguf`
+(4 × 300s windows, 1400 requests: window 0 concurrency 2 / max_tokens 64,
+windows 1–3 concurrency 32 / max_tokens 384):
+
+| window | load | p95 TTFT | p95 ITL | reconcile |
+|---|---|---|---|---|
+| 0 | low | 158ms | 17ms | healthy |
+| 1 | high | 82ms | 71ms | violation 1/3 (pending) |
+| 2 | high | 76ms | 68ms | violation 2/3 (pending) |
+| 3 | high | 81ms | 74ms | violation 3/3 → `scale_replicas 1 → 2` |
+
+`apply` rewrote the plan to `replicas: 2`, and a second `verify` launched two
+real `llama-server` processes. **Honest caveat:** on this single host both
+processes share the same GPU/Metal device — aggregate throughput rose
+(210 → 273 tok/s) but p95 ITL did *not* return under 60ms (106ms at
+concurrency 32, 62ms at concurrency 16), because the planner treats each
+replica as a separate GPU and that assumption does not hold when N processes
+share one device. `verify` discloses this in the report; the loop itself
+(detect → decide → apply → re-verify) is exercised end to end.
 
 ### Cost Tiers and Scale-to-Zero
 
@@ -296,7 +347,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1123 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1135 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):
@@ -369,7 +420,7 @@ autopilot reconcile \
   --telemetry examples/scenario_3_mixed_traffic/telemetry.jsonl \
   --output outputs/scenario_3/reconcile/
 
-# Scenario 4: local llama.cpp plan (CPU/Metal, single process)
+# Scenario 4: local llama.cpp plan (CPU/Metal, up to two process slots)
 autopilot plan \
   --model examples/scenario_4_local_llamacpp/model.yaml \
   --cluster examples/scenario_4_local_llamacpp/cluster.yaml \

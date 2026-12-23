@@ -49,13 +49,23 @@ class PlanMapping(BaseModel):
     context_tokens: int
 
 
+def args_for_port(args: list[str], port: int) -> list[str]:
+    """Return the argv with its ``--port`` value replaced (per replica)."""
+    out = list(args)
+    out[out.index("--port") + 1] = str(port)
+    return out
+
+
 def map_plan(plan: DeploymentPlan, *, model_path: Path, port: int, ngl: int) -> PlanMapping:
-    """Build the llama-server argv for a single-replica plan.
+    """Build the llama-server argv for the plan's first replica.
 
     Raises :class:`VerifyError` for plans whose core decisions llama.cpp
-    cannot exercise at all (other backends, multiple replicas, TP/PP > 1):
-    verifying those locally would measure a configuration the plan never
-    proposed, which is worse than not verifying.
+    cannot exercise at all (other backends, TP/PP > 1): verifying those
+    locally would measure a configuration the plan never proposed, which is
+    worse than not verifying.
+
+    Replicas ARE supported: each replica is launched as its own llama-server
+    process on ``port + i`` and the load is spread round-robin across them.
     """
     backend = plan.backend.lower()
     if backend not in SUPPORTED_BACKENDS:
@@ -65,12 +75,12 @@ def map_plan(plan: DeploymentPlan, *, model_path: Path, port: int, ngl: int) -> 
             " launcher here is llama-server; verify plans produced from a"
             " backends.yaml that declares llama.cpp"
         )
-    if plan.replicas != 1:
+    if plan.replicas < 1:
+        raise VerifyError(f"plan has replicas={plan.replicas}; nothing to launch")
+    if port + plan.replicas - 1 > 65535:
         raise VerifyError(
-            f"llama-server is a single process: this plan has replicas={plan.replicas},"
-            " local verification measures one replica. Generate a plan with one"
-            " replica (or verify a single replica of a multi-replica plan) —"
-            " multi-replica throughput cannot be extrapolated from one process"
+            f"plan needs {plan.replicas} replicas starting at port {port}, which"
+            " overruns the valid port range; choose a lower --port"
         )
     unmapped: list[tuple[str, str]] = []
     if plan.tensor_parallel != 1 or plan.pipeline_parallel != 1:
@@ -148,6 +158,18 @@ def map_plan(plan: DeploymentPlan, *, model_path: Path, port: int, ngl: int) -> 
             " -ngl); pool placement is meaningless on a single local host",
         )
     )
+    if plan.replicas > 1:
+        unmapped.append(
+            (
+                "replicas",
+                f"all {plan.replicas} replicas are separate llama-server processes on"
+                " this one host (ports"
+                f" {port}..{port + plan.replicas - 1}), sharing its devices/memory;"
+                " the planner counts them as GPU replicas, so any contention"
+                " between replicas is not modeled — aggregate throughput is measured,"
+                " not extrapolated",
+            )
+        )
 
     args = [
         "--host", "127.0.0.1",
