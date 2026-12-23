@@ -136,7 +136,7 @@ def test_apply_rejects_value_violating_plan_schema(tmp_path):
                 "action": "scale_replicas",
                 "field": "replicas",
                 "from_value": 1,
-                "to_value": 0,
+                "to_value": -2,
                 "reason": "overreacted signal",
                 "confidence": 0.8,
                 "risk_level": "low",
@@ -208,3 +208,137 @@ def test_rollback_without_apply_log_is_rejected(tmp_path):
     out.mkdir()
     with pytest.raises(ApplyError, match="nothing was applied here"):
         rollback(out)
+
+
+def _scale_actions(records=None, frm=1, to=4):
+    records = records if records is not None else []
+    records.append(
+        {
+            "action": "scale_replicas",
+            "field": "replicas",
+            "from_value": frm,
+            "to_value": to,
+            "reason": "TTFT violations",
+            "confidence": 0.8,
+            "risk_level": "low",
+            "requires_restart": False,
+        }
+    )
+    return records
+
+
+def test_canary_apply_stages_replica_change(tmp_path):
+    """--canary-steps 2 writes the replica change in validated stages:
+    stage 1 lands the halfway point, stage 2 the exact target."""
+    plan = _write_plan(tmp_path / "deployment_plan.yaml", replicas=1)
+    actions = _write_actions(tmp_path / "actions.json", _scale_actions(frm=1, to=4))
+    out = tmp_path / "apply_out"
+    apply_actions(plan, actions, out, canary_steps=2)
+
+    assert yaml.safe_load(plan.read_text(encoding="utf-8"))["replicas"] == 4
+    log = json.loads((out / "apply_log.json").read_text(encoding="utf-8"))
+    assert log["mode"] == "canary"
+    assert log["canary_stage"] == "2/2"
+    assert log["actions"][0]["to_value"] == 4
+    # The backup must still be the pre-apply original (rollback target).
+    backup = yaml.safe_load((out / "plan_before_apply.yaml").read_text(encoding="utf-8"))
+    assert backup["replicas"] == 1
+
+
+def test_canary_intermediate_stage_is_validated_and_written(tmp_path, capsys):
+    """Each stage is a real plan write (validated), not just a printout:
+    after the run the plan equals the final stage and every stage was echoed."""
+    plan = _write_plan(tmp_path / "deployment_plan.yaml", replicas=2)
+    actions = _write_actions(tmp_path / "actions.json", _scale_actions(frm=2, to=3))
+    out = tmp_path / "apply_out"
+    apply_actions(plan, actions, out, canary_steps=3)
+
+    output = capsys.readouterr().out
+    assert "canary stage 1/3" in output and "canary stage 3/3" in output
+    # round(2 + 1*1/3) = 2, round(2 + 1*2/3) = 2, final = 3: the plan must
+    # end at the exact target, never short of it due to rounding.
+    assert yaml.safe_load(plan.read_text(encoding="utf-8"))["replicas"] == 3
+
+
+def test_canary_non_replica_actions_land_only_in_final_stage(tmp_path):
+    """dtype/pool/TP changes have no meaningful halfway state: they must be
+    absent from intermediate stages and present in the final one."""
+    plan = _write_plan(tmp_path / "deployment_plan.yaml", replicas=1)
+    records = _scale_actions(frm=1, to=4)
+    records.append(
+        {
+            "action": "change_kv_cache_dtype",
+            "field": "kv_cache_dtype",
+            "from_value": "auto",
+            "to_value": "fp8",
+            "reason": "KV pressure",
+            "confidence": 0.9,
+            "risk_level": "high",
+            "requires_restart": True,
+        }
+    )
+    actions = _write_actions(tmp_path / "actions.json", records)
+    out = tmp_path / "apply_out"
+    apply_actions(plan, actions, out, canary_steps=2)
+
+    final = yaml.safe_load(plan.read_text(encoding="utf-8"))
+    assert final["replicas"] == 4
+    assert final["kv_cache_dtype"] == "fp8"
+
+
+def test_canary_dry_run_prints_stages_and_writes_nothing(tmp_path, capsys):
+    plan = _write_plan(tmp_path / "deployment_plan.yaml", replicas=1)
+    actions = _write_actions(tmp_path / "actions.json", _scale_actions(frm=1, to=4))
+    out = tmp_path / "apply_out"
+    apply_actions(plan, actions, out, dry_run=True, canary_steps=2)
+
+    output = capsys.readouterr().out
+    assert "stage 1/2" in output and "stage 2/2" in output
+    assert yaml.safe_load(plan.read_text(encoding="utf-8"))["replicas"] == 1
+    assert not out.exists()
+
+
+def test_canary_requires_at_least_one_replica_action(tmp_path):
+    """Non-replica actions have no intermediate state to stage: canary mode
+    without any scale_replicas action is a user error, not a silent no-op."""
+    plan = _write_plan(tmp_path / "deployment_plan.yaml")
+    actions = _write_actions(
+        tmp_path / "actions.json",
+        [
+            {
+                "action": "adjust_max_num_seqs",
+                "field": "max_num_seqs",
+                "from_value": 64,
+                "to_value": 48,
+                "reason": "KV pressure",
+                "confidence": 0.7,
+                "risk_level": "low",
+                "requires_restart": False,
+            }
+        ],
+    )
+    out = tmp_path / "apply_out"
+    with pytest.raises(ApplyError, match="requires at least one scale_replicas"):
+        apply_actions(plan, actions, out, canary_steps=2)
+    assert yaml.safe_load(plan.read_text(encoding="utf-8"))["max_num_seqs"] == 64
+    assert not out.exists()
+
+
+def test_canary_rejects_invalid_step_count(tmp_path):
+    plan = _write_plan(tmp_path / "deployment_plan.yaml")
+    actions = _write_actions(tmp_path / "actions.json", _scale_actions())
+    with pytest.raises(ApplyError, match="canary_steps must be >= 1"):
+        apply_actions(plan, actions, tmp_path / "out", canary_steps=0)
+
+
+def test_rollback_after_canary_restores_original(tmp_path):
+    """Rollback semantics are unchanged under canary: the pre-apply backup is
+    authoritative regardless of how many stages completed."""
+    plan = _write_plan(tmp_path / "deployment_plan.yaml", replicas=1)
+    actions = _write_actions(tmp_path / "actions.json", _scale_actions(frm=1, to=4))
+    out = tmp_path / "apply_out"
+    apply_actions(plan, actions, out, canary_steps=3)
+    assert yaml.safe_load(plan.read_text(encoding="utf-8"))["replicas"] == 4
+
+    rollback(out)
+    assert yaml.safe_load(plan.read_text(encoding="utf-8"))["replicas"] == 1

@@ -603,12 +603,25 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
                 "This is not a statement that the deployment is healthy.\n"
             )
         else:
-            notes.append(
-                "**GPU utilization persistently low, but the deployment is "
-                "already at a single replica.** Scale-down is not possible; "
-                "evaluate a smaller/cheaper GPU pool manually if cost savings "
-                "matter. This is not a statement that the deployment is healthy.\n"
-            )
+            if analysis.get("low_util_floor_replicas", 1) == 0:
+                # minimum_replicas=0 declared and already reached: nothing
+                # left to scale down to, and the cost signal remains.
+                notes.append(
+                    "**GPU utilization persistently low, but the deployment "
+                    "is already at the declared minimum of 0 replicas "
+                    "(scale-to-zero floor).** There is nothing further to "
+                    "scale down. This is not a statement that the deployment "
+                    "is healthy.\n"
+                )
+            else:
+                notes.append(
+                    "**GPU utilization persistently low, but the deployment is "
+                    "already at a single replica.** Scale-down is not possible "
+                    "(declare `minimum_replicas: 0` in the SLO to enable "
+                    "scale-to-zero); evaluate a smaller/cheaper GPU pool "
+                    "manually if cost savings matter. This is not a statement "
+                    "that the deployment is healthy.\n"
+                )
     blocked = analysis.get("low_util_blocked_by_kv")
     if blocked:
         # Cost and capacity signals conflict: scale-down would amplify the
@@ -616,19 +629,37 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         # The old implementation wrote both sides, advising 2→1 while warning
         # KV 92% needs manual scaling — executing it turns "about to OOM" into
         # "OOM now".
-        notes.append(
-            f"**Scale-down suppressed by KV cache pressure.** GPU utilization "
-            f"stayed below the low-utilization threshold for "
-            f"{blocked.get('windows', 0)} consecutive windows, but KV cache is at "
-            f"{format_percent(blocked.get('latest_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)} (avg "
-            f"{format_percent(blocked.get('avg_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)}). "
-            f"Dropping from {blocked.get('replicas', 0)} to "
-            f"{max(blocked.get('replicas', 0) - 1, 1)} replica(s) would put roughly "
-            f"{format_percent(blocked.get('projected_kv', 0))} of the KV budget on a single "
-            "replica, so the cost saving is deferred: reduce max_num_seqs or move "
-            "to a larger-memory pool first. This is not a statement that the "
-            "deployment is healthy.\n"
-        )
+        if blocked.get("projected_kv") is None:
+            # Single replica with scale-to-zero declared (minimum_replicas=0):
+            # no amplification projection exists; the only step left would
+            # stop serving entirely, which is not KV relief.
+            notes.append(
+                "**Scale-down suppressed by KV cache pressure.** GPU utilization "
+                f"stayed below the low-utilization threshold for "
+                f"{blocked.get('windows', 0)} consecutive windows, but KV cache is at "
+                f"{format_percent(blocked.get('latest_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)} (avg "
+                f"{format_percent(blocked.get('avg_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)}). "
+                "The deployment is at a single replica, so the only remaining "
+                "step would be scaling to 0 — that stops serving entirely "
+                "rather than relieving KV pressure. Resolve the memory "
+                "pressure (reduce max_num_seqs or move to a larger-memory "
+                "pool) before considering scale-to-zero. This is not a "
+                "statement that the deployment is healthy.\n"
+            )
+        else:
+            notes.append(
+                f"**Scale-down suppressed by KV cache pressure.** GPU utilization "
+                f"stayed below the low-utilization threshold for "
+                f"{blocked.get('windows', 0)} consecutive windows, but KV cache is at "
+                f"{format_percent(blocked.get('latest_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)} (avg "
+                f"{format_percent(blocked.get('avg_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)}). "
+                f"Dropping from {blocked.get('replicas', 0)} to "
+                f"{max(blocked.get('replicas', 0) - 1, 1)} replica(s) would put roughly "
+                f"{format_percent(blocked.get('projected_kv', 0))} of the KV budget on a single "
+                "replica, so the cost saving is deferred: reduce max_num_seqs or move "
+                "to a larger-memory pool first. This is not a statement that the "
+                "deployment is healthy.\n"
+            )
     shortfall = analysis.get("scale_down_capacity_shortfall")
     if shortfall:
         # Scale-down also cuts supply: with 2 replicas and 21% headroom (just

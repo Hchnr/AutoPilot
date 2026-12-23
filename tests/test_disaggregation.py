@@ -34,7 +34,7 @@ def _cluster(pools):
     return ClusterSpec(gpu_pools=pools)
 
 
-def _pool(id, memory_gb=80, cost=2.0):
+def _pool(id, memory_gb=80, cost=2.0, pricing_model="on_demand"):
     return GpuPool(
         id=id,
         gpu_type="H800-80GB",
@@ -42,6 +42,7 @@ def _pool(id, memory_gb=80, cost=2.0):
         memory_gb=memory_gb,
         topology="nvlink",
         hourly_cost_per_gpu=cost,
+        pricing_model=pricing_model,
     )
 
 
@@ -125,3 +126,79 @@ class TestAssessDisaggregation:
         advisory = assess_disaggregation(workload, cluster)
         assert advisory is not None
         assert advisory.trigger == "decode_dominated"
+
+    def test_decode_pool_prefers_on_demand_within_spot_band(self):
+        """Decode is long-running: a spot pool only marginally cheaper than the
+        on-demand option (within the 10% band) must not be picked for decode."""
+        workload = _workload(io_ratio=4.0)
+        cluster = _cluster(
+            [
+                _pool("spot", memory_gb=48, cost=1.0, pricing_model="spot"),
+                _pool("on-demand", memory_gb=48, cost=1.05),
+            ]
+        )
+        advisory = assess_disaggregation(workload, cluster)
+        assert advisory is not None
+        assert advisory.decode_pool_id == "on-demand"
+
+    def test_decode_pool_takes_spot_when_discount_exceeds_band(self):
+        """A >10% discount is real money: the spot pool wins for decode and the
+        reclamation risk is disclosed in the report instead of avoided."""
+        workload = _workload(io_ratio=4.0)
+        cluster = _cluster(
+            [
+                _pool("spot", memory_gb=48, cost=0.5, pricing_model="spot"),
+                _pool("on-demand", memory_gb=80, cost=1.05),
+            ]
+        )
+        advisory = assess_disaggregation(workload, cluster)
+        assert advisory is not None
+        assert advisory.decode_pool_id == "spot"
+
+    def test_decode_dominated_prefers_on_demand_on_memory_tie(self):
+        """When spot and on-demand pools tie on per-GPU memory, the decode pool
+        must be the on-demand one (a reclamation would drop the KV state)."""
+        workload = _workload(io_ratio=0.2)
+        cluster = _cluster(
+            [
+                _pool("spot", memory_gb=80, cost=3.0, pricing_model="spot"),
+                _pool("on-demand", memory_gb=80, cost=3.0),
+                _pool("small", memory_gb=48, cost=1.5),
+            ]
+        )
+        advisory = assess_disaggregation(workload, cluster)
+        assert advisory is not None
+        assert advisory.decode_pool_id == "on-demand"
+        # Prefill churns and is interrupt-tolerant: the raw cheapest pool
+        # (spot included) is acceptable there.
+        assert advisory.prefill_pool_id == "small"
+
+    def test_decode_dominated_spot_wins_when_memory_is_unique_max(self):
+        """A spot pool with a strictly larger memory is still the decode pool:
+        KV capacity is the binding constraint and must not be traded away."""
+        workload = _workload(io_ratio=0.2)
+        cluster = _cluster(
+            [
+                _pool("spot", memory_gb=141, cost=3.0, pricing_model="spot"),
+                _pool("on-demand", memory_gb=80, cost=2.0),
+            ]
+        )
+        advisory = assess_disaggregation(workload, cluster)
+        assert advisory is not None
+        assert advisory.decode_pool_id == "spot"
+
+    def test_all_spot_pools_behave_like_the_old_cheapest_rule(self):
+        """With no on-demand pool available the preference rules degrade to the
+        historical cheapest/largest selections (no silent behavior change for
+        spot-only clusters)."""
+        workload = _workload(io_ratio=4.0)
+        cluster = _cluster(
+            [
+                _pool("s1", memory_gb=80, cost=3.0, pricing_model="spot"),
+                _pool("s2", memory_gb=48, cost=1.5, pricing_model="spot"),
+            ]
+        )
+        advisory = assess_disaggregation(workload, cluster)
+        assert advisory is not None
+        assert advisory.prefill_pool_id == "s1"
+        assert advisory.decode_pool_id == "s2"

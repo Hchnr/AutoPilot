@@ -639,6 +639,48 @@ class TestNonFiniteValuesRejected:
                 hourly_cost_per_gpu=1.0,
             )
 
+    def test_pool_pricing_model_default_is_on_demand(self):
+        """Control: cluster.yaml files written before the pricing_model field
+        existed must keep loading and behave exactly as before."""
+        from autopilot.models import GpuPool
+
+        pool = GpuPool(
+            id="p",
+            gpu_type="H800-80GB",
+            count=1,
+            memory_gb=80,
+            topology="nvlink",
+            hourly_cost_per_gpu=1.0,
+        )
+        assert pool.pricing_model == "on_demand"
+
+    def test_pool_pricing_model_spot_accepted_and_unknown_rejected(self):
+        """spot is a valid pricing tier; a typo like 'spott' must fail at load
+        time, not surface later as a pool that silently behaves like on-demand."""
+        from autopilot.models import GpuPool
+
+        spot = GpuPool(
+            id="p",
+            gpu_type="H800-80GB",
+            count=1,
+            memory_gb=80,
+            topology="nvlink",
+            hourly_cost_per_gpu=1.0,
+            pricing_model="spot",
+        )
+        assert spot.pricing_model == "spot"
+
+        with pytest.raises(ValidationError):
+            GpuPool(
+                id="p",
+                gpu_type="H800-80GB",
+                count=1,
+                memory_gb=80,
+                topology="nvlink",
+                hourly_cost_per_gpu=1.0,
+                pricing_model="spott",
+            )
+
     def test_profile_infinite_throughput_rejected(self):
         """``..._tokens_per_second: .inf`` makes capacity headroom compute to nan and bypass the hard constraint."""
         from autopilot.models import RuntimeProfile

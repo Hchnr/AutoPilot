@@ -43,6 +43,16 @@ class SloConstraints(StrictInputModel):
     minimum_quality_retention: float = Field(default=0.99, ge=0, le=1)
     minimum_capacity_headroom: float = Field(default=0.20, ge=0)
     maximum_gpu_count: int = Field(default=16, ge=1)
+    # Scale-down floor for reconcile. ``None`` keeps the historical behavior
+    # (never scale below one replica) and is NOT included in the assumed-
+    # constraints disclosure: an undeclared floor of 1 is unambiguous, not a
+    # silently-assumed threshold. Declaring 0 enables scale-to-zero: once
+    # utilization stays low, reconcile may drop the last replica entirely
+    # (cost model of KServe-style scale-to-zero); the action reason must
+    # disclose that serving stops and resuming requires a cold start.
+    # Values above the current replica count are harmless: scale-down simply
+    # never fires.
+    minimum_replicas: int | None = Field(default=None, ge=0)
 
     @field_validator("minimum_capacity_headroom")
     @classmethod
@@ -110,4 +120,14 @@ def assumed_constraint_fields(slo: SloConfig) -> list[str]:
     comparison.
     """
     declared = slo.constraints.model_fields_set
-    return [name for name in type(slo.constraints).model_fields if name not in declared]
+    return [
+        name
+        for name in type(slo.constraints).model_fields
+        if name not in declared
+        # An undeclared minimum_replicas (None) is unambiguous: it means the
+        # historical floor of 1, not a silently-assumed threshold. Only an
+        # explicitly declared value carries decision weight, so the None
+        # default must not pollute the assumed-constraints disclosure
+        # (otherwise every existing artifact would newly flag it).
+        and not (name == "minimum_replicas" and getattr(slo.constraints, name) is None)
+    ]

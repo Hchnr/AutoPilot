@@ -15,7 +15,7 @@ from autopilot.models import (
     SloConfig,
     WorkloadSummary,
 )
-from autopilot.models.cluster import declared_memory_gb
+from autopilot.models.cluster import ClusterSpec, declared_memory_gb
 from autopilot.models.slo import assumed_constraint_fields
 
 
@@ -135,6 +135,7 @@ def generate_plan_report(
     slo: SloConfig,
     model: ModelSpec,
     backends: BackendsConfig,
+    cluster: ClusterSpec | None = None,
 ) -> str:
     """Generate decision_report.md."""
     plan = result.recommended
@@ -261,6 +262,32 @@ def generate_plan_report(
     # Recommended Configuration
     lines.append("## Recommended Configuration\n")
     lines.append(f"- GPU Pool: {plan.gpu_pool} ({plan.gpu_type})")
+    # Spot reclamation risk: competitors (KServe, llm-d) treat spot/preemptible
+    # capacity as a tier that needs an on-demand fallback; if the recommended
+    # plan runs on a spot pool the report must say so — silently planning
+    # production traffic on reclaimable GPUs is exactly the kind of unstated
+    # assumption this report exists to surface.
+    if cluster is not None:
+        selected = next(
+            (p for p in cluster.gpu_pools if p.id == plan.gpu_pool), None
+        )
+        if selected is not None and selected.pricing_model == "spot":
+            on_demand_ids = [
+                p.id
+                for p in cluster.gpu_pools
+                if p.id != plan.gpu_pool and p.pricing_model == "on_demand"
+            ]
+            fallback = (
+                f"on-demand fallback pool(s) available in the cluster: {', '.join(on_demand_ids)}"
+                if on_demand_ids
+                else "no on-demand pool exists in the cluster — GPU reclamation "
+                "would interrupt serving with nowhere to fail over"
+            )
+            lines.append(
+                f"- ⚠️ **Spot pricing**: pool `{plan.gpu_pool}` is declared "
+                "`pricing_model: spot` — instances can be reclaimed at any "
+                f"time ({fallback}). Cost figures below assume the spot rate"
+            )
     # Pool capacity is the physical ceiling for reconcile scale-out (the min of
     # it and the SLO GPU budget) and must be visible.
     if plan.gpu_pool_capacity is not None:

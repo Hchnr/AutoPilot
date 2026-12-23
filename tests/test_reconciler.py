@@ -1859,6 +1859,69 @@ class TestErrorRateHealth:
         assert analysis.get("low_util_unactionable") is True
         assert "kv_high_unactionable" not in analysis
 
+    def test_scale_to_zero_when_declared_minimum_is_zero(self):
+        """minimum_replicas: 0 enables scale-to-zero: the last replica may be
+        dropped, with the serving-stop / cold-start disclosure in the reason."""
+        plan = _build_plan("bf16", "auto").model_copy(update={"replicas": 1})
+        telemetry = _make_telemetry(count=6, gpu_util=0.10)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(p95_ttft_ms=800, p95_itl_ms=45, minimum_replicas=0)
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        scale_downs = [a for a in actions if a.action == "scale_replicas"]
+        assert len(scale_downs) == 1
+        assert scale_downs[0].from_value == 1
+        assert scale_downs[0].to_value == 0
+        assert "scales to 0 replicas" in scale_downs[0].reason
+        assert "cold start" in scale_downs[0].reason
+
+    def test_scale_to_zero_default_floor_still_blocks_at_one(self):
+        """Control (negative): without minimum_replicas declared the historical
+        floor of 1 applies -- a single replica must NOT be scaled to zero."""
+        plan = _build_plan("bf16", "auto").model_copy(update={"replicas": 1})
+        telemetry = _make_telemetry(count=6, gpu_util=0.10)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert [a for a in actions if a.action == "scale_replicas"] == []
+        assert analysis.get("low_util_unactionable") is True
+
+    def test_scale_to_zero_respects_declared_minimum_above_one(self):
+        """minimum_replicas=3 must keep replicas at 3: values above the current
+        count simply mean scale-down never fires below that floor."""
+        plan = _build_plan("bf16", "auto").model_copy(update={"replicas": 4})
+        telemetry = _make_telemetry(count=6, gpu_util=0.10)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(p95_ttft_ms=800, p95_itl_ms=45, minimum_replicas=3)
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        scale_downs = [a for a in actions if a.action == "scale_replicas"]
+        assert len(scale_downs) == 1
+        assert scale_downs[0].to_value == 3
+
+    def test_scale_to_zero_skips_headroom_projection(self):
+        """The headroom projection divides by replicas-1: at 1->0 it is
+        meaningless (serving stops) and must not emit a shortfall record."""
+        plan = _build_plan("bf16", "auto").model_copy(update={"replicas": 1})
+        telemetry = _make_telemetry(count=6, gpu_util=0.10)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(p95_ttft_ms=800, p95_itl_ms=45, minimum_replicas=0)
+        decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert "scale_down_capacity_shortfall" not in analysis
+
+    def test_scale_down_to_zero_blocked_by_kv_pressure(self):
+        """Negative: at a single replica with KV pressure, scale-to-zero is
+        suppressed too -- dropping the last replica stops serving rather than
+        relieving memory, and no amplification projection exists (divide-by-zero)."""
+        plan = _build_plan("bf16", "auto").model_copy(update={"replicas": 1})
+        telemetry = _make_telemetry(count=6, gpu_util=0.10, kv_util=0.96)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(p95_ttft_ms=800, p95_itl_ms=45, minimum_replicas=0)
+        actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
+        assert [a for a in actions if a.action == "scale_replicas"] == []
+        blocked = analysis.get("low_util_blocked_by_kv")
+        assert blocked is not None
+        assert blocked["projected_kv"] is None
+        assert blocked["replicas"] == 1
+        assert analysis.get("low_util_scale_to_zero_blocked_by_kv") is True
+
     def test_oom_outside_recent_windows_does_not_move_pool(self):
         """Regression: an OOM from 16 windows ago must no longer trigger a pool
         change (risk=high, requires restart).
