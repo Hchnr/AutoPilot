@@ -813,7 +813,7 @@ def decide_actions(
                     from_value=plan.replicas,
                     to_value=plan.replicas + 1,
                     reason=(
-                        f"Predictive: TTFT p95 {_format_percent(latest_ttft, reference=ttft_slo)} of "
+                        f"Predictive: TTFT p95 {_format_percent(latest_ttft / ttft_slo)} of "
                         f"the {ttft_slo:.0f}ms budget with increasing queue depth — "
                         "scaling up before the SLO is breached"
                     ),

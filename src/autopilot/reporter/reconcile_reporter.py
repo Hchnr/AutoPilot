@@ -413,7 +413,7 @@ def _predictive_scale_up_blocked_note(analysis: dict) -> str | None:
     detail = ""
     if latest is not None and slo:
         detail = (
-            f" Latest TTFT p95 is {format_percent(latest, reference=slo)} of the "
+            f" Latest TTFT p95 is {format_percent(latest / slo)} of the "
             f"{slo:.0f}ms budget with increasing queue depth — the next windows "
             "are likely to breach the SLO."
         )

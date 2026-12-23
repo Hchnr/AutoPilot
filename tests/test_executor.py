@@ -342,3 +342,76 @@ def test_rollback_after_canary_restores_original(tmp_path):
 
     rollback(out)
     assert yaml.safe_load(plan.read_text(encoding="utf-8"))["replicas"] == 1
+
+
+class TestApplyInputValidation:
+    """Malformed actions files and action records fail with a clear ApplyError."""
+
+    def _plan(self, tmp_path):
+        return _write_plan(tmp_path / "deployment_plan.yaml")
+
+    def test_actions_file_not_found(self, tmp_path):
+        with pytest.raises(ApplyError, match="actions file not found"):
+            apply_actions(
+                self._plan(tmp_path), tmp_path / "missing.json", tmp_path / "out"
+            )
+
+    def test_actions_file_invalid_json(self, tmp_path):
+        actions = tmp_path / "actions.json"
+        actions.write_text("{not json", encoding="utf-8")
+        with pytest.raises(ApplyError, match="not valid JSON"):
+            apply_actions(self._plan(tmp_path), actions, tmp_path / "out")
+
+    def test_actions_file_not_a_list(self, tmp_path):
+        actions = _write_actions(tmp_path / "actions.json", {"action": "scale_replicas"})
+        with pytest.raises(ApplyError, match="must contain a JSON array"):
+            apply_actions(self._plan(tmp_path), actions, tmp_path / "out")
+
+    def test_actions_file_invalid_record(self, tmp_path):
+        actions = _write_actions(tmp_path / "actions.json", [{"action": 123}])
+        with pytest.raises(ApplyError, match="invalid action record"):
+            apply_actions(self._plan(tmp_path), actions, tmp_path / "out")
+
+    def test_actions_file_empty(self, tmp_path):
+        actions = _write_actions(tmp_path / "actions.json", [])
+        with pytest.raises(ApplyError, match="no actions"):
+            apply_actions(self._plan(tmp_path), actions, tmp_path / "out")
+
+    def test_action_field_mismatch_rejected(self, tmp_path):
+        record = _scale_actions(frm=1, to=2)[0]
+        record["field"] = "max_num_seqs"
+        actions = _write_actions(tmp_path / "actions.json", [record])
+        with pytest.raises(ApplyError, match="mutates field"):
+            apply_actions(self._plan(tmp_path), actions, tmp_path / "out")
+
+    def test_action_empty_to_value_rejected(self, tmp_path):
+        record = _scale_actions(frm=1, to=2)[0]
+        record["to_value"] = ""
+        actions = _write_actions(tmp_path / "actions.json", [record])
+        with pytest.raises(ApplyError, match="no target value"):
+            apply_actions(self._plan(tmp_path), actions, tmp_path / "out")
+
+
+class TestRollbackFailureModes:
+    def test_rollback_corrupt_log_rejected(self, tmp_path):
+        (tmp_path / "apply_log.json").write_text("{broken", encoding="utf-8")
+        with pytest.raises(ApplyError, match="not valid JSON"):
+            rollback(tmp_path)
+
+    def test_rollback_missing_backup_rejected(self, tmp_path):
+        """A valid log whose backup file vanished cannot restore anything:
+        refuse instead of overwriting the plan with nothing."""
+        plan = tmp_path / "deployment_plan.yaml"
+        plan.write_text("replicas: 1", encoding="utf-8")
+        (tmp_path / "apply_log.json").write_text(
+            json.dumps(
+                {
+                    "rolled_back": False,
+                    "plan_path": str(plan),
+                    "backup_file": "plan_before_apply.yaml",
+                }
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ApplyError, match="backup file missing"):
+            rollback(tmp_path)
