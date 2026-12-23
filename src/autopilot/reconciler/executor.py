@@ -86,6 +86,56 @@ def _merged_plan(plan: DeploymentPlan, actions: list[ReconcileAction]) -> dict:
     return data
 
 
+def _canary_stage_actions(
+    actions: list[ReconcileAction], step: int, steps: int
+) -> list[ReconcileAction]:
+    """Interpolate replica counts for one canary stage.
+
+    Only ``scale_replicas`` moves gradually (that is the change a canary
+    de-risks: fewer/more replicas under live traffic); dtype / pool / TP /
+    batch changes are config rewrites with no meaningful halfway state, so
+    they land only in the final stage. Intermediate targets are rounded to
+    the nearest integer and the final stage always uses the exact target,
+    so rounding can never leave the plan short of (or above) the goal.
+    """
+    staged: list[ReconcileAction] = []
+    for action in actions:
+        if action.action == "scale_replicas" and step < steps:
+            frm = int(action.from_value)
+            to = int(action.to_value)
+            staged.append(
+                action.model_copy(
+                    update={"to_value": round(frm + (to - frm) * step / steps)}
+                )
+            )
+        else:
+            staged.append(action)
+    return staged
+
+
+def _write_apply_log(
+    log_path: Path,
+    plan_path: Path,
+    actions: list[ReconcileAction],
+    canary_steps: int,
+    rolled_back: bool = False,
+) -> dict:
+    log = {
+        "applied_at": datetime.now(UTC).isoformat(),
+        "plan_path": str(plan_path),
+        "backup_file": BACKUP_FILENAME,
+        "rolled_back": rolled_back,
+        "mode": "canary" if canary_steps > 1 else "single",
+        "canary_steps": canary_steps,
+        "actions": [a.model_dump() for a in actions],
+    }
+    if canary_steps > 1:
+        # placeholder; the apply loop overwrites it with the real stage
+        log["canary_stage"] = "0"
+    log_path.write_text(json.dumps(log, indent=2, ensure_ascii=False), encoding="utf-8")
+    return log
+
+
 def _validated(data: dict, source: Path) -> DeploymentPlan:
     try:
         return DeploymentPlan.model_validate(data)
@@ -100,8 +150,15 @@ def apply_actions(
     actions_path: str | Path,
     output_dir: str | Path,
     dry_run: bool = False,
+    canary_steps: int = 1,
 ) -> list[ReconcileAction]:
     """Apply reconcile actions to the plan file.
+
+    With ``canary_steps > 1`` the replica change is written in stages
+    (KServe-style canary rollout): each intermediate stage is validated and
+    written to the plan file before the next, non-replica actions land only
+    in the final stage, and the apply log records every stage. Rollback
+    always restores the original pre-apply backup regardless of stage.
 
     Returns the applied actions. On any validation failure nothing is
     written; the plan file is only replaced after the merged document
@@ -110,42 +167,62 @@ def apply_actions(
     plan_path = Path(plan_path)
     actions_path = Path(actions_path)
     output_dir = Path(output_dir)
+    if canary_steps < 1:
+        raise ApplyError(f"canary_steps must be >= 1, got {canary_steps}")
     plan = load_deployment_plan(plan_path)
     actions = _load_actions(actions_path)
     if not actions:
         raise ApplyError("actions file contains no actions — nothing to apply")
+    if canary_steps > 1 and not any(a.action == "scale_replicas" for a in actions):
+        raise ApplyError(
+            "canary apply requires at least one scale_replicas action; "
+            "the other action types have no intermediate state to stage"
+        )
     merged = _merged_plan(plan, actions)
     _validated(merged, plan_path)
 
     original_text = plan_path.read_text(encoding="utf-8")
-    new_text = yaml.dump(merged, default_flow_style=False, allow_unicode=True)
 
     if dry_run:
-        for action in actions:
-            print(
-                f"would set {ACTION_FIELDS[action.action]}: "
-                f"{action.from_value} -> {action.to_value} ({action.reason})"
-            )
-        print(f"dry-run: no files written ({len(actions)} action(s) staged)")
+        for stage in range(1, canary_steps + 1):
+            staged = _canary_stage_actions(actions, stage, canary_steps)
+            for action in staged:
+                print(
+                    f"stage {stage}/{canary_steps}: would set "
+                    f"{ACTION_FIELDS[action.action]}: "
+                    f"{action.from_value} -> {action.to_value} ({action.reason})"
+                )
+        print(f"dry-run: no files written ({canary_steps} stage(s) staged)")
         return actions
 
     output_dir.mkdir(parents=True, exist_ok=True)
     backup_path = output_dir / BACKUP_FILENAME
     backup_path.write_text(original_text, encoding="utf-8")
-    plan_path.write_text(new_text, encoding="utf-8")
-    log = {
-        "applied_at": datetime.now(UTC).isoformat(),
-        "plan_path": str(plan_path),
-        "backup_file": BACKUP_FILENAME,
-        "rolled_back": False,
-        "actions": [a.model_dump() for a in actions],
-    }
-    (output_dir / LOG_FILENAME).write_text(
-        json.dumps(log, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    log_path = output_dir / LOG_FILENAME
+
+    for stage in range(1, canary_steps + 1):
+        staged = _canary_stage_actions(actions, stage, canary_steps)
+        stage_data = _merged_plan(plan, staged)
+        _validated(stage_data, plan_path)
+        plan_path.write_text(
+            yaml.dump(stage_data, default_flow_style=False, allow_unicode=True),
+            encoding="utf-8",
+        )
+        log = _write_apply_log(log_path, plan_path, staged, canary_steps)
+        if canary_steps > 1:
+            log["canary_stage"] = f"{stage}/{canary_steps}"
+            log_path.write_text(
+                json.dumps(log, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+        print(
+            f"canary stage {stage}/{canary_steps}: wrote plan with "
+            f"{len(staged)} action(s) — replicas now "
+            f"{stage_data.get('replicas', '?')}"
+        )
+
     print(
-        f"applied {len(actions)} action(s) to {plan_path}; "
-        f"backup at {backup_path}"
+        f"applied {len(actions)} action(s) to {plan_path} in {canary_steps} "
+        f"stage(s); backup at {backup_path}"
     )
     return actions
 

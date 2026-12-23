@@ -292,6 +292,12 @@ def plan_workflow(
     plan_data.pop("disaggregation_advisory", None)
     plan_data.pop("multi_pool_placement", None)
     plan_data["slo_snapshot"] = slo.model_dump()
+    # An undeclared minimum_replicas (None) means "historical floor of 1" and
+    # is not disclosed as an assumed constraint (models/slo.py filters it);
+    # persisting it as a null snapshot key would be artifact noise with the
+    # same ambiguity the disclosure exists to avoid, so drop it when unset.
+    if slo.constraints.minimum_replicas is None:
+        plan_data["slo_snapshot"]["constraints"].pop("minimum_replicas", None)
     # The snapshot must carry "which constraints are actually built-in
     # defaults": SloConstraints' defaults make unwritten thresholds identical in
     # the snapshot to explicitly written defaults, so downstream reconcile can
@@ -326,7 +332,7 @@ def plan_workflow(
     )
 
     # decision_report.md
-    report = generate_plan_report(result, workload, slo, model, backends)
+    report = generate_plan_report(result, workload, slo, model, backends, cluster)
     _atomic_write_text(output / "decision_report.md", report)
 
     return result

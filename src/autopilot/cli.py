@@ -597,7 +597,15 @@ def reconcile(plan_path, telemetry, slo_path, output):
     default=False,
     help="Print the changes that would be made without writing any files",
 )
-def apply(plan_path, actions_path, output, dry_run):
+@click.option(
+    "--canary-steps",
+    default=1,
+    type=click.IntRange(min=1),
+    help="Staged (canary) rollout: write the replica change in N validated "
+    "stages instead of one jump; non-replica actions land in the final "
+    "stage. Rollback always restores the pre-apply backup.",
+)
+def apply(plan_path, actions_path, output, dry_run, canary_steps):
     """Write reconcile's suggested actions back into deployment_plan.yaml (with backup and rollback log)."""
     try:
         _executor.apply_actions(
@@ -605,6 +613,7 @@ def apply(plan_path, actions_path, output, dry_run):
             actions_path=actions_path,
             output_dir=output,
             dry_run=dry_run,
+            canary_steps=canary_steps,
         )
     except _executor.ApplyError as e:
         raise click.ClickException(str(e)) from e
@@ -856,9 +865,17 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
                 "⚠️ GPU utilization is persistently low, but this cycle shows memory pressure (OOM or KV near its limit): "
                 "moving to a smaller GPU pool is not advisable now; resolve the memory problem first and evaluate cost optimization afterwards."
             )
+        elif summary.get("low_util_floor_replicas", 1) == 0:
+            # minimum_replicas=0 was declared and the deployment already sits
+            # at it: nothing left to scale down to.
+            click.echo(
+                "⚠️ GPU utilization is persistently low, but the deployment is already at the declared minimum of 0 replicas "
+                "(scale-to-zero floor); there is nothing further to scale down."
+            )
         else:
             click.echo(
-                "⚠️ GPU utilization is persistently low, but the replica count is already 1 and cannot be scaled down further: "
+                "⚠️ GPU utilization is persistently low, but the replica count is already at the scale-down floor (1) and "
+                "cannot be scaled down further (declare `minimum_replicas: 0` in the SLO to enable scale-to-zero): "
                 "for cost savings, manually evaluate moving to a smaller GPU pool."
             )
         noticed = True
@@ -866,15 +883,24 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
     if blocked:
         # Cost and capacity signals conflict: scale-down amplifies the
         # single-replica KV usage to 184%, executing it OOMs immediately.
-        click.echo(
-            f"⚠️ GPU utilization has been low for {blocked.get('windows', 0)} consecutive windows, but KV cache has reached "
-            f"{format_percent(blocked.get('latest_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)} (mean "
-            f"{format_percent(blocked.get('avg_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)}): "
-            f"scaling down from {blocked.get('replicas', 0)} to "
-            f"{max(blocked.get('replicas', 0) - 1, 1)} replica(s) would put about "
-            f"{format_percent(blocked.get('projected_kv', 0))} of the KV budget on a single replica, so no scale-down this cycle. "
-            "Lower max_num_seqs or move to a larger-memory pool first."
-        )
+        if blocked.get("projected_kv") is None:
+            click.echo(
+                f"⚠️ GPU utilization has been low for {blocked.get('windows', 0)} consecutive windows, but KV cache has reached "
+                f"{format_percent(blocked.get('latest_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)} (mean "
+                f"{format_percent(blocked.get('avg_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)}): "
+                "the deployment is at a single replica, so the only remaining step is scaling to 0 — that stops serving "
+                "entirely rather than relieving KV pressure. Resolve the memory pressure first."
+            )
+        else:
+            click.echo(
+                f"⚠️ GPU utilization has been low for {blocked.get('windows', 0)} consecutive windows, but KV cache has reached "
+                f"{format_percent(blocked.get('latest_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)} (mean "
+                f"{format_percent(blocked.get('avg_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)}): "
+                f"scaling down from {blocked.get('replicas', 0)} to "
+                f"{max(blocked.get('replicas', 0) - 1, 1)} replica(s) would put about "
+                f"{format_percent(blocked.get('projected_kv', 0))} of the KV budget on a single replica, so no scale-down this cycle. "
+                "Lower max_num_seqs or move to a larger-memory pool first."
+            )
         noticed = True
     shortfall = summary.get("scale_down_capacity_shortfall")
     if shortfall:

@@ -626,6 +626,14 @@ def decide_actions(
 
     # 5. GPU low utilization (cost saving, most conservative)
     if consecutive_low >= CONSECUTIVE_WINDOWS_SCALE_DOWN:
+        # Scale-down floor: the SLO's minimum_replicas (default 1). Declaring
+        # 0 enables scale-to-zero (KServe-style): the last replica may be
+        # dropped entirely, with the cold start disclosed in the reason.
+        minimum_replicas = (
+            constraints.minimum_replicas
+            if constraints is not None and constraints.minimum_replicas is not None
+            else 1
+        )
         # Scaling down compresses the same concurrency onto fewer replicas;
         # per-replica KV usage grows roughly by replicas/(replicas-1)
         # (2->1 is a doubling). Scaling down while KV is already high turns
@@ -646,16 +654,30 @@ def decide_actions(
         kv_has_headroom = not _above_ratio_threshold(
             kv_utils[-1], KV_CACHE_HIGH_THRESHOLD
         ) and not _above_ratio_threshold(avg_kv, KV_CACHE_HIGH_THRESHOLD)
-        if plan.replicas > 1 and kv_has_headroom and not scaling_up:
+        if plan.replicas > minimum_replicas and kv_has_headroom and not scaling_up:
+            target_replicas = plan.replicas - 1
+            scale_to_zero = target_replicas == 0
+            reason = (
+                f"GPU utilization below {_format_percent(GPU_UTIL_LOW_THRESHOLD)} for "
+                f"{consecutive_low} consecutive windows, scaling down"
+            )
+            if scale_to_zero:
+                # Dropping the last replica stops serving entirely: traffic
+                # arriving before a cold start fails or queues externally.
+                # The plan's capacity/headroom estimates describe serving
+                # replicas, so the headroom projection below (which divides
+                # by replicas-1) is meaningless at 0 and is skipped; the
+                # reason itself must carry the serving-interruption warning.
+                reason += (
+                    "; this scales to 0 replicas — serving stops entirely and "
+                    "resuming requires a full model-load cold start"
+                )
             scale_down_candidate = ReconcileAction(
                 action="scale_replicas",
                 field="replicas",
                 from_value=plan.replicas,
-                to_value=plan.replicas - 1,
-                reason=(
-                    f"GPU utilization below {_format_percent(GPU_UTIL_LOW_THRESHOLD)} for "
-                    f"{consecutive_low} consecutive windows, scaling down"
-                ),
+                to_value=target_replicas,
+                reason=reason,
                 confidence=0.70,
             )
             candidates.append(scale_down_candidate)
@@ -677,7 +699,14 @@ def decide_actions(
             has_headroom_estimate = plan.estimated_capacity_headroom > 0 or (
                 plan.planned_avg_rps is not None or plan.planned_peak_rps is not None
             )
-            if constraints is not None and has_headroom_estimate:
+            # Scale-to-zero has no meaningful headroom projection (serving
+            # stops; the formula divides by replicas-1): the action reason
+            # carries the serving-interruption disclosure instead.
+            if (
+                constraints is not None
+                and has_headroom_estimate
+                and not scale_to_zero
+            ):
                 projected_headroom = 1.0 - (
                     1.0 - plan.estimated_capacity_headroom
                 ) * plan.replicas / (plan.replicas - 1)
@@ -685,12 +714,12 @@ def decide_actions(
                 if projected_headroom < minimum_headroom - 1e-9:
                     scale_down_shortfall = {
                         "replicas": plan.replicas,
-                        "target_replicas": plan.replicas - 1,
+                        "target_replicas": target_replicas,
                         "planned_headroom": plan.estimated_capacity_headroom,
                         "projected_headroom": projected_headroom,
                         "minimum_headroom": minimum_headroom,
                     }
-        elif plan.replicas > 1 and not scaling_up:
+        elif plan.replicas > minimum_replicas and not scaling_up:
             # The cost signal holds, but scale-down would push KV usage into the
             # danger zone: explicitly record the suppression reason and the
             # projected usage (2->1, 92% -> 184%) so the output layer can
@@ -704,18 +733,34 @@ def decide_actions(
             # leaving readers unable to understand why it was blocked (the real
             # mean-based projection is 186%).
             blocking_kv = max(kv_utils[-1], avg_kv)
+            # At a single replica the per-replica amplification formula
+            # divides by zero; with minimum_replicas=0 the only remaining
+            # step is scale-to-zero, which stops serving entirely — that is
+            # not a relief for KV pressure, it is an outage, so the KV block
+            # stands and the projection is reported as unavailable.
+            projected_kv: float | None = (
+                blocking_kv * plan.replicas / (plan.replicas - 1)
+                if plan.replicas > 1
+                else None
+            )
             analysis["low_util_blocked_by_kv"] = {
                 "avg_kv": avg_kv,
                 "latest_kv": kv_utils[-1],
-                "projected_kv": blocking_kv * plan.replicas / (plan.replicas - 1),
+                "projected_kv": projected_kv,
                 "replicas": plan.replicas,
                 "windows": consecutive_low,
             }
-        elif plan.replicas == 1 and not scaling_up:
-            # Replica count is already 1, cannot scale down further: another
+            if plan.replicas == 1:
+                analysis["low_util_scale_to_zero_blocked_by_kv"] = True
+        elif plan.replicas == minimum_replicas and not scaling_up:
+            # Replica count is already at the declared floor (default 1;
+            # a plan may also legitimately sit at minimum_replicas > 1),
+            # cannot scale down further: another
             # "signal present but not actionable" case; flag it explicitly so
             # the output layer reports honestly and suggests manual evaluation,
-            # rather than misreporting deployment health.
+            # rather than misreporting deployment health. The floor is carried
+            # along so the report can distinguish "single replica, no
+            # scale-to-zero declared" from "explicitly declared minimum 0/2/…".
             # But if this cycle already wants to **add** replicas due to latency
             # violations, adding "GPU persistently low, consider a smaller pool
             # to save money" would be contradictory advice in the same report:
@@ -725,6 +770,7 @@ def decide_actions(
             # pool", and the decision_log's Unresolved Signals still declared
             # not healthy -- operators cannot execute both.
             analysis["low_util_unactionable"] = True
+            analysis["low_util_floor_replicas"] = minimum_replicas
         elif scaling_up:
             # This cycle has a scale-up-direction signal (including
             # latency-triggered pool change / TP fallback), so the scale-down

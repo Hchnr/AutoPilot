@@ -4204,3 +4204,103 @@ class TestCliReconcileOutput:
         assert result.exit_code == 0, result.output
         assert "Suggested action" in result.output
         assert "restart required" not in result.output
+
+
+class TestCliApplyCanary:
+    """`autopilot apply --canary-steps` wiring."""
+
+    def _write_inputs(self, tmp_path, replicas=1, to=4):
+        plan = tmp_path / "deployment_plan.yaml"
+        plan.write_text(
+            "gpu_pool: h800-sxm\n"
+            "gpu_type: H800-80GB\n"
+            "backend: vllm\n"
+            f"replicas: {replicas}\n"
+            "tensor_parallel: 1\n"
+            "pipeline_parallel: 1\n"
+            "precision: bf16\n"
+            "kv_cache_dtype: bf16\n"
+            "max_num_seqs: 8\n"
+            "max_num_batched_tokens: 8192\n"
+            "enable_prefix_cache: false\n"
+            "enable_chunked_prefill: false\n"
+        )
+        actions = tmp_path / "actions.json"
+        actions.write_text(
+            json.dumps(
+                [
+                    {
+                        "action": "scale_replicas",
+                        "field": "replicas",
+                        "from_value": replicas,
+                        "to_value": to,
+                        "reason": "TTFT violations",
+                        "confidence": 0.8,
+                        "risk_level": "low",
+                        "requires_restart": False,
+                    }
+                ]
+            )
+        )
+        return plan, actions
+
+    def test_canary_steps_writes_plan_in_stages(self, tmp_path):
+        """--canary-steps 2 is wired through to the executor: the plan ends at
+        the target and the log records the canary mode and final stage."""
+        plan, actions = self._write_inputs(tmp_path)
+        result = CliRunner().invoke(
+            main,
+            [
+                "apply",
+                "--plan", str(plan),
+                "--actions", str(actions),
+                "--output", str(tmp_path / "out"),
+                "--canary-steps", "2",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert yaml.safe_load(plan.read_text(encoding="utf-8"))["replicas"] == 4
+        log = json.loads(
+            (tmp_path / "out" / "apply_log.json").read_text(encoding="utf-8")
+        )
+        assert log["mode"] == "canary"
+        assert log["canary_stage"] == "2/2"
+
+    def test_canary_steps_rejected_below_one(self, tmp_path):
+        """Negative: 0 stages is a user error, reported cleanly without a traceback."""
+        plan, actions = self._write_inputs(tmp_path)
+        result = CliRunner().invoke(
+            main,
+            [
+                "apply",
+                "--plan", str(plan),
+                "--actions", str(actions),
+                "--output", str(tmp_path / "out"),
+                "--canary-steps", "0",
+            ],
+        )
+        assert result.exit_code != 0
+        assert "Traceback" not in result.output
+        # nothing may be written on a rejected invocation
+        assert yaml.safe_load(plan.read_text(encoding="utf-8"))["replicas"] == 1
+
+    def test_default_apply_remains_single_stage(self, tmp_path):
+        """Control: without the flag the historical single-write behavior and
+        log format are unchanged."""
+        plan, actions = self._write_inputs(tmp_path)
+        result = CliRunner().invoke(
+            main,
+            [
+                "apply",
+                "--plan", str(plan),
+                "--actions", str(actions),
+                "--output", str(tmp_path / "out"),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        log = json.loads(
+            (tmp_path / "out" / "apply_log.json").read_text(encoding="utf-8")
+        )
+        assert log["mode"] == "single"
+        assert log["canary_steps"] == 1
+        assert "canary_stage" not in log

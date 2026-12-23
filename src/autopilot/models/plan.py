@@ -30,7 +30,12 @@ class DeploymentPlan(StrictInputModel):
     gpu_type: str
     backend: str
 
-    replicas: int = Field(ge=1)
+    # ge=0 (not ge=1): the reconciler may propose scale-to-zero when the SLO
+    # declares minimum_replicas: 0, and apply must be able to write that
+    # result back into the plan file. The planner itself never emits 0
+    # (a plan without serving replicas is not a deployment), so real plan
+    # artifacts produced by `autopilot plan` still carry >= 1.
+    replicas: int = Field(ge=0)
     tensor_parallel: int = Field(ge=1)
     pipeline_parallel: int = Field(ge=1)
 

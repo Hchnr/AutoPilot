@@ -105,7 +105,7 @@ def _backends() -> BackendsConfig:
 class TestPlanReporter:
     """Plan report generation."""
 
-    def _render(self, plan: DeploymentPlan, alts=None, workload=None, slo=None) -> str:
+    def _render(self, plan: DeploymentPlan, alts=None, workload=None, slo=None, cluster=None) -> str:
         result = PlanResult(
             recommended=plan,
             alternatives=alts or [],
@@ -115,7 +115,7 @@ class TestPlanReporter:
             },
         )
         return generate_plan_report(
-            result, workload or _workload(), slo or _slo(), _model(), _backends()
+            result, workload or _workload(), slo or _slo(), _model(), _backends(), cluster
         )
 
     def test_peak_concurrency_disclosed_when_trace_is_bursty(self):
@@ -133,6 +133,77 @@ class TestPlanReporter:
         )
         assert "- Peak concurrency: 60.0 at peak RPS" in report
         assert "sized on this, not on the average-load figure above" in report
+
+    def test_spot_pool_selection_discloses_reclamation_risk(self):
+        """A plan running on a spot pool must say so: silently planning
+        production traffic on reclaimable GPUs is exactly the kind of unstated
+        assumption the report exists to surface."""
+        from autopilot.models import ClusterSpec, GpuPool
+
+        cluster = ClusterSpec(
+            gpu_pools=[
+                GpuPool(
+                    id="h800",
+                    gpu_type="H800-80GB",
+                    count=8,
+                    memory_gb=80,
+                    topology="nvlink",
+                    hourly_cost_per_gpu=1.0,
+                    pricing_model="spot",
+                ),
+                GpuPool(
+                    id="pool-b",
+                    gpu_type="H800-80GB",
+                    count=8,
+                    memory_gb=80,
+                    topology="nvlink",
+                    hourly_cost_per_gpu=3.0,
+                ),
+            ]
+        )
+        report = self._render(_plan(), cluster=cluster)
+        assert "Spot pricing" in report
+        assert "on-demand fallback pool(s) available in the cluster: pool-b" in report
+
+    def test_spot_pool_without_on_demand_fallback_names_the_gap(self):
+        """A spot-only cluster has nowhere to fail over: the warning must say
+        that explicitly instead of implying a fallback exists."""
+        from autopilot.models import ClusterSpec, GpuPool
+
+        cluster = ClusterSpec(
+            gpu_pools=[
+                GpuPool(
+                    id="h800",
+                    gpu_type="H800-80GB",
+                    count=8,
+                    memory_gb=80,
+                    topology="nvlink",
+                    hourly_cost_per_gpu=1.0,
+                    pricing_model="spot",
+                )
+            ]
+        )
+        report = self._render(_plan(), cluster=cluster)
+        assert "no on-demand pool exists in the cluster" in report
+
+    def test_on_demand_pool_no_spot_warning(self):
+        """Control: the default pricing model must not trigger the warning."""
+        from autopilot.models import ClusterSpec, GpuPool
+
+        cluster = ClusterSpec(
+            gpu_pools=[
+                GpuPool(
+                    id="h800",
+                    gpu_type="H800-80GB",
+                    count=8,
+                    memory_gb=80,
+                    topology="nvlink",
+                    hourly_cost_per_gpu=3.0,
+                )
+            ]
+        )
+        report = self._render(_plan(), cluster=cluster)
+        assert "Spot pricing" not in report
 
     def test_no_peak_concurrency_line_for_smooth_traffic(self):
         """Control: when peak and average concurrency match, the same line is not printed twice."""

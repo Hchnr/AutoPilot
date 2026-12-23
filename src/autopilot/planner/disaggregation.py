@@ -24,11 +24,58 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from autopilot.models.cluster import ClusterSpec
+from autopilot.models.cluster import ClusterSpec, GpuPool
 from autopilot.models.traffic import WorkloadSummary
 
 # Same basis as the analyzer's prefill-heavy rule: input/output > 3 means prefill-dominated.
 DECODE_DOMINATED_IO_RATIO = 4.0
+
+# A spot pool priced within this factor of the cheapest on-demand option is
+# not worth the reclamation risk for a long-running phase (decode or the
+# dedicated prefill pool in a decode-dominated workload): one reclamation
+# interrupts every in-flight request and the KV state living on that pool.
+# Above the band the spot discount is real money, so the cheapest pool wins
+# and the spot risk is disclosed instead of silently avoided.
+SPOT_PREFERENCE_BAND = 1.10
+
+
+def _cheapest_stable_pool(pools: list[GpuPool]) -> GpuPool:
+    """Cheapest pool, preferring on-demand within the spot preference band.
+
+    Spot pools are only chosen when they undercut every on-demand pool by
+    more than 10% — i.e. the discount is too large to leave on the table.
+    Ties are not broken by id: identical pools collapse to one pick, which
+    triggers the "single pool is not disaggregation" guard in the caller.
+    """
+    on_demand = [p for p in pools if p.pricing_model == "on_demand"]
+    if not on_demand:
+        return min(pools, key=lambda p: p.hourly_cost_per_gpu)
+    floor = min(p.hourly_cost_per_gpu for p in on_demand)
+    spot = [p for p in pools if p.pricing_model == "spot"]
+    if spot:
+        cheapest_spot = min(spot, key=lambda p: p.hourly_cost_per_gpu)
+        # Spot only wins when it undercuts the on-demand floor by more than
+        # the band (floor / 1.10 ≈ more than 10% cheaper); a marginal
+        # discount is not worth reclamation risk for a long-running phase.
+        if cheapest_spot.hourly_cost_per_gpu < floor / SPOT_PREFERENCE_BAND:
+            return cheapest_spot
+    stable = [p for p in on_demand if p.hourly_cost_per_gpu <= floor * SPOT_PREFERENCE_BAND]
+    return min(stable, key=lambda p: p.hourly_cost_per_gpu)
+
+
+def _largest_stable_memory_pool(pools: list[GpuPool]) -> GpuPool:
+    """Largest per-GPU memory, preferring on-demand when tied.
+
+    The decode phase is long-running: its KV state lives on the pool and a
+    spot reclamation would drop every in-flight request. When a spot pool
+    ties on memory with an on-demand pool, take the on-demand one; a memory
+    advantage large enough to be the unique maximum still wins (KV capacity
+    is the binding constraint there).
+    """
+    floor = max(p.memory_gb for p in pools)
+    tied = [p for p in pools if p.memory_gb >= floor - 1e-9]
+    stable = [p for p in tied if p.pricing_model == "on_demand"] or tied
+    return max(stable, key=lambda p: p.memory_gb)
 
 
 class DisaggregationAdvisory(BaseModel):
@@ -64,7 +111,7 @@ def assess_disaggregation(
         # pick the same pool, which exactly triggers the "single pool is not
         # disaggregation" guard below, rather than pretending an id-based split.
         prefill_pool = max(pools, key=lambda p: p.memory_gb)
-        decode_pool = min(pools, key=lambda p: p.hourly_cost_per_gpu)
+        decode_pool = _cheapest_stable_pool(pools)
         rationale = (
             f"Input/output token ratio is {io_ratio:.1f} (> 3, prefill-heavy): "
             "prefill is compute-bound and competes with decode for the same "
@@ -73,8 +120,10 @@ def assess_disaggregation(
         )
     elif io_ratio <= 1 / DECODE_DOMINATED_IO_RATIO:
         trigger = "decode_dominated"
+        # Prefill churns and is interrupt-tolerant, so the raw cheapest pool
+        # (spot included) is fine for it; decode keeps the stable-memory rule.
         prefill_pool = min(pools, key=lambda p: p.hourly_cost_per_gpu)
-        decode_pool = max(pools, key=lambda p: p.memory_gb)
+        decode_pool = _largest_stable_memory_pool(pools)
         rationale = (
             f"Input/output token ratio is {io_ratio:.2f} (<= "
             f"{1 / DECODE_DOMINATED_IO_RATIO:.2f}, decode-dominated): long "

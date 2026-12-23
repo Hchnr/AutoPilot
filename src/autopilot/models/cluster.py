@@ -52,6 +52,12 @@ class GpuPool(StrictInputModel):
     memory_gb: float = Field(gt=0)
     topology: Topology  # "nvlink" | "pcie"
     hourly_cost_per_gpu: float = Field(ge=0)
+    # Pricing tier: spot/preemptible pools are cheaper but reclaimable. The
+    # field is optional so existing cluster.yaml files keep loading; the
+    # planner/report layer uses it to disclose reclamation risk (spot pool
+    # selected with no on-demand fallback) and the disaggregation advisory
+    # prefers on-demand capacity for the long-running decode phase.
+    pricing_model: Literal["on_demand", "spot"] = "on_demand"
 
     @property
     def memory_gb_in_type(self) -> float | None:

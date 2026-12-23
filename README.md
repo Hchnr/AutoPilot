@@ -70,6 +70,15 @@ autopilot apply \
   --actions outputs/scenario_1/reconcile/actions.json \
   --output outputs/scenario_1/apply/
 
+# Apply gradually (canary): write the replica change in 3 validated stages;
+# non-replica changes (KV dtype, pool, TP) land only in the final stage.
+# Rollback still restores the original pre-apply backup at any stage.
+autopilot apply \
+  --plan outputs/scenario_1/plan/deployment_plan.yaml \
+  --actions outputs/scenario_1/reconcile/actions.json \
+  --output outputs/scenario_1/apply/ \
+  --canary-steps 3
+
 # Undo: restore the plan from the byte-exact backup
 autopilot rollback --output outputs/scenario_1/apply/
 ```
@@ -79,6 +88,12 @@ Behavior:
 - `apply` keeps a byte-exact backup (`plan_before_apply.yaml`) and an `apply_log.json` (timestamp, applied actions, plan path, rollback flag) in the output directory.
 - `rollback` restores the original plan and marks the log rolled back; a second rollback is rejected instead of restoring the same backup twice.
 - Only executable field mutations (`replicas`, `max_num_seqs`, `tensor_parallel`, `kv_cache_dtype`, `gpu_pool`) are accepted; unknown actions or field mismatches are rejected rather than applied on trust.
+- With `--canary-steps N > 1` the replica change is staged (KServe-style canary rollout): each intermediate stage is validated and written before the next, and the log records every stage.
+
+### Cost Tiers and Scale-to-Zero
+
+- **Spot/preemptible pools**: declare `pricing_model: spot` on a `cluster.yaml` pool and its (lower) price flows into cost scoring. Because spot capacity is reclaimable, the disaggregation advisory keeps the long-running decode pool on on-demand capacity unless a spot discount exceeds 10%, and the plan report warns when the recommended plan runs on a spot pool (naming the on-demand fallback pools, or that none exist).
+- **Scale-to-zero**: declare `minimum_replicas: 0` in `slo.yaml` `constraints` to let reconcile drop the last replica during sustained low utilization. The action reason discloses that serving stops and resuming requires a cold start; the default floor remains 1 replica.
 
 ## Architecture
 
@@ -244,7 +259,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1005 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1030 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):
