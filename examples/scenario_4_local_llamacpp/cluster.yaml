@@ -1,0 +1,7 @@
+gpu_pools:
+  - id: local-16gb
+    gpu_type: Apple-Silicon-16GB
+    count: 1
+    memory_gb: 16
+    topology: pcie
+    hourly_cost_per_gpu: 0.0

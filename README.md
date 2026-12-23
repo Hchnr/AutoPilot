@@ -90,6 +90,43 @@ Behavior:
 - Only executable field mutations (`replicas`, `max_num_seqs`, `tensor_parallel`, `kv_cache_dtype`, `gpu_pool`) are accepted; unknown actions or field mismatches are rejected rather than applied on trust.
 - With `--canary-steps N > 1` the replica change is staged (KServe-style canary rollout): each intermediate stage is validated and written before the next, and the log records every stage.
 
+### Verify — Run the Plan Locally on llama.cpp
+
+AutoPilot never runs inference itself: latency estimates come from
+`runtime_profiles.yaml`, which you calibrate. `verify` closes that loop
+on a local machine: it starts a real `llama.cpp` server from the plan's
+parameters (replicas, batch sizes, KV dtype), drives concurrent streaming
+requests through it, and measures actual TTFT/ITL against the SLO.
+
+```bash
+# Prereqs: a llama-server binary (e.g. `brew install llama.cpp`) and a GGUF model
+autopilot verify \
+  --plan outputs/scenario_4/plan/deployment_plan.yaml \
+  --model ~/models/qwen2.5-0.5b-instruct-q4_k_m.gguf \
+  --slo examples/scenario_4_local_llamacpp/slo.yaml \
+  --requests 10 --concurrency 2 --max-tokens 64 \
+  --output outputs/scenario_4/verify/ \
+  --emit-telemetry   # optional: also write reconcile-compatible telemetry.jsonl
+```
+
+Outputs `verify_report.md` and `verify_metrics.json` in `--output`, with
+a PASS/FAIL verdict against the SLO (or measurements only when no SLO is
+passed). Non-zero exit code on FAIL.
+
+Scope and disclosures:
+- Only plans with `backend: llama.cpp` are verifiable. Plans for vLLM/SGLang
+  are backend-agnostic on the planning side, but `verify` launches
+  `llama-server`, so a non-llama.cpp plan is rejected up front.
+- `llama-server` is a single process: plans with `replicas != 1` or
+  `tp/pp != 1` are rejected rather than measured as a different configuration.
+- Everything the plan asks for that llama.cpp cannot express is listed in the
+  report's **Unverified Assumptions** section (precision comes from the GGUF
+  you pass, fp8 KV falls back to f16, pool placement/gpu_memory_utilization
+  don't exist, prompt chunking cannot be disabled).
+- `--emit-telemetry` writes windows whose `gpu_utilization` is a placeholder
+  `0.0` (llama.cpp exposes no GPU utilization ratio); the report says so next
+  to the emitted path. `SLO` pass/fail is judged only when SLO is supplied.
+
 ### Cost Tiers and Scale-to-Zero
 
 - **Spot/preemptible pools**: declare `pricing_model: spot` on a `cluster.yaml` pool and its (lower) price flows into cost scoring. Because spot capacity is reclaimable, the disaggregation advisory keeps the long-running decode pool on on-demand capacity unless a spot discount exceeds 10%, and the plan report warns when the recommended plan runs on a spot pool (naming the on-demand fallback pools, or that none exist).
@@ -259,7 +296,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1088 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1123 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):
@@ -331,6 +368,16 @@ autopilot reconcile \
   --plan outputs/scenario_3/plan/deployment_plan.yaml \
   --telemetry examples/scenario_3_mixed_traffic/telemetry.jsonl \
   --output outputs/scenario_3/reconcile/
+
+# Scenario 4: local llama.cpp plan (CPU/Metal, single process)
+autopilot plan \
+  --model examples/scenario_4_local_llamacpp/model.yaml \
+  --cluster examples/scenario_4_local_llamacpp/cluster.yaml \
+  --backends examples/scenario_4_local_llamacpp/backends.yaml \
+  --traffic examples/scenario_4_local_llamacpp/traffic.jsonl \
+  --profiles examples/scenario_4_local_llamacpp/runtime_profiles.yaml \
+  --slo examples/scenario_4_local_llamacpp/slo.yaml \
+  --output outputs/scenario_4/plan/
 ```
 
 See [docs/testing.md](docs/testing.md).
@@ -352,5 +399,6 @@ src/autopilot/
 ├── reconciler/decision_engine.py # Adjustment decisions
 ├── reconciler/safeguards.py      # Anti-thrashing mechanisms
 ├── reconciler/state.py           # Cross-cycle state (cooldown windows)
-└── reporter/                     # Report generation
+├── verifier/                     # Local llama.cpp launch + measurement (verify)
+├── reporter/                     # Report generation
 ```
