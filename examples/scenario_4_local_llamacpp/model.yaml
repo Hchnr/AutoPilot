@@ -1,0 +1,13 @@
+name: qwen2.5-0.5b-instruct
+architecture: decoder_only
+
+parameter_count: "0.5B"
+num_layers: 24
+hidden_size: 896
+num_attention_heads: 14
+num_kv_heads: 2
+
+supported_precisions:
+  - int4
+
+max_model_len: 32768

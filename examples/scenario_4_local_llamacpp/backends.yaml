@@ -1,0 +1,16 @@
+backends:
+  llama.cpp:
+    version: ">=b3000"
+    supported_precisions:
+      - int4
+    supported_kv_cache_dtypes:
+      - auto
+      - int8
+      - int4
+    tp_values: [1]
+    pp_values: [1]
+    features:
+      prefix_cache: true
+      chunked_prefill: true
+    constraints:
+      - "single process: replicas are processes, not GPUs"

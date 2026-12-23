@@ -1,0 +1,16 @@
+profiles:
+  # Measured on Apple M4 (16 GB, Metal) with:
+  #   llama-bench -m qwen2.5-0.5b-instruct-q4_k_m.gguf -p 256 -n 128
+  # pp256 = 3682 tok/s, tg128 = 182 tok/s (threads=4, BLAS + MTL)
+  - gpu_type: Apple-Silicon-16GB
+    backend: llama.cpp
+    precision: int4
+    tp: 1
+    maximum_prefill_tokens_per_second: 3682
+    maximum_decode_tokens_per_second: 180
+    base_ttft_ms: 50
+    base_itl_ms: 5.5
+    runtime_memory_overhead_gb: 1.5
+    communication_penalty:
+      nvlink: 1.0
+      pcie: 1.0

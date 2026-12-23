@@ -633,6 +633,91 @@ def rollback(output):
     click.echo(f"restored: {restored}")
 
 
+@main.command()
+@click.option(
+    "--plan",
+    "plan_path",
+    required=True,
+    type=click.Path(exists=True),
+    help="Deployment plan YAML to verify locally (must be a llama.cpp plan)",
+)
+@click.option(
+    "--model",
+    "model_path",
+    required=True,
+    type=click.Path(exists=True),
+    help="Path to the GGUF model file to serve",
+)
+@click.option(
+    "--binary",
+    default="llama-server",
+    show_default=True,
+    help="Path to the llama-server binary",
+)
+@click.option("--port", default=8080, type=click.IntRange(min=1, max=65535), show_default=True, help="Local port for llama-server")
+@click.option(
+    "--ngl",
+    default=0,
+    type=click.IntRange(min=0),
+    show_default=True,
+    help="GPU layers offloaded (0 = CPU only)",
+)
+@click.option("--requests", default=10, type=click.IntRange(min=1), show_default=True, help="Number of benchmark requests")
+@click.option("--concurrency", default=1, type=click.IntRange(min=1), show_default=True, help="Concurrent streaming requests")
+@click.option("--max-tokens", default=128, type=click.IntRange(min=1), show_default=True, help="Tokens generated per request")
+@click.option("--prompt", default=None, help="Prompt text for the benchmark requests")
+@click.option("--slo", "slo_path", default=None, type=click.Path(exists=True), help="SLO YAML to judge the measurements against")
+@click.option("--output", required=True, type=click.Path(), help="Output directory for verify_report.md / verify_metrics.json")
+@click.option(
+    "--emit-telemetry",
+    is_flag=True,
+    default=False,
+    help="Also write reconcile-compatible telemetry.jsonl (gpu_utilization is a 0.0 placeholder)",
+)
+def verify(
+    plan_path,
+    model_path,
+    binary,
+    port,
+    ngl,
+    requests,
+    concurrency,
+    max_tokens,
+    prompt,
+    slo_path,
+    output,
+    emit_telemetry,
+):
+    """Launch the plan's configuration locally on llama-server and measure real TTFT/ITL."""
+    from pathlib import Path
+
+    from autopilot.verifier.bench import BenchError
+    from autopilot.verifier.plan_mapper import VerifyError
+    from autopilot.verifier.verify import DEFAULT_PROMPT, run_verification
+
+    try:
+        passed, report = run_verification(
+            Path(plan_path),
+            Path(model_path),
+            binary=binary,
+            port=port,
+            ngl=ngl,
+            requests=requests,
+            concurrency=concurrency,
+            max_tokens=max_tokens,
+            prompt=prompt or DEFAULT_PROMPT,
+            output_dir=Path(output),
+            slo_path=Path(slo_path) if slo_path else None,
+            emit_telemetry=emit_telemetry,
+        )
+    except (VerifyError, BenchError) as e:
+        raise click.ClickException(str(e)) from e
+
+    click.echo(report)
+    if not passed:
+        raise click.ClickException("verification FAILED against the supplied SLO")
+
+
 def _has_unresolved_non_error_signal(summary: dict) -> bool:
     """Besides error rate, whether any unresolved latency/capacity-class signal remains.
 
