@@ -1,9 +1,11 @@
 """Launch and health-check a llama-server process for verification."""
 
 import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
+from typing import IO
 
 from autopilot.verifier.plan_mapper import VerifyError
 
@@ -17,6 +19,12 @@ class ServerHandle:
         self._ready_timeout = ready_timeout
         self._proc: subprocess.Popen[bytes] | None = None
         self._port: int | None = None
+        # stderr goes to a temp file, never a pipe: nothing drains a pipe
+        # between readiness and shutdown, so a long/heavy run fills the 64KB
+        # kernel buffer and llama-server blocks on its own log writes (the
+        # whole run then hangs). A file cannot fill, and we can still read the
+        # tail on a startup crash.
+        self._stderr: IO[bytes] | None = None
         for i, arg in enumerate(args):
             if arg == "--port":
                 self._port = int(args[i + 1])
@@ -26,18 +34,30 @@ class ServerHandle:
         return f"http://127.0.0.1:{self._port}"
 
     def start(self) -> None:
+        self._stderr = tempfile.TemporaryFile()
         try:
             self._proc = subprocess.Popen(
                 [self._binary, *self._args],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=self._stderr,
             )
         except FileNotFoundError as e:
+            self._stderr.close()
+            self._stderr = None
             raise VerifyError(
                 f"llama-server binary not found: {self._binary!r}. Install llama.cpp"
                 " (e.g. `brew install llama.cpp` or build from source) and pass its"
                 " path via --binary"
             ) from e
+
+    def _stderr_tail(self, limit: int = 2000) -> str:
+        if self._stderr is None:
+            return ""
+        try:
+            self._stderr.seek(0)
+            return self._stderr.read().decode(errors="replace")[-limit:]
+        except (OSError, ValueError):
+            return ""
 
     def wait_ready(self) -> None:
         """Block until /health returns 200 or the server dies/times out.
@@ -49,9 +69,7 @@ class ServerHandle:
         deadline = time.monotonic() + self._ready_timeout
         while time.monotonic() < deadline:
             if self._proc.poll() is not None:
-                stderr = ""
-                if self._proc.stderr is not None:
-                    stderr = self._proc.stderr.read().decode(errors="replace")[-2000:]
+                stderr = self._stderr_tail()
                 raise VerifyError(
                     f"llama-server exited during startup (code {self._proc.returncode})."
                     f" Last stderr:\n{stderr}"
@@ -79,3 +97,47 @@ class ServerHandle:
             except subprocess.TimeoutExpired:
                 self._proc.kill()
                 self._proc.wait(timeout=10)
+        if self._stderr is not None:
+            self._stderr.close()
+            self._stderr = None
+
+
+class ServerPool:
+    """A group of llama-server replicas, one process each, started together.
+
+    Start/readiness failures tear down every process already launched so a
+    partially started plan never leaves stray servers behind.
+    """
+
+    def __init__(self, handles: list[ServerHandle]) -> None:
+        if not handles:
+            raise VerifyError("no servers to launch")
+        self._handles = handles
+
+    @property
+    def base_urls(self) -> list[str]:
+        return [h.base_url for h in self._handles]
+
+    @property
+    def replicas(self) -> int:
+        return len(self._handles)
+
+    def start(self) -> None:
+        try:
+            for handle in self._handles:
+                handle.start()
+        except Exception:
+            self.stop()
+            raise
+
+    def wait_ready(self) -> None:
+        try:
+            for handle in self._handles:
+                handle.wait_ready()
+        except Exception:
+            self.stop()
+            raise
+
+    def stop(self) -> None:
+        for handle in self._handles:
+            handle.stop()

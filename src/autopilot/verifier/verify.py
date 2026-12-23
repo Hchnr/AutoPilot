@@ -1,6 +1,7 @@
 """Orchestrate the local verification loop: map plan → launch → load → judge."""
 
 import json
+import time
 from pathlib import Path
 
 from autopilot.loader import load_deployment_plan, load_slo
@@ -16,8 +17,8 @@ from autopilot.verifier.bench import (
     summarize,
     write_telemetry,
 )
-from autopilot.verifier.plan_mapper import map_plan
-from autopilot.verifier.server import ServerHandle
+from autopilot.verifier.plan_mapper import args_for_port, map_plan
+from autopilot.verifier.server import ServerHandle, ServerPool
 
 DEFAULT_PROMPT = (
     "Summarize the plot of a science fiction story about a city that wakes up."
@@ -77,28 +78,37 @@ def run_verification(
     slo_path: Path | None = None,
     ready_timeout: float = 120.0,
     emit_telemetry: bool = False,
-    telemetry_window_seconds: float = 10.0,
+    telemetry_window_seconds: float = 300.0,
 ) -> tuple[bool, str]:
     """Run the full loop and write the report; returns (passed, report text)."""
     plan = load_deployment_plan(plan_path)
     mapping = map_plan(plan, model_path=Path(model_path), port=port, ngl=ngl)
-    server = ServerHandle(binary, mapping.args, ready_timeout=ready_timeout)
+    pool = ServerPool(
+        [
+            ServerHandle(
+                binary, args_for_port(mapping.args, port + i), ready_timeout=ready_timeout
+            )
+            for i in range(plan.replicas)
+        ]
+    )
     output_dir.mkdir(parents=True, exist_ok=True)
     slo = _load_slo_optional(slo_path)
 
-    server.start()
+    pool.start()
     try:
-        server.wait_ready()
+        pool.wait_ready()
+        run_started = time.time()
         result: BenchResult = run_benchmark(
-            server.base_url,
+            pool.base_urls,
             prompt=prompt,
             max_tokens=max_tokens,
             requests=requests,
             concurrency=concurrency,
         )
-        kv_usage = scrape_kv_usage(server.base_url)
+        kv_samples = [v for v in (scrape_kv_usage(u) for u in pool.base_urls) if v is not None]
+        kv_usage = sum(kv_samples) / len(kv_samples) if kv_samples else None
     finally:
-        server.stop()
+        pool.stop()
 
     summary = summarize(result)
     passed, verdict_notes = _verdict(summary, slo, result.error_count / max(1, len(result.samples)))
@@ -109,6 +119,8 @@ def run_verification(
             {
                 "plan": str(plan_path),
                 "model": str(model_path),
+                "replicas": plan.replicas,
+                "base_urls": pool.base_urls,
                 "summary": summary,
                 "kv_cache_usage_ratio": kv_usage,
                 "verdict": "PASS" if passed else "FAIL",
@@ -126,13 +138,19 @@ def run_verification(
     telemetry_note = ""
     if emit_telemetry:
         telemetry_path = output_dir / "telemetry.jsonl"
-        write_telemetry(
-            summary, kv_usage, telemetry_path, window_seconds=telemetry_window_seconds
+        windows_written = write_telemetry(
+            result,
+            kv_usage,
+            telemetry_path,
+            window_seconds=telemetry_window_seconds,
+            start_time=run_started,
         )
         telemetry_note = (
-            f"\nTelemetry windows: {telemetry_path} (gpu_utilization is a placeholder 0.0 —"
-            " llama.cpp does not expose a GPU utilization ratio; do not feed these"
-            " windows to reconcile for utilization-driven decisions without knowing this)"
+            f"\nTelemetry windows: {telemetry_path} ({windows_written} window(s) of"
+            f" {telemetry_window_seconds:.0f}s; gpu_utilization is a placeholder 0.0 —"
+            " llama.cpp does not expose a GPU utilization ratio, so do not read"
+            " low-utilization decisions as measured; a window shorter than reconcile's"
+            " 300s window will be merged into one record by reconcile)"
         )
 
     itls_all = [v for s in result.successful for v in s.itl_ms]
@@ -142,6 +160,8 @@ def run_verification(
         f"- Verdict: **{'PASS' if passed else 'FAIL'}**",
         f"- Plan: `{plan_path}` (backend `{plan.backend}`, replicas {plan.replicas},"
         f" max_num_seqs {plan.max_num_seqs})",
+        f"- Replicas launched: {plan.replicas} llama-server process(es) at"
+        f" {', '.join(pool.base_urls)} (round-robin client)",
         f"- Model: `{model_path}`",
         f"- Load: {requests} requests × concurrency {concurrency},"
         f" max_tokens {max_tokens} in {summary['wall_seconds']:.1f}s",

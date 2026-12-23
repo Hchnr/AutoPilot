@@ -672,7 +672,8 @@ def rollback(output):
     "--emit-telemetry",
     is_flag=True,
     default=False,
-    help="Also write reconcile-compatible telemetry.jsonl (gpu_utilization is a 0.0 placeholder)",
+    help="Also write reconcile-compatible telemetry.jsonl (one 300s window per record;"
+    " gpu_utilization is a 0.0 placeholder)",
 )
 def verify(
     plan_path,

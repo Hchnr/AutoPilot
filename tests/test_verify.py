@@ -24,8 +24,13 @@ from autopilot.verifier.bench import (
     summarize,
     write_telemetry,
 )
-from autopilot.verifier.plan_mapper import KV_DTYPE_MAP, VerifyError, map_plan
-from autopilot.verifier.server import ServerHandle
+from autopilot.verifier.plan_mapper import (
+    KV_DTYPE_MAP,
+    VerifyError,
+    args_for_port,
+    map_plan,
+)
+from autopilot.verifier.server import ServerHandle, ServerPool
 from autopilot.verifier.verify import run_verification
 
 FAKE_SERVER = '''#!/usr/bin/env python3
@@ -35,6 +40,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 args = sys.argv[1:]
 port = int(args[args.index("--port") + 1])
 mode = os.environ.get("FAKE_LLAMA_MODE", "ok")
+if os.environ.get("FAKE_LLAMA_NOISY"):
+    # More than a 64KB pipe buffer: a PIPE-backed parent that never drains it
+    # would block this process forever before it even listens.
+    sys.stderr.write("noise " * 40000)
+    sys.stderr.flush()
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -119,9 +129,22 @@ class TestMapPlan:
         with pytest.raises(VerifyError, match="only supports llama.cpp"):
             map_plan(_plan(backend="vllm"), model_path=tmp_path / "m.gguf", port=1, ngl=0)
 
-    def test_rejects_multi_replica_plan(self, tmp_path):
-        with pytest.raises(VerifyError, match="single process"):
-            map_plan(_plan(replicas=2), model_path=tmp_path / "m.gguf", port=1, ngl=0)
+    def test_multi_replica_plan_maps_and_discloses_shared_host(self, tmp_path):
+        mapping = map_plan(_plan(replicas=2), model_path=tmp_path / "m.gguf", port=8089, ngl=0)
+        fields = dict(mapping.unmapped)
+        assert "replicas" in fields
+        assert "2 replicas are separate llama-server processes" in fields["replicas"]
+        assert args_for_port(mapping.args, 8090)[mapping.args.index("--port") + 1] == "8090"
+        # the original argv is untouched
+        assert mapping.args[mapping.args.index("--port") + 1] == "8089"
+
+    def test_zero_replicas_rejected(self, tmp_path):
+        with pytest.raises(VerifyError, match="nothing to launch"):
+            map_plan(_plan(replicas=0), model_path=tmp_path / "m.gguf", port=1, ngl=0)
+
+    def test_replica_ports_must_fit_the_port_range(self, tmp_path):
+        with pytest.raises(VerifyError, match="overruns the valid port range"):
+            map_plan(_plan(replicas=3), model_path=tmp_path / "m.gguf", port=65535, ngl=0)
 
     def test_rejects_tensor_parallel_path(self, tmp_path):
         with pytest.raises(VerifyError, match="no tensor/pipeline parallelism"):
@@ -233,6 +256,62 @@ class TestServerHandle:
             server.wait_ready()
         assert server._proc is not None and server._proc.poll() is not None
 
+    def test_heavy_stderr_does_not_block_startup(self, fake_binary, monkeypatch):
+        # Regression: stderr used to be a PIPE nobody drained, so a long run
+        # filled the 64KB buffer and llama-server blocked on its own logs.
+        monkeypatch.setenv("FAKE_LLAMA_NOISY", "1")
+        port = 18910
+        server = ServerHandle(str(fake_binary), ["--port", str(port)], ready_timeout=5)
+        server.start()
+        try:
+            server.wait_ready()
+            assert scrape_kv_usage(server.base_url) == 0.25
+        finally:
+            server.stop()
+
+
+class TestServerPool:
+    def test_pool_starts_and_stops_every_replica(self, fake_binary):
+        port = 18911
+        pool = ServerPool(
+            [
+                ServerHandle(str(fake_binary), ["--port", str(port)], ready_timeout=10),
+                ServerHandle(str(fake_binary), ["--port", str(port + 1)], ready_timeout=10),
+            ]
+        )
+        assert pool.replicas == 2
+        pool.start()
+        try:
+            pool.wait_ready()
+            assert pool.base_urls == [
+                f"http://127.0.0.1:{port}",
+                f"http://127.0.0.1:{port + 1}",
+            ]
+            assert scrape_kv_usage(pool.base_urls[0]) == 0.25
+            assert scrape_kv_usage(pool.base_urls[1]) == 0.25
+        finally:
+            pool.stop()
+        for handle in pool._handles:
+            assert handle._proc is not None and handle._proc.poll() is not None
+
+    def test_failed_readiness_stops_the_other_replicas(self, fake_binary, tmp_path):
+        crash = _write_script(tmp_path / "crash", CRASH_SERVER)
+        pool = ServerPool(
+            [
+                ServerHandle(str(fake_binary), ["--port", "18912"], ready_timeout=10),
+                ServerHandle(str(crash), ["--port", "18913"], ready_timeout=5),
+            ]
+        )
+        pool.start()
+        with pytest.raises(VerifyError, match="exited during startup"):
+            pool.wait_ready()
+        for handle in pool._handles:
+            assert handle._proc is not None and handle._proc.poll() is not None
+
+    def test_empty_pool_rejected(self):
+        with pytest.raises(VerifyError, match="no servers"):
+            ServerPool([])
+
 
 class TestBench:
     def test_stream_timing_and_summary(self, fake_binary, tmp_path):
@@ -298,31 +377,76 @@ class TestBench:
         )
         assert one["p50_ttft_ms"] == 10.0 and one["p50_itl_ms"] == 2.0
 
-    def test_write_telemetry_round_trips_through_loader(self, tmp_path):
+    def test_run_benchmark_spreads_requests_across_replica_urls(self, fake_binary):
+        port = 18914
+        pool = ServerPool(
+            [
+                ServerHandle(str(fake_binary), ["--port", str(port)], ready_timeout=10),
+                ServerHandle(str(fake_binary), ["--port", str(port + 1)], ready_timeout=10),
+            ]
+        )
+        pool.start()
+        try:
+            pool.wait_ready()
+            result = run_benchmark(
+                pool.base_urls, prompt="hi", max_tokens=4, requests=4, concurrency=2
+            )
+        finally:
+            pool.stop()
+        assert result.error_count == 0
+        assert len(result.samples) == 4
+        assert all(s.start_offset_s >= 0 and s.end_offset_s >= s.start_offset_s for s in result.samples)
+
+    def test_write_telemetry_buckets_samples_per_window(self, tmp_path):
         from autopilot.loader import load_telemetry
 
-        summary = {
-            "requests": 2,
-            "wall_seconds": 20.0,
-            "p95_ttft_ms": 100.0,
-            "p95_itl_ms": 10.0,
-        }
+        samples = [
+            # window 0: fast and slow ttft (p95 must reflect 100 only)
+            RequestSample(ttft_ms=50.0, itl_ms=[5.0], output_tokens=2, end_offset_s=10.0),
+            RequestSample(ttft_ms=100.0, itl_ms=[5.0], output_tokens=2, end_offset_s=20.0),
+            # window 1: nothing but an error
+            RequestSample(error="HTTP 500: boom", end_offset_s=310.0),
+            # window 2: violating ttft
+            RequestSample(ttft_ms=900.0, itl_ms=[40.0], output_tokens=2, end_offset_s=620.0),
+        ]
+        result = BenchResult(samples=samples, wall_seconds=630.0)
         out = tmp_path / "telemetry.jsonl"
-        write_telemetry(summary, 0.4, out, window_seconds=10.0)
+        written = write_telemetry(
+            result, 0.4, out, window_seconds=300.0, start_time=1_700_000_000.0
+        )
+        assert written == 3
         records = load_telemetry(str(out))
-        assert len(records) == 2
-        assert records[0].p95_ttft_ms == 100.0
+        assert len(records) == 3
+        assert records[0].p95_ttft_ms == 100.0  # nearest-rank per-window p95
+        assert records[0].request_rate == pytest.approx(2 / 300, abs=1e-4)
         assert records[0].kv_cache_utilization == 0.4
         assert records[0].gpu_utilization == 0.0  # documented placeholder
-        assert records[0].request_rate == pytest.approx(0.1, rel=1e-3)
+        assert records[0].error_rate == 0.0
+        assert records[1].p95_ttft_ms == 0.0  # error-only window has no successful sample
+        assert records[1].error_rate == 1.0
+        assert records[2].p95_ttft_ms == 900.0
+        assert records[2].p95_itl_ms == 40.0
+        # timestamps step by exactly one window so reconcile sees consecutive windows
+        from autopilot.reconciler.state import window_index
+
+        indices = [window_index(r.timestamp) for r in records]
+        assert indices == [indices[0], indices[0] + 1, indices[0] + 2]
 
     def test_write_telemetry_without_kv_metric_uses_zero(self, tmp_path):
         from autopilot.loader import load_telemetry
 
-        summary = {"requests": 1, "wall_seconds": 5.0, "p95_ttft_ms": 1.0, "p95_itl_ms": 1.0}
+        result = BenchResult(
+            samples=[RequestSample(ttft_ms=1.0, itl_ms=[1.0], output_tokens=2, end_offset_s=1.0)],
+            wall_seconds=5.0,
+        )
         out = tmp_path / "t.jsonl"
-        write_telemetry(summary, None, out, window_seconds=10.0)
+        write_telemetry(result, None, out, window_seconds=10.0)
         assert load_telemetry(str(out))[0].kv_cache_utilization == 0.0
+
+    def test_write_telemetry_rejects_non_positive_window(self, tmp_path):
+        result = BenchResult(samples=[], wall_seconds=1.0)
+        with pytest.raises(BenchError, match="window_seconds"):
+            write_telemetry(result, None, tmp_path / "t.jsonl", window_seconds=0)
 
 
 class TestRunVerification:
@@ -381,9 +505,11 @@ slo_snapshot:
         )
         assert passed is True
         assert "Verdict: **PASS**" in report
+        assert "Replicas launched: 1 llama-server process(es)" in report
         assert (out / "verify_report.md").read_text(encoding="utf-8") == report
         metrics = json.loads((out / "verify_metrics.json").read_text(encoding="utf-8"))
         assert metrics["verdict"] == "PASS"
+        assert metrics["replicas"] == 1
         assert metrics["summary"]["output_tokens"] == 6
         assert metrics["kv_cache_usage_ratio"] == 0.25
         unmapped = {f["field"] for f in metrics["unmapped_plan_fields"]}
@@ -455,6 +581,38 @@ slo_snapshot:
                 output_dir=tmp_path / "out",
             )
 
+    def test_multi_replica_plan_launches_every_process(self, tmp_path, fake_binary):
+        plan = tmp_path / "plan.yaml"
+        plan.write_text(
+            self._PLAN_YAML.replace("replicas: 1", "replicas: 2"), encoding="utf-8"
+        )
+        out = tmp_path / "out"
+        passed, report = run_verification(
+            plan,
+            tmp_path / "m.gguf",
+            binary=str(fake_binary),
+            port=18915,
+            ngl=0,
+            requests=4,
+            concurrency=2,
+            max_tokens=4,
+            prompt="hi",
+            output_dir=out,
+            slo_path=None,
+            ready_timeout=10,
+        )
+        assert passed is True
+        assert "Replicas launched: 2 llama-server process(es)" in report
+        assert "http://127.0.0.1:18915, http://127.0.0.1:18916" in report
+        metrics = json.loads((out / "verify_metrics.json").read_text(encoding="utf-8"))
+        assert metrics["replicas"] == 2
+        assert metrics["base_urls"] == [
+            "http://127.0.0.1:18915",
+            "http://127.0.0.1:18916",
+        ]
+        assert metrics["summary"]["requests"] == 4
+        assert {f["field"] for f in metrics["unmapped_plan_fields"]} >= {"replicas"}
+
     def test_server_always_stopped_on_bench_failure(self, tmp_path, fake_binary):
         """If the server dies mid-run, the error surfaces AND no process leaks."""
         plan, _ = self._expected(tmp_path)
@@ -475,6 +633,91 @@ slo_snapshot:
                 output_dir=tmp_path / "out",
                 ready_timeout=5,
             )
+
+
+class TestDynamicClosedLoop:
+    """verify's emitted telemetry drives reconcile end-to-end.
+
+    This is the seam the first verify round left untested: the windows must
+    line up with reconcile's 5-minute buckets and carry per-window p95s, or
+    reconcile can never see three consecutive violating windows and act.
+    """
+
+    _PLAN = """
+gpu_pool: local-16gb
+gpu_type: Apple-Silicon-16GB
+backend: llama.cpp
+replicas: 1
+tensor_parallel: 1
+pipeline_parallel: 1
+precision: int4
+kv_cache_dtype: int4
+max_num_seqs: 16
+max_num_batched_tokens: 2048
+enable_prefix_cache: true
+enable_chunked_prefill: true
+prefill_chunk_size: 512
+gpu_pool_capacity: 2
+slo_snapshot:
+  objective:
+    primary: minimize_hourly_cost
+    secondary: maximize_goodput
+  constraints:
+    p95_ttft_ms: 4000.0
+    p95_itl_ms: 80.0
+    p99_e2e_ms: 30000.0
+    minimum_quality_retention: 0.95
+    minimum_capacity_headroom: 0.1
+    maximum_gpu_count: 2
+    minimum_replicas: 1
+"""
+
+    def _run(self, tmp_path, ttfts: list[float]):
+        from autopilot.orchestrator import reconcile_workflow
+
+        plan = tmp_path / "plan.yaml"
+        plan.write_text(self._PLAN, encoding="utf-8")
+        samples = [
+            RequestSample(
+                ttft_ms=ttft,
+                itl_ms=[10.0],
+                output_tokens=2,
+                end_offset_s=300.0 * i + 60.0,
+            )
+            for i, ttft in enumerate(ttfts)
+        ]
+        result = BenchResult(samples=samples, wall_seconds=300.0 * len(ttfts))
+        telemetry = tmp_path / "telemetry.jsonl"
+        write_telemetry(
+            result, None, telemetry, window_seconds=300.0, start_time=1_700_000_000.0
+        )
+        return reconcile_workflow(
+            plan_path=str(plan),
+            telemetry_path=str(telemetry),
+            output_dir=str(tmp_path / "reconcile"),
+            slo_path=None,
+        )
+
+    def test_three_violating_windows_trigger_scale_up(self, tmp_path):
+        result = self._run(tmp_path, [5000.0, 5100.0, 5200.0])
+        assert len(result.actions) == 1
+        action = result.actions[0]
+        assert action.action == "scale_replicas"
+        assert action.from_value == 1 and action.to_value == 2
+        assert "TTFT SLO violated for 3 consecutive windows" in action.reason
+
+    def test_two_violating_windows_are_not_enough_and_are_disclosed(self, tmp_path):
+        result = self._run(tmp_path, [5000.0, 5200.0])
+        assert result.actions == []
+        # The unconfirmed streak must show up rather than read as "healthy".
+        assert result.analysis_summary.get("pending_ttft_violations") == 2
+
+    def test_placeholder_gpu_utilization_does_not_scale_down(self, tmp_path):
+        # Healthy latency but placeholder gpu_utilization=0.0: 3 windows is
+        # below the 5-window scale-down confirmation, so no -1 action appears.
+        result = self._run(tmp_path, [150.0, 150.0, 150.0])
+        assert result.actions == []
+        assert "pending_low_util_windows" in result.analysis_summary
 
 
 class TestCliVerify:

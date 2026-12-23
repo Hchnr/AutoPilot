@@ -4,9 +4,12 @@ objective:
 
 constraints:
   p95_ttft_ms: 4000
-  p95_itl_ms: 80
+  # Local target: ~16 tok/s per stream. One replica at low load measures
+  # p95 ITL ~17ms, and at concurrency 32 measures ~65-95ms (violates), which
+  # is what lets the local dynamic loop trigger scale-up.
+  p95_itl_ms: 60
   p99_e2e_ms: 30000
   minimum_quality_retention: 0.95
   minimum_capacity_headroom: 0.1
-  maximum_gpu_count: 1
+  maximum_gpu_count: 2
   minimum_replicas: 1
