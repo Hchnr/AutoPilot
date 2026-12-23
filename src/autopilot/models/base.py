@@ -1,6 +1,7 @@
 """Common base classes for the data models."""
 
-from types import UnionType
+from functools import cache
+from types import NoneType, UnionType
 from typing import Any, Union, get_args, get_origin
 
 from pydantic import BaseModel, ValidationInfo, field_validator
@@ -15,61 +16,154 @@ def _allows_bool(annotation: object) -> bool:
     return False
 
 
-def _reject_bool_nested(value: Any, annotation: object) -> None:
-    """Recursively check containers for booleans according to the field annotations.
+@cache
+def _build_bool_checker(annotation: Any):
+    """Compile a field annotation into a dedicated bool-rejection closure.
 
-    Top-level field validation can only catch inputs like ``tp_values: true``
-    that pass a boolean for the whole field; elements inside lists/dicts are
-    still coerced leniently by Pydantic, e.g. ``tp_values: [true]`` becomes
-    ``[1]`` and ``communication_penalty: {nvlink: true}`` becomes ``1.0``.
-    Treating a boolean as a number must also be rejected. Containers whose
-    annotation explicitly allows bool (e.g. ``dict[str, bool]``) are unaffected.
+    The check itself must reject booleans where the type doesn't allow them
+    (see :class:`StrictInputModel` for why). Running ``get_origin``/``get_args``
+    inside the validator puts typing-introspection on the per-record hot path
+    (traffic traces validate thousands of records; profiling showed this
+    validator dominating ingestion time). Compiling each annotation once into
+    nested closures keeps the exact same acceptance/rejection semantics —
+    including error messages — while the per-value work drops to plain
+    ``isinstance`` checks and container loops.
     """
-    if isinstance(value, bool):
-        if not _allows_bool(annotation):
-            raise ValueError(f"boolean values are not accepted (expected type {annotation})")
-        return
+    if annotation is bool or annotation is Any:
+        return None  # nothing to check
 
     origin = get_origin(annotation)
     if origin in (Union, UnionType):
         args = get_args(annotation)
-        last_error: ValueError | None = None
-        for arg in args:
-            if arg is type(None):
+        # An arg that allows bool (bool / Any / a nested union containing
+        # them) accepts every value in the original recursive walk, so the
+        # whole union accepts everything and no check is needed.
+        if any(
+            _allows_bool(arg) for arg in args if arg is not NoneType
+        ):
+            return None
+        has_none = NoneType in args
+        sub_checkers = [
+            c
+            for arg in args
+            if arg is not NoneType
+            for c in (_build_bool_checker(arg),)
+            if c is not None
+        ]
+        if not sub_checkers:
+            return None
+        if has_none:
+
+            def check_union_with_none(value: Any) -> None:
                 if value is None:
                     return
-                continue
-            try:
-                _reject_bool_nested(value, arg)
-            except ValueError as exc:
-                last_error = exc
-            else:
-                return
-        if last_error is not None:
-            raise last_error
-        return
+                last_error: ValueError | None = None
+                for sub in sub_checkers:
+                    try:
+                        sub(value)
+                    except ValueError as exc:
+                        last_error = exc
+                    else:
+                        return
+                if last_error is not None:
+                    raise last_error
 
-    if isinstance(value, (list, tuple, set, frozenset)):
+            return check_union_with_none
+
+        def check_union(value: Any) -> None:
+            last_error: ValueError | None = None
+            for sub in sub_checkers:
+                try:
+                    sub(value)
+                except ValueError as exc:
+                    last_error = exc
+                else:
+                    return
+            if last_error is not None:
+                raise last_error
+
+        return check_union
+
+    if origin in (list, tuple, set, frozenset):
         args = get_args(annotation)
         if not args:
-            return
+            return None
         if origin is tuple and len(args) > 1 and args[-1] is not Ellipsis:
-            for item, item_ann in zip(value, args, strict=False):
-                _reject_bool_nested(item, item_ann)
-        else:
-            elem_ann = args[0]
-            for item in value:
-                _reject_bool_nested(item, elem_ann)
-        return
+            # Keep None placeholders so checker positions stay aligned with
+            # the tuple elements (a bool element simply accepts anything).
+            elem_checkers = tuple(_build_bool_checker(arg) for arg in args)
 
-    if isinstance(value, dict):
+            def check_fixed_tuple(value: Any) -> None:
+                if not isinstance(value, (list, tuple, set, frozenset)):
+                    return
+                for item, sub in zip(value, elem_checkers, strict=False):
+                    if sub is not None:
+                        sub(item)
+
+            return check_fixed_tuple
+
+        elem = _build_bool_checker(args[0])
+        if elem is None:
+            return None
+
+        def check_sequence(value: Any) -> None:
+            if not isinstance(value, (list, tuple, set, frozenset)):
+                return
+            for item in value:
+                elem(item)
+
+        return check_sequence
+
+    if origin is dict:
         args = get_args(annotation)
-        if len(args) == 2:
-            key_ann, value_ann = args
+        if len(args) != 2:
+            return None
+        key_checker = _build_bool_checker(args[0])
+        value_checker = _build_bool_checker(args[1])
+        if key_checker is None and value_checker is None:
+            return None
+
+        def check_mapping(value: Any) -> None:
+            if not isinstance(value, dict):
+                return
             for key, item in value.items():
-                _reject_bool_nested(key, key_ann)
-                _reject_bool_nested(item, value_ann)
-        return
+                if key_checker is not None:
+                    key_checker(key)
+                if value_checker is not None:
+                    value_checker(item)
+
+        return check_mapping
+
+    # Scalar (int / float / str / enums / models ...): the only failure mode
+    # is the value itself being a bool. Note `type(value) is bool` — bool
+    # cannot be subclassed, so this is exact.
+    def check_scalar(value: Any) -> None:
+        if value is True or value is False:
+            raise ValueError(
+                f"boolean values are not accepted (expected type {annotation})"
+            )
+
+    return check_scalar
+
+
+def _reject_bool_nested(value: Any, annotation: object) -> None:
+    """Recursively check containers for booleans according to the field annotations.
+
+    Kept as the standalone entry point (tests and callers outside the
+    per-field validator use it); the per-field hot path uses the cache in
+    :class:`StrictInputModel` instead.
+    """
+    checker = _build_bool_checker(annotation)
+    if checker is not None:
+        checker(value)
+
+
+class _Missing:
+    """Sentinel distinct from ``None`` (a cached ``None`` means "no check needed")."""
+
+
+_MISSING = _Missing()
+_FIELD_CHECKER_CACHE: dict[tuple[type, str], Any] = {}
 
 
 class StrictInputModel(BaseModel):
@@ -93,7 +187,17 @@ class StrictInputModel(BaseModel):
     @field_validator("*", mode="before")
     @classmethod
     def _reject_bool_for_non_bool(cls, value: Any, info: ValidationInfo) -> Any:
-        field = cls.model_fields.get(info.field_name or "")
-        if field is not None:
-            _reject_bool_nested(value, field.annotation)
+        name = info.field_name or ""
+        key = (cls, name)
+        checker = _FIELD_CHECKER_CACHE.get(key, _MISSING)
+        if checker is _MISSING:
+            field = cls.model_fields.get(name)
+            checker = None
+            if field is not None and field.annotation is not None:
+                # typing objects are hashable; functools' stubs disagree with
+                # `type[Any]` here, hence the ignore.
+                checker = _build_bool_checker(field.annotation)  # type: ignore[arg-type]
+            _FIELD_CHECKER_CACHE[key] = checker
+        if checker is not None:
+            checker(value)
         return value

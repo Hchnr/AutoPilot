@@ -30,7 +30,11 @@ def _percentile(data: Sequence[float], p: float) -> float:
     """Compute a percentile."""
     if not data:
         return 0.0
-    sorted_data = sorted(data)
+    return _percentile_sorted(sorted(data), p)
+
+
+def _percentile_sorted(sorted_data: Sequence[float], p: float) -> float:
+    """Percentile over an already-sorted sequence (no re-sorting)."""
     idx = (p / 100.0) * (len(sorted_data) - 1)
     lower = int(idx)
     upper = min(lower + 1, len(sorted_data) - 1)
@@ -193,9 +197,11 @@ def analyze_workload(records: list[TrafficRecord]) -> WorkloadSummary:
     if not records:
         raise ValueError("traffic records are empty; nothing to analyze")
 
-    # Token length distribution
-    input_tokens = [r.input_tokens for r in records]
-    output_tokens = [r.output_tokens for r in records]
+    # Token length distribution. Each series is sorted once and reused for
+    # all three percentiles (the naive version re-sorted per percentile —
+    # 6 sorts instead of 2 — which dominated analyze_workload on large traces).
+    input_tokens = sorted(r.input_tokens for r in records)
+    output_tokens = sorted(r.output_tokens for r in records)
     timestamps = [r.timestamp_ms for r in records]
 
     # RPS
@@ -245,12 +251,12 @@ def analyze_workload(records: list[TrafficRecord]) -> WorkloadSummary:
     time_pattern = _compute_time_pattern(records)
 
     return WorkloadSummary(
-        input_tokens_p50=_percentile(input_tokens, 50),
-        input_tokens_p90=_percentile(input_tokens, 90),
-        input_tokens_p99=_percentile(input_tokens, 99),
-        output_tokens_p50=_percentile(output_tokens, 50),
-        output_tokens_p90=_percentile(output_tokens, 90),
-        output_tokens_p99=_percentile(output_tokens, 99),
+        input_tokens_p50=_percentile_sorted(input_tokens, 50),
+        input_tokens_p90=_percentile_sorted(input_tokens, 90),
+        input_tokens_p99=_percentile_sorted(input_tokens, 99),
+        output_tokens_p50=_percentile_sorted(output_tokens, 50),
+        output_tokens_p90=_percentile_sorted(output_tokens, 90),
+        output_tokens_p99=_percentile_sorted(output_tokens, 99),
         avg_rps=rps_info["avg_rps"],
         peak_rps=rps_info["peak_rps"],
         burst_ratio=rps_info["burst_ratio"],
