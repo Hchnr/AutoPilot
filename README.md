@@ -425,17 +425,17 @@ The reconciler watches runtime telemetry and decides whether to adjust:
 
 | Signal | Condition | Action |
 |------|------|------|
-| TTFT SLO violation | ≥3 consecutive windows over threshold | Reduce `max_num_seqs` when the queue is stable and reducible; scale out when the queue keeps growing |
+| TTFT SLO violation | ≥3 consecutive windows over threshold, OR severe-overload fast path (1–2 windows with p95 ≥1.25× SLO AND GPU ≥90%) | Reduce `max_num_seqs` when the queue is stable and reducible (confirmed path only); otherwise scale out proportionally (`ceil(replicas × max(TTFT ratio, min(2×, queue/baseline)))`, capped 4× and by GPU budget), confidence 0.87 confirmed / 0.80 fast path |
 | ITL SLO violation | ≥3 consecutive windows | Scale out when GPUs are near saturation (util > 90%) or concurrency is not reducible (`max_num_seqs` ≤ 32); otherwise reduce `max_num_seqs` |
 | KV cache critical | Average utilization > 95% | Reduce `max_num_seqs`; if already at the floor, switch to FP8 KV / recommend a different pool |
 | KV cache high | Average utilization > 90% | Switch to FP8 KV cache (only when the current KV dtype uses more bytes) |
 | Low GPU utilization | ≥5 consecutive windows < 25% | Scale down |
 | OOM events | Any OOM | Aggressively reduce `max_num_seqs`; at the floor, switch to FP8 KV / recommend a different pool |
 | Elevated error rate | Average error rate > 5% | No automatic config change; flag for manual investigation of application/upstream faults (never reported as healthy; still surfaced in cycles that also produce actions, with the note that the action does not fix request failures; not repeated as a "latency normal" claim when unresolved latency/capacity signals exist in the same cycle) |
-| Predictive scale-up (TTFT approaching SLO) | Latest TTFT in the 80%–100% band of budget with increasing queue depth, no active violation | Proactive `scale_replicas` +1 at low confidence (0.65), gated by GPU pool/budget headroom; when headroom is missing, the advisory is disclosed as `predictive_scale_up_blocked` instead of emitting an unexecutable action |
+| Predictive scale-up (TTFT approaching SLO) | Latest TTFT in the 80%–100% band with no violation, OR one mild breach (<1.25× SLO), AND load evidence (TTFT jumps ≥1.25× over the prior 3-window baseline and queue ≥1.15× or request rate ≥1.25×) | Proactive `scale_replicas` +1 at low confidence (0.65), gated by GPU pool/budget headroom; when headroom is missing, the advisory is disclosed as `predictive_scale_up_blocked` instead of emitting an unexecutable action |
 
 **Safeguards:**
-- **Consecutive-window confirmation** — a single-window blip triggers nothing
+- **Consecutive-window confirmation** — a single-window blip triggers nothing, except a load-corroborated mild breach (adds +1 at 0.65) or a severe overload window with saturated GPU (fast path at 0.80); both stay subject to cooldown and caps
 - **Asymmetric thresholds** — scale-down (5 windows) is more conservative than scale-up (3 windows)
 - **Cooldown** — no new action within 3 windows of the last one (state persisted in the output directory, effective across cycles)
 - **One action per cycle** — at most one adjustment per reconcile run
@@ -451,7 +451,7 @@ See [docs/closed-loop-control.md](docs/closed-loop-control.md).
 - Memory estimation does not model PagedAttention's block-level savings or prefix-cache shared memory
 - Profile interpolation across GPU types has lower confidence (0.5), labeled medium confidence
 - Reconcile thresholds are experience-based and need continuous tuning in real deployments
-- Predictive scaling is limited to the TTFT-approaching-SLO advisory above; there is no learned seasonality forecast
+- Predictive scaling reacts to current TTFT/queue/request-rate trends (including a single mild breach with load evidence); there is no learned seasonality forecast
 - Speculative decoding's extra memory overhead is not modeled
 - `p99_e2e_ms` is not a hard constraint: the scorer does not eliminate a plan for exceeding the end-to-end budget; the reported `Estimated P99 end-to-end latency` is the derived value "P95 TTFT + P95 ITL × (P99 output tokens - 1)"; when `p99_e2e_ms` is declared and the derived value exceeds it, both the plan terminal summary and the report warn explicitly (all three built-in scenarios currently trigger this, at 1.03× / 2.15× / 3.19×, meaning their declared end-to-end budgets are stricter than what their own ITL SLO allows)
 - Only decoder-only architectures are modeled: `model.yaml`'s `architecture` accepts `decoder_only` only; MoE / encoder-decoder fails at load time with "unsupported architecture"

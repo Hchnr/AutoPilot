@@ -135,9 +135,7 @@ Only one action executes per reconcile cycle. The code first collects all trigge
 
 ### Consecutive-Window Confirmation
 
-No action is taken on a single fluctuation. Scale-up requires 3 consecutive windows; scale-down requires 5. This prevents:
-- Overreaction to transient load spikes
-- Oscillation between scale-up and scale-down
+No action is taken on a single fluctuation, except for two explicitly guarded early paths: a single mild TTFT breach (<1.25× SLO) that is corroborated by a recent TTFT jump plus queue or request-rate growth is handled by the confidence-0.65 predictor (+1 replica), and a severe TTFT breach (≥1.25× SLO) with GPU ≥90% takes the confidence-0.80 fast path. Otherwise scale-up requires 3 consecutive windows and scale-down requires 5. This prevents (and the cooldown/caps bound) overreaction to transient load spikes and oscillation between scale-up and scale-down.
 
 ### Asymmetric Thresholds
 
