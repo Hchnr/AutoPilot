@@ -478,7 +478,22 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
     show_default=True,
     help="Number of windows after an action during which further actions are suppressed",
 )
-def reconcile(plan_path, telemetry, slo_path, output, window_seconds, cooldown_windows):
+@click.option(
+    "--cost-mode",
+    type=click.Choice(["balanced", "cost_saver"]),
+    default="balanced",
+    show_default=True,
+    help="Cost/latency tuning profile: balanced keeps maximum latency headroom; cost_saver waits for higher sustained GPU utilization before pre-scaling",
+)
+def reconcile(
+    plan_path,
+    telemetry,
+    slo_path,
+    output,
+    window_seconds,
+    cooldown_windows,
+    cost_mode,
+):
     """Closed-loop adjustment based on production metrics."""
     try:
         result = reconcile_workflow(
@@ -488,6 +503,7 @@ def reconcile(plan_path, telemetry, slo_path, output, window_seconds, cooldown_w
             slo_path=slo_path,
             window_seconds=window_seconds,
             cooldown_windows=cooldown_windows,
+            cost_mode=cost_mode,
         )
     except (RuntimeError, ValueError) as e:
         # Clear error for invalid input (e.g. missing/out-of-range plan fields)

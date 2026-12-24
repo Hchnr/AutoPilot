@@ -126,6 +126,7 @@ def test_reconcile_short_windows_trigger_action_where_300s_does_not(
     assert short.analysis_summary["control_cadence"] == {
         "window_seconds": 60,
         "cooldown_windows": 1,
+        "cost_mode": "balanced",
     }
     assert short.actions, "5 minutes of SLO violations in 60s windows must trigger an action"
 
@@ -139,6 +140,20 @@ def test_reconcile_short_windows_trigger_action_where_300s_does_not(
     # With a 300s window the same 60s-spaced rows collapse into at most two
     # 5-minute buckets, so the 3-window confirmation cannot fire.
     assert legacy.actions == []
+
+
+def test_reconcile_records_cost_saver_mode(tmp_path: Path) -> None:
+    plan_path = _write_plan(tmp_path)
+    telemetry_path = _write_telemetry(tmp_path, window_seconds=60)
+    result = reconcile_workflow(
+        str(plan_path),
+        str(telemetry_path),
+        str(tmp_path / "cost_saver"),
+        window_seconds=60,
+        cooldown_windows=1,
+        cost_mode="cost_saver",
+    )
+    assert result.analysis_summary["control_cadence"]["cost_mode"] == "cost_saver"
 
 
 def test_reconcile_cooldown_window_is_configurable(tmp_path: Path) -> None:
