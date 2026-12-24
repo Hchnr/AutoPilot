@@ -29,6 +29,9 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "vllm_integration: requires a real vLLM server (set AUTOPILOT_VLLM_BINARY/AUTOPILOT_VLLM_MODEL)",
+]
 
 [tool.ruff]
 line-length = 88

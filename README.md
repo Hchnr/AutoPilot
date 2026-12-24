@@ -151,8 +151,14 @@ Scope and disclosures:
   emitted reconcile-compatible telemetry, and passed a local SLO (p95 TTFT 1500
   ms / p95 ITL 50 ms; measured p50/p95 TTFT 48/373 ms, p50/p95 ITL 14/18 ms,
   103 tok/s, 0 errors). That run also exposed and fixed Prometheus label
-  stripping for vLLM gauges. CI still uses stub servers; FP8, CUDA and
-  multi-GPU paths remain unverified locally.
+  stripping for vLLM gauges. CI's default suite still uses stub servers to stay
+  dependency-free. Real-server checks are in `tests/test_vllm_integration.py`
+  (gated by `AUTOPILOT_VLLM_BINARY` / `AUTOPILOT_VLLM_MODEL`; the base test
+  passed locally, while FP8/TP/PP tests skipped because `vllm-metal` on an M4
+  rejects online FP8 and `tensor_parallel_size > 1`). A manual self-hosted GPU
+  workflow (`.github/workflows/vllm-gpu.yml`) runs the same suite on CUDA with
+  FP8-capable and multi-GPU runners; those paths still need an actual GPU
+  runner execution and are not claimed as locally verified.
 - **Multi-replica plans are verified as written**: `replicas: N` launches N
   `llama-server` processes on `--port .. --port+N-1` and spreads requests
   round-robin across them. The disclosure notes that all replicas share this
@@ -498,7 +504,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1188 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1192 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):
