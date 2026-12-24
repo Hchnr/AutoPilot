@@ -67,6 +67,16 @@ LOAD_BEYOND_PLAN_FACTOR = 2.0
 # lower than any reactive branch), moving the action ahead of the violation.
 PREDICTIVE_SCALE_UP_TRIGGER_RATIO = 0.8
 
+# Severe-overload fast path: when a single window breaches TTFT by at least
+# this much AND the queue is growing AND the GPU is saturated, waiting for the
+# full 3-window confirmation (plus a long cold start) leaves the service in
+# overload for another 30s+ with no additional evidence that the stress is
+# transient. Requiring all three signals at once keeps this from firing on a
+# one-off latency outlier: an isolated spike does not grow the queue or pin the
+# GPU. Confidence is deliberately lower than the confirmed path.
+SEVERE_TTFT_FAST_PATH_RATIO = 1.25
+FAST_PATH_SCALE_UP_CONFIDENCE = 0.80
+
 # Proportional scaling bounds: one cycle can grow capacity to match the observed
 # pressure ratio (e.g. TTFT p95 / SLO), capped so a single pathological reading
 # cannot ask for an unbounded jump. Never shrinks below +1 on scale-up.
@@ -525,11 +535,19 @@ def decide_actions(
     _tag("kv_critical")
 
     # 3. SLO violations (user-perceivable impact)
-    if ttft_violations >= CONSECUTIVE_WINDOWS_SCALE_UP:
+    queue_growing = queue_trend == "increasing"
+    latest_ttft = telemetry[-1].p95_ttft_ms
+    ttft_ratio = latest_ttft / ttft_slo if ttft_slo > 0 else 1.0
+    severe_fast_path = (
+        0 < ttft_violations < CONSECUTIVE_WINDOWS_SCALE_UP
+        and _above_ratio_threshold(ttft_ratio, SEVERE_TTFT_FAST_PATH_RATIO)
+        and queue_growing
+        and _above_ratio_threshold(gpu_utils[-1], GPU_UTIL_HIGH_THRESHOLD)
+    )
+    if ttft_violations >= CONSECUTIVE_WINDOWS_SCALE_UP or severe_fast_path:
         # A continuously growing queue means the backlog comes from rising
         # arrival rate; scaling up relieves it more genuinely than lowering
         # concurrency
-        queue_growing = queue_trend == "increasing"
         if _can_adjust_batch(plan) and not queue_growing:
             candidates.append(
                 ReconcileAction(
@@ -545,13 +563,17 @@ def decide_actions(
                 )
             )
         else:
-            latest_ttft = telemetry[-1].p95_ttft_ms
-            ttft_ratio = latest_ttft / ttft_slo if ttft_slo > 0 else 1.0
             target_replicas = _proportional_scale_up_target(plan, ttft_ratio)
             step_note = (
                 f" (proportional step: TTFT p95 {ttft_ratio:.1f}x SLO -> "
                 f"{target_replicas} replicas)"
                 if target_replicas > plan.replicas + 1
+                else ""
+            )
+            fast_path_note = (
+                f" (fast-path: p95 {ttft_ratio:.2f}x SLO with growing queue and"
+                " saturated GPU; bypassing 3-window confirmation)"
+                if severe_fast_path
                 else ""
             )
             _append_scale_up(
@@ -560,6 +582,7 @@ def decide_actions(
                 constraints,
                 reason=(
                     f"TTFT SLO violated for {ttft_violations} consecutive windows"
+                    + fast_path_note
                     + (
                         " with growing queue depth, scaling up to handle load"
                         if queue_growing
@@ -567,7 +590,9 @@ def decide_actions(
                     )
                     + step_note
                 ),
-                confidence=0.87,
+                confidence=(
+                    FAST_PATH_SCALE_UP_CONFIDENCE if severe_fast_path else 0.87
+                ),
                 kv_utilization=avg_kv,
                 target_replicas=target_replicas,
             )

@@ -6,7 +6,7 @@ This document explains how the tests cover the system's key decision logic, and 
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1192 tests, E2E coverage of the main path, coverage 99% (only the CLI `__main__` entry guard is uncovered)
+# 1197 tests, E2E coverage of the main path, coverage 99% (only the CLI `__main__` entry guard is uncovered)
 
 ruff check .    # lint gate
 python -m mypy  # type-check gate
