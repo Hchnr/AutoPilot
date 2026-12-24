@@ -2437,6 +2437,28 @@ class TestReconcileDisclosureNotes:
         assert "87.5% of the 800ms budget" in report
         assert "would need 12 GPUs" in report
 
+    def test_gpu_headroom_blocked_note_uses_headroom_wording(self):
+        result = ReconcileResult(
+            actions=[],
+            analysis_summary={
+                "status": "analyzed",
+                "windows": 5,
+                "predictive_scale_up_blocked": {
+                    "trigger": "headroom",
+                    "gpu_utilization": 0.80,
+                    "replicas": 2,
+                    "gpus_per_replica": 4,
+                    "next_total_gpus": 12,
+                },
+            },
+            current_plan={"replicas": 2, "tensor_parallel": 4, "pipeline_parallel": 1},
+        )
+        report = generate_reconcile_report(result)
+        assert "**GPU headroom scale-up blocked.**" in report
+        assert "3-window average GPU utilization" in report
+        assert "would need 12 GPUs" in report
+        assert "Predictive scale-up blocked" not in report
+
     def test_predictive_note_absent_without_block(self):
         result = ReconcileResult(
             actions=[],
