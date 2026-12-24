@@ -44,6 +44,10 @@ RECENT_OOM_WINDOWS = 5
 KV_CACHE_HIGH_THRESHOLD = 0.90
 KV_CACHE_CRITICAL_THRESHOLD = 0.95
 GPU_UTIL_LOW_THRESHOLD = 0.25
+# Below this utilization with an empty queue for the scale-down confirmation
+# window, capacity is idle enough to reclaim even without crossing the stricter
+# 25% low-utilization threshold (e.g. an early over-scale on a burst trace).
+GPU_UTIL_QUIET_THRESHOLD = 0.40
 GPU_UTIL_HIGH_THRESHOLD = 0.90
 
 # Error-rate health threshold: an average error rate above this is considered
@@ -363,6 +367,15 @@ def decide_actions(
     gpu_utils = [r.gpu_utilization for r in telemetry]
     consecutive_low = _trailing_streak(
         windows, gpu_utils, lambda v: _below_ratio_threshold(v, GPU_UTIL_LOW_THRESHOLD)
+    )
+    quiet_flags = [
+        1.0
+        if _below_ratio_threshold(u, GPU_UTIL_QUIET_THRESHOLD) and r.queue_depth == 0
+        else 0.0
+        for r, u in zip(telemetry, gpu_utils, strict=True)
+    ]
+    consecutive_quiet = _trailing_streak(
+        windows, quiet_flags, lambda v: v > 0.0
     )
     total_oom = sum(r.oom_count for r in telemetry)
     # OOM is a transient event: only OOMs within the recent windows justify
@@ -754,7 +767,11 @@ def decide_actions(
     _tag("kv_high")
 
     # 5. GPU low utilization (cost saving, most conservative)
-    if consecutive_low >= CONSECUTIVE_WINDOWS_SCALE_DOWN:
+    reclaim_quiet = (
+        consecutive_low < CONSECUTIVE_WINDOWS_SCALE_DOWN
+        and consecutive_quiet >= CONSECUTIVE_WINDOWS_SCALE_DOWN
+    )
+    if consecutive_low >= CONSECUTIVE_WINDOWS_SCALE_DOWN or reclaim_quiet:
         # Scale-down floor: the SLO's minimum_replicas (default 1). Declaring
         # 0 enables scale-to-zero (KServe-style): the last replica may be
         # dropped entirely, with the cold start disclosed in the reason.
@@ -796,10 +813,17 @@ def decide_actions(
                 min(plan.replicas - 1, proportional_target),
             )
             scale_to_zero = target_replicas == 0
-            reason = (
-                f"GPU utilization below {_format_percent(GPU_UTIL_LOW_THRESHOLD)} for "
-                f"{consecutive_low} consecutive windows, scaling down"
-            )
+            if reclaim_quiet:
+                reason = (
+                    f"GPU utilization below {_format_percent(GPU_UTIL_QUIET_THRESHOLD)} with "
+                    f"empty queue for {consecutive_quiet} consecutive windows, "
+                    "reclaiming idle capacity"
+                )
+            else:
+                reason = (
+                    f"GPU utilization below {_format_percent(GPU_UTIL_LOW_THRESHOLD)} for "
+                    f"{consecutive_low} consecutive windows, scaling down"
+                )
             if scale_to_zero:
                 # Dropping the last replica stops serving entirely: traffic
                 # arriving before a cold start fails or queues externally.

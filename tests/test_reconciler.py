@@ -173,6 +173,57 @@ class TestReconciler:
         ]
         assert len(scale_downs) > 0
 
+    def test_quiet_gpu_with_empty_queue_scales_down(self, current_plan):
+        """5 quiet windows (GPU <40%, empty queue) reclaim idle capacity even
+        though GPU utilization never crossed the stricter 25% threshold."""
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                request_rate=4.0,
+                queue_depth=0,
+                p95_ttft_ms=300,
+                p95_itl_ms=30,
+                gpu_utilization=0.30,
+                kv_cache_utilization=0.5,
+                error_rate=0.001,
+            )
+            for i in range(5)
+        ]
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        scale_downs = [
+            a
+            for a in actions
+            if a.action == "scale_replicas" and a.to_value < current_plan.replicas
+        ]
+        assert len(scale_downs) == 1
+        assert "reclaiming idle capacity" in scale_downs[0].reason
+
+    def test_quiet_gpu_with_queued_requests_does_not_scale_down(
+        self, current_plan
+    ):
+        """Quiet GPU alone is not enough to reclaim; queued work means there
+        may still be demand that the utilization average hides."""
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                request_rate=4.0,
+                queue_depth=2,
+                p95_ttft_ms=300,
+                p95_itl_ms=30,
+                gpu_utilization=0.30,
+                kv_cache_utilization=0.5,
+                error_rate=0.001,
+            )
+            for i in range(5)
+        ]
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert not any(
+            a.action == "scale_replicas" and a.to_value < current_plan.replicas
+            for a in actions
+        )
+
     def test_oom_triggers_reduction(self, current_plan):
         """OOM triggers a max_num_seqs reduction."""
         telemetry = _make_telemetry(count=3, oom=2)

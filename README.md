@@ -324,9 +324,9 @@ latency is inside SLO, confidence 0.60) adds capacity early on slow ramps; and
 the severe-overload fast path (p95 ≥1.25× SLO + GPU ≥90%, confidence 0.80)
 bypasses the 3-window confirmation. `paper-5min` is now **35.0s time-to-capacity
 / 34.4% violations / p95 17661ms**, `slow-ramp-30min` is 0.1% / p95 342ms, and
-`local-m4-5min` is 2.2% violations / p95 1232ms — AutoPilot leads every latency
+`local-m4-5min` is 2.3% violations / p95 1281ms — AutoPilot leads every latency
 dimension across the presets. Remaining honest gap: cost premium (294 vs
-278–287 replica-s/1k on paper; M4 3605 vs 3068–3239, highest arm); see
+278–287 replica-s/1k on paper; M4 3461 vs 3068–3239, highest arm); see
 [docs/benchmark.md](docs/benchmark.md) for the ablation table, all presets and
 the full verdict. Reproduce:
 
@@ -509,7 +509,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1203 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1205 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):
