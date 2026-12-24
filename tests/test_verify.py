@@ -43,6 +43,7 @@ args = sys.argv[1:]
 port = int(args[args.index("--port") + 1])
 mode = os.environ.get("FAKE_LLAMA_MODE", "ok")
 deferred = int(os.environ.get("FAKE_LLAMA_DEFERRED", "0"))
+processing = int(os.environ.get("FAKE_LLAMA_PROCESSING", "1"))
 if os.environ.get("FAKE_LLAMA_NOISY"):
     # More than a 64KB pipe buffer: a PIPE-backed parent that never drains it
     # would block this process forever before it even listens.
@@ -60,9 +61,10 @@ class H(BaseHTTPRequestHandler):
             self.send_response(200); self.end_headers()
             self.wfile.write((
                 "# TYPE llama_kv_cache_usage gauge\\nllama_kv_cache_usage 0.25\\n"
-                "# TYPE llamacpp:requests_processing gauge\\nllamacpp:requests_processing 1\\n"
+                "# TYPE llamacpp:requests_processing gauge\\n"
+                "llamacpp:requests_processing %d\\n"
                 "# TYPE llamacpp:requests_deferred gauge\\n"
-                "llamacpp:requests_deferred %d\\n" % deferred
+                "llamacpp:requests_deferred %d\\n" % (processing, deferred)
             ).encode())
         else:
             self.send_response(404); self.end_headers()
@@ -426,6 +428,7 @@ class TestBench:
         # queue_depth must come from the /metrics samples taken during the
         # run, summed over replicas, not from a hardcoded zero.
         monkeypatch.setenv("FAKE_LLAMA_DEFERRED", "5")
+        monkeypatch.setenv("FAKE_LLAMA_PROCESSING", "2")
         port = 18918
         pool = ServerPool(
             [
@@ -448,6 +451,8 @@ class TestBench:
             pool.stop()
         assert result.metrics_samples
         assert all(m.queue_depth == 10 for m in result.metrics_samples)
+        # busy-slot utilization input: in-flight requests sum across replicas
+        assert all(m.requests_processing == 4 for m in result.metrics_samples)
         assert all(m.kv_cache_usage == 0.25 for m in result.metrics_samples)
 
     def test_write_telemetry_uses_sampled_queue_depth_per_window(self, tmp_path):
@@ -460,19 +465,52 @@ class TestBench:
             for i in range(3)
         ]
         metrics_samples = [
-            MetricsSample(offset_s=10.0, queue_depth=4, kv_cache_usage=0.2),
-            MetricsSample(offset_s=20.0, queue_depth=8, kv_cache_usage=0.4),
-            MetricsSample(offset_s=320.0, queue_depth=12, kv_cache_usage=None),
+            MetricsSample(offset_s=10.0, queue_depth=4, kv_cache_usage=0.2, requests_processing=2),
+            MetricsSample(offset_s=20.0, queue_depth=8, kv_cache_usage=0.4, requests_processing=6),
+            MetricsSample(offset_s=320.0, queue_depth=12, kv_cache_usage=None, requests_processing=12),
         ]
         result = BenchResult(
             samples=samples, wall_seconds=900.0, metrics_samples=metrics_samples
         )
         out = tmp_path / "telemetry.jsonl"
-        write_telemetry(result, 0.9, out, window_seconds=300.0, start_time=1_700_000_000.0)
+        write_telemetry(
+            result,
+            0.9,
+            out,
+            window_seconds=300.0,
+            start_time=1_700_000_000.0,
+            total_slots=8,
+        )
         records = load_telemetry(str(out))
         assert [r.queue_depth for r in records] == [6, 12, 0]  # mean per window, 0 if unsampled
         assert records[0].kv_cache_utilization == 0.3  # window mean of sampled KV
         assert records[1].kv_cache_utilization == 0.9  # no KV sample -> end-of-run fallback
+        # busy-slot proxy: mean requests_processing / total_slots, clamped to 1,
+        # 0.0 when the window has no processing sample
+        assert [r.gpu_utilization for r in records] == [0.5, 1.0, 0.0]
+
+        # Without the slot count (or without processing samples) the field
+        # cannot be measured and stays 0.0 rather than guessing.
+        unsampled = BenchResult(
+            samples=samples,
+            wall_seconds=900.0,
+            metrics_samples=[MetricsSample(offset_s=10.0, queue_depth=4)],
+        )
+        out2 = tmp_path / "telemetry2.jsonl"
+        write_telemetry(unsampled, None, out2, window_seconds=300.0)
+        assert all(r.gpu_utilization == 0.0 for r in load_telemetry(str(out2)))
+        write_telemetry(
+            BenchResult(
+                samples=samples,
+                wall_seconds=900.0,
+                metrics_samples=[MetricsSample(offset_s=10.0, queue_depth=4)],
+            ),
+            None,
+            out2,
+            window_seconds=300.0,
+            total_slots=8,
+        )
+        assert all(r.gpu_utilization == 0.0 for r in load_telemetry(str(out2)))
 
     def test_run_benchmark_accepts_prompt_list(self, fake_binary):
         # Distinct prompts per request defeat llama.cpp's prefix cache; the
@@ -521,7 +559,7 @@ class TestBench:
         assert records[0].p95_ttft_ms == 100.0  # nearest-rank per-window p95
         assert records[0].request_rate == pytest.approx(2 / 300, abs=1e-4)
         assert records[0].kv_cache_utilization == 0.4
-        assert records[0].gpu_utilization == 0.0  # documented placeholder
+        assert records[0].gpu_utilization == 0.0  # no metrics samples/total_slots
         assert records[0].error_rate == 0.0
         assert records[1].p95_ttft_ms == 0.0  # error-only window has no successful sample
         assert records[1].error_rate == 1.0
@@ -616,7 +654,8 @@ slo_snapshot:
         unmapped = {f["field"] for f in metrics["unmapped_plan_fields"]}
         assert "precision" in unmapped
         assert (out / "telemetry.jsonl").exists()
-        assert "gpu_utilization is a placeholder 0.0" in report
+        assert "gpu_utilization is the busy-slot ratio" in report
+        assert "- Utilization (busy slots):" in report
 
     def test_tight_slo_fails_with_reason(self, tmp_path, fake_binary):
         plan, slo = self._expected(

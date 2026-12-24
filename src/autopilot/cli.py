@@ -673,7 +673,7 @@ def rollback(output):
     is_flag=True,
     default=False,
     help="Also write reconcile-compatible telemetry.jsonl (one 300s window per record;"
-    " gpu_utilization is a 0.0 placeholder)",
+    " gpu_utilization is a busy-slot proxy from /metrics requests_processing, 0.0 when unsampled)",
 )
 def verify(
     plan_path,

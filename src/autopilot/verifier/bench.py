@@ -43,6 +43,10 @@ class MetricsSample:
     offset_s: float
     queue_depth: int = 0  # sum of queued requests across replicas
     kv_cache_usage: float | None = None
+    # Sum of in-flight requests across replicas (``requests_processing``);
+    # None when no replica response carried the gauge. Divided by the plan's
+    # total parallel slots it becomes the measured busy-slot utilization.
+    requests_processing: int | None = None
 
 
 @dataclass
@@ -154,9 +158,11 @@ def run_benchmark(
     measurement.
 
     While the load runs, ``/metrics`` is scraped every ``metrics_interval``
-    seconds (llama.cpp exposes ``requests_deferred`` — the queue depth — but
-    no latency percentiles, so this is the only way telemetry can carry a
-    queue signal instead of a hardcoded zero).
+    seconds: llama.cpp exposes ``requests_deferred`` (queue depth),
+    ``requests_processing`` (in-flight requests → busy-slot utilization) and,
+    on some builds, a KV-cache ratio, but no latency percentiles, so this is
+    the only way telemetry can carry queue/occupancy signals instead of
+    hardcoded zeros.
     """
     if requests < 1 or concurrency < 1:
         raise BenchError("requests and concurrency must be >= 1")
@@ -202,6 +208,8 @@ def run_benchmark(
             offset = time.monotonic() - start
             queue_depth = 0
             kv_values: list[float] = []
+            processing_total = 0
+            processing_seen = False
             responded = False
             for base in base_urls:
                 metrics = scrape_metrics(base, timeout=2.0)
@@ -209,6 +217,9 @@ def run_benchmark(
                     continue
                 responded = True
                 queue_depth += int(round(metrics.get("requests_deferred", 0.0)))
+                if "requests_processing" in metrics:
+                    processing_seen = True
+                    processing_total += int(round(metrics["requests_processing"]))
                 if "kv_cache_usage" in metrics:
                     kv_values.append(metrics["kv_cache_usage"])
             if responded:
@@ -218,6 +229,9 @@ def run_benchmark(
                         queue_depth=queue_depth,
                         kv_cache_usage=(
                             sum(kv_values) / len(kv_values) if kv_values else None
+                        ),
+                        requests_processing=(
+                            processing_total if processing_seen else None
                         ),
                     )
                 )
@@ -301,6 +315,7 @@ def write_telemetry(
     *,
     window_seconds: float = 300.0,
     start_time: float | None = None,
+    total_slots: int | None = None,
 ) -> int:
     """Emit the measured load as reconcile-compatible telemetry windows.
 
@@ -317,13 +332,15 @@ def write_telemetry(
     window. ``kv_cache_utilization`` uses the window's own KV samples when
     present, falling back to the ``kv_usage`` argument (end-of-run scrape).
 
-    ``gpu_utilization`` is a placeholder 0.0 (llama.cpp's /metrics does not
-    expose a GPU utilization ratio; on CPU/Metal hosts there is no such
-    number at all) — every consumer of these windows must be told, and the
-    verify report prints that warning next to the emitted path. A placeholder
-    can only ever look "idle", so a long enough run could accumulate low
-    utilization windows; reconcile still requires five consecutive ones and
-    KV headroom before scaling down.
+    ``gpu_utilization`` is sampled, not placeholder: it is the mean of the
+    window's ``requests_processing`` samples (summed across replicas) divided
+    by ``total_slots`` (replicas × max_num_seqs, i.e. the deployed parallel
+    slots), clamped to [0, 1]. llama.cpp exposes no GPU utilization ratio, so
+    this is a busy-slot proxy — a measured occupancy of the serving slots
+    rather than an idle-looking constant, and it is what the scale-down check
+    (sustained `< 0.25`) consumes on the local backend. It stays 0.0 only when
+    the caller passes no ``total_slots`` or no sample carried
+    ``requests_processing``; consumers must not read that 0.0 as "idle".
 
     Returns the number of windows written.
     """
@@ -354,6 +371,17 @@ def write_telemetry(
         )
         window_kv = [m.kv_cache_usage for m in metrics_bucket if m.kv_cache_usage is not None]
         kv_value = sum(window_kv) / len(window_kv) if window_kv else kv_usage
+        processing = [
+            m.requests_processing
+            for m in metrics_bucket
+            if m.requests_processing is not None
+        ]
+        if total_slots and total_slots > 0 and processing:
+            gpu_utilization = min(
+                1.0, max(0.0, (sum(processing) / len(processing)) / total_slots)
+            )
+        else:
+            gpu_utilization = 0.0
         record = TelemetryRecord(
             timestamp=time.strftime(
                 "%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(base_epoch + i * window_seconds)
@@ -362,7 +390,7 @@ def write_telemetry(
             queue_depth=queue_depth,
             p95_ttft_ms=round(_p95(ttfts), 2),
             p95_itl_ms=round(_p95(itls), 2),
-            gpu_utilization=0.0,
+            gpu_utilization=round(gpu_utilization, 4),
             kv_cache_utilization=round(kv_value, 4) if kv_value is not None else 0.0,
             error_rate=round(errors / len(bucket), 4) if bucket else 0.0,
         )
