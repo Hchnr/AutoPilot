@@ -177,6 +177,7 @@ class TraceSpec:
     autopilot_window_seconds: int = 15
     autopilot_cooldown_windows: int = 1
     autopilot_cost_mode: str = "balanced"
+    autopilot_headroom_threshold: float | None = None
 
     def config_dict(self) -> dict[str, Any]:
         return {
@@ -194,6 +195,7 @@ class TraceSpec:
             "autopilot_window_seconds": self.autopilot_window_seconds,
             "autopilot_cooldown_windows": self.autopilot_cooldown_windows,
             "autopilot_cost_mode": self.autopilot_cost_mode,
+            "autopilot_headroom_threshold": self.autopilot_headroom_threshold,
         }
 
 
@@ -606,6 +608,7 @@ class AutoPilotPolicy:
             safeguard,
             window_seconds=self.window_seconds,
             cost_mode=self.spec.autopilot_cost_mode,
+            headroom_threshold=self.spec.autopilot_headroom_threshold,
         )
         for action in actions:
             self.actions.append(
@@ -1176,6 +1179,11 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["balanced", "cost_saver"],
         help="Cost profile for the autopilot arm (default: preset balanced)",
     )
+    sim.add_argument(
+        "--autopilot-headroom-threshold",
+        type=float,
+        help="Explicit headroom threshold in [0.65, 0.85] overriding --autopilot-cost-mode",
+    )
     sim.add_argument("--out", help="directory for results.json and report.md")
     sim.add_argument(
         "--note",
@@ -1209,6 +1217,7 @@ def main(argv: list[str] | None = None) -> int:
             "autopilot_window_seconds": args.autopilot_window_seconds,
             "autopilot_cooldown_windows": args.autopilot_cooldown_windows,
             "autopilot_cost_mode": args.autopilot_cost_mode,
+            "autopilot_headroom_threshold": args.autopilot_headroom_threshold,
         }
         started = time.monotonic()
         rows, metadata = run_simulation(

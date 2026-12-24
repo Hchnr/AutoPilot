@@ -485,6 +485,12 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
     show_default=True,
     help="Cost/latency tuning profile: balanced keeps maximum latency headroom; cost_saver waits for higher sustained GPU utilization before pre-scaling",
 )
+@click.option(
+    "--headroom-threshold",
+    type=click.FloatRange(min=0.65, max=0.85),
+    default=None,
+    help="Explicit averaged-GPU headroom threshold in [0.65, 0.85]; overrides --cost-mode when set",
+)
 def reconcile(
     plan_path,
     telemetry,
@@ -493,6 +499,7 @@ def reconcile(
     window_seconds,
     cooldown_windows,
     cost_mode,
+    headroom_threshold,
 ):
     """Closed-loop adjustment based on production metrics."""
     try:
@@ -504,6 +511,7 @@ def reconcile(
             window_seconds=window_seconds,
             cooldown_windows=cooldown_windows,
             cost_mode=cost_mode,
+            headroom_threshold=headroom_threshold,
         )
     except (RuntimeError, ValueError) as e:
         # Clear error for invalid input (e.g. missing/out-of-range plan fields)

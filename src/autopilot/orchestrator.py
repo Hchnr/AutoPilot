@@ -347,6 +347,7 @@ def reconcile_workflow(
     window_seconds: int = WINDOW_SECONDS,
     cooldown_windows: int = 3,
     cost_mode: str = "balanced",
+    headroom_threshold: float | None = None,
 ) -> ReconcileResult:
     """Run the full reconcile workflow.
 
@@ -360,6 +361,8 @@ def reconcile_workflow(
         cooldown_windows: number of windows after an action during which further
             actions are suppressed (default 3).
         cost_mode: policy cost profile (``balanced`` or ``cost_saver``).
+        headroom_threshold: optional explicit GPU-utilization threshold
+            (0.65-0.85) overriding the profile's default for headroom scaling.
     """
     if window_seconds <= 0:
         raise ValueError(f"window_seconds must be positive, got {window_seconds}")
@@ -430,6 +433,7 @@ def reconcile_workflow(
         "window_seconds": window_seconds,
         "cooldown_windows": cooldown_windows,
         "cost_mode": cost_mode,
+        "headroom_threshold": headroom_threshold,
     }
     # Record the threshold source: with neither an explicit --slo nor a plan
     # snapshot, the built-in defaults (800/45ms) are used silently. If the real
@@ -522,6 +526,7 @@ def reconcile_workflow(
         safeguard=safeguard,
         window_seconds=window_seconds,
         cost_mode=cost_mode,
+        headroom_threshold=headroom_threshold,
     )
     # A trigger signal was present but suppressed by cooldown: this differs
     # from "all is well" and must be distinguished in the output, otherwise a
