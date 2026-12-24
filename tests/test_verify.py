@@ -18,9 +18,11 @@ from autopilot.models.plan import DeploymentPlan
 from autopilot.verifier.bench import (
     BenchError,
     BenchResult,
+    MetricsSample,
     RequestSample,
     run_benchmark,
     scrape_kv_usage,
+    scrape_metrics,
     summarize,
     write_telemetry,
 )
@@ -40,6 +42,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 args = sys.argv[1:]
 port = int(args[args.index("--port") + 1])
 mode = os.environ.get("FAKE_LLAMA_MODE", "ok")
+deferred = int(os.environ.get("FAKE_LLAMA_DEFERRED", "0"))
 if os.environ.get("FAKE_LLAMA_NOISY"):
     # More than a 64KB pipe buffer: a PIPE-backed parent that never drains it
     # would block this process forever before it even listens.
@@ -55,7 +58,12 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(b'{"status":"ok"}')
         elif self.path == "/metrics":
             self.send_response(200); self.end_headers()
-            self.wfile.write(b"# TYPE llama_kv_cache_usage gauge\\nllama_kv_cache_usage 0.25\\n")
+            self.wfile.write((
+                "# TYPE llama_kv_cache_usage gauge\\nllama_kv_cache_usage 0.25\\n"
+                "# TYPE llamacpp:requests_processing gauge\\nllamacpp:requests_processing 1\\n"
+                "# TYPE llamacpp:requests_deferred gauge\\n"
+                "llamacpp:requests_deferred %d\\n" % deferred
+            ).encode())
         else:
             self.send_response(404); self.end_headers()
     def do_POST(self):
@@ -397,6 +405,99 @@ class TestBench:
         assert len(result.samples) == 4
         assert all(s.start_offset_s >= 0 and s.end_offset_s >= s.start_offset_s for s in result.samples)
 
+    def test_scrape_metrics_parses_queue_and_kv(self, fake_binary, monkeypatch):
+        monkeypatch.setenv("FAKE_LLAMA_DEFERRED", "3")
+        server = ServerHandle(str(fake_binary), ["--port", "18917"], ready_timeout=10)
+        server.start()
+        try:
+            server.wait_ready()
+            metrics = scrape_metrics(server.base_url)
+        finally:
+            server.stop()
+        assert metrics is not None
+        assert metrics["requests_deferred"] == 3.0
+        assert metrics["requests_processing"] == 1.0
+        assert metrics["kv_cache_usage"] == 0.25
+        assert scrape_metrics("http://127.0.0.1:1") is None
+
+    def test_run_benchmark_samples_queue_depth_across_replicas(
+        self, fake_binary, monkeypatch
+    ):
+        # queue_depth must come from the /metrics samples taken during the
+        # run, summed over replicas, not from a hardcoded zero.
+        monkeypatch.setenv("FAKE_LLAMA_DEFERRED", "5")
+        port = 18918
+        pool = ServerPool(
+            [
+                ServerHandle(str(fake_binary), ["--port", str(port)], ready_timeout=10),
+                ServerHandle(str(fake_binary), ["--port", str(port + 1)], ready_timeout=10),
+            ]
+        )
+        pool.start()
+        try:
+            pool.wait_ready()
+            result = run_benchmark(
+                pool.base_urls,
+                prompt="hi",
+                max_tokens=4,
+                requests=20,
+                concurrency=4,
+                metrics_interval=0.02,
+            )
+        finally:
+            pool.stop()
+        assert result.metrics_samples
+        assert all(m.queue_depth == 10 for m in result.metrics_samples)
+        assert all(m.kv_cache_usage == 0.25 for m in result.metrics_samples)
+
+    def test_write_telemetry_uses_sampled_queue_depth_per_window(self, tmp_path):
+        from autopilot.loader import load_telemetry
+
+        samples = [
+            RequestSample(
+                ttft_ms=10.0, itl_ms=[5.0], output_tokens=2, end_offset_s=10.0 + 300.0 * i
+            )
+            for i in range(3)
+        ]
+        metrics_samples = [
+            MetricsSample(offset_s=10.0, queue_depth=4, kv_cache_usage=0.2),
+            MetricsSample(offset_s=20.0, queue_depth=8, kv_cache_usage=0.4),
+            MetricsSample(offset_s=320.0, queue_depth=12, kv_cache_usage=None),
+        ]
+        result = BenchResult(
+            samples=samples, wall_seconds=900.0, metrics_samples=metrics_samples
+        )
+        out = tmp_path / "telemetry.jsonl"
+        write_telemetry(result, 0.9, out, window_seconds=300.0, start_time=1_700_000_000.0)
+        records = load_telemetry(str(out))
+        assert [r.queue_depth for r in records] == [6, 12, 0]  # mean per window, 0 if unsampled
+        assert records[0].kv_cache_utilization == 0.3  # window mean of sampled KV
+        assert records[1].kv_cache_utilization == 0.9  # no KV sample -> end-of-run fallback
+
+    def test_run_benchmark_accepts_prompt_list(self, fake_binary):
+        # Distinct prompts per request defeat llama.cpp's prefix cache; the
+        # client must hand them out round-robin and reject an empty list.
+        server = ServerHandle(str(fake_binary), ["--port", "18919"], ready_timeout=10)
+        server.start()
+        try:
+            server.wait_ready()
+            result = run_benchmark(
+                server.base_url,
+                prompt=["first prompt", "second prompt"],
+                max_tokens=4,
+                requests=4,
+                concurrency=2,
+                metrics_interval=0.05,
+            )
+            with pytest.raises(BenchError, match="at least one prompt"):
+                run_benchmark(
+                    server.base_url, prompt=[], max_tokens=4, requests=1, concurrency=1
+                )
+        finally:
+            server.stop()
+        assert result.error_count == 0
+        assert len(result.samples) == 4
+
     def test_write_telemetry_buckets_samples_per_window(self, tmp_path):
         from autopilot.loader import load_telemetry
 
@@ -672,11 +773,20 @@ slo_snapshot:
     minimum_replicas: 1
 """
 
-    def _run(self, tmp_path, ttfts: list[float]):
+    def _run(
+        self,
+        tmp_path,
+        ttfts: list[float],
+        queues: list[int] | None = None,
+        slo_ttft: float = 4000.0,
+    ):
         from autopilot.orchestrator import reconcile_workflow
 
         plan = tmp_path / "plan.yaml"
-        plan.write_text(self._PLAN, encoding="utf-8")
+        plan.write_text(
+            self._PLAN.replace("p95_ttft_ms: 4000.0", f"p95_ttft_ms: {slo_ttft}"),
+            encoding="utf-8",
+        )
         samples = [
             RequestSample(
                 ttft_ms=ttft,
@@ -686,7 +796,15 @@ slo_snapshot:
             )
             for i, ttft in enumerate(ttfts)
         ]
-        result = BenchResult(samples=samples, wall_seconds=300.0 * len(ttfts))
+        metrics_samples = [
+            MetricsSample(offset_s=300.0 * i + 60.0, queue_depth=queue)
+            for i, queue in enumerate(queues or [])
+        ]
+        result = BenchResult(
+            samples=samples,
+            wall_seconds=300.0 * len(ttfts),
+            metrics_samples=metrics_samples,
+        )
         telemetry = tmp_path / "telemetry.jsonl"
         write_telemetry(
             result, None, telemetry, window_seconds=300.0, start_time=1_700_000_000.0
@@ -718,6 +836,30 @@ slo_snapshot:
         result = self._run(tmp_path, [150.0, 150.0, 150.0])
         assert result.actions == []
         assert "pending_low_util_windows" in result.analysis_summary
+
+    def test_predictive_scale_up_from_sampled_queue_trend(self, tmp_path):
+        # Sampled queue_depth rising 4 -> 8 -> 12 while TTFT is still inside
+        # the budget (660ms = 82% of the 800ms SLO): predictive branch.
+        result = self._run(
+            tmp_path,
+            [500.0, 600.0, 660.0],
+            queues=[4, 8, 12],
+            slo_ttft=800.0,
+        )
+        assert len(result.actions) == 1
+        action = result.actions[0]
+        assert action.action == "scale_replicas"
+        assert action.from_value == 1 and action.to_value == 2
+        assert action.reason.startswith("Predictive:")
+        assert action.confidence == 0.65
+        # The queue signal must come from the sampled queue_depth column, not
+        # from a fabricated zero: without it the trend is "stable".
+        assert result.analysis_summary["queue_depth"]["values"] == [4, 8, 12]
+
+    def test_predictive_needs_the_queue_to_rise(self, tmp_path):
+        flat = self._run(tmp_path, [660.0, 660.0, 660.0], queues=[8, 8, 8], slo_ttft=800.0)
+        assert flat.actions == []
+        assert "predictive" not in {a.action for a in flat.actions}
 
 
 class TestCliVerify:

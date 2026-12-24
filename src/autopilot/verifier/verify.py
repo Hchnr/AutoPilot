@@ -147,13 +147,21 @@ def run_verification(
         )
         telemetry_note = (
             f"\nTelemetry windows: {telemetry_path} ({windows_written} window(s) of"
-            f" {telemetry_window_seconds:.0f}s; gpu_utilization is a placeholder 0.0 —"
+            f" {telemetry_window_seconds:.0f}s; queue_depth from /metrics"
+            " requests_deferred; gpu_utilization is a placeholder 0.0 —"
             " llama.cpp does not expose a GPU utilization ratio, so do not read"
             " low-utilization decisions as measured; a window shorter than reconcile's"
             " 300s window will be merged into one record by reconcile)"
         )
 
     itls_all = [v for s in result.successful for v in s.itl_ms]
+    queue_line = "n/a (no /metrics samples collected)"
+    if result.metrics_samples:
+        queue_line = (
+            f"{max(m.queue_depth for m in result.metrics_samples)} (max queued requests"
+            f" across replicas; {len(result.metrics_samples)} /metrics samples —"
+            " llama.cpp's requests_deferred)"
+        )
     lines = [
         "# Local Verification Report",
         "",
@@ -176,6 +184,7 @@ def run_verification(
         f" ({summary['errors']} errored requests)",
         f"- KV cache usage at end of run:"
         f" {'n/a (metric unavailable)' if kv_usage is None else f'{kv_usage:.0%}'}",
+        f"- Queue depth: {queue_line}",
         "",
     ]
     if verdict_notes:
