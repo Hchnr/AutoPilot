@@ -214,6 +214,37 @@ branch was only emitted at window 2 because the queue trend needs at least
 three windows (`MIN_TREND_SAMPLES = 3`); with a two-window history the trend
 is `unknown` and reconcile correctly refuses to act on it.
 
+The experiment is reproducible from the repo: the load ramp lives in
+[`scripts/predictive_scale_up_experiment.py`](scripts/predictive_scale_up_experiment.py)
+(concurrency stages, window length, pacing and prompt uniqueness are all
+documented there and configurable via flags), and the calibrated budget + widened
+ITL budget live in
+[`examples/scenario_4_local_llamacpp/predictive_slo.yaml`](examples/scenario_4_local_llamacpp/predictive_slo.yaml)
+(this is an experiment-only SLO; the scenario's serving SLO stays at
+`p95_itl_ms: 60`). Reproduce with:
+
+```bash
+autopilot plan \
+  --model examples/scenario_4_local_llamacpp/model.yaml \
+  --cluster examples/scenario_4_local_llamacpp/cluster.yaml \
+  --backends examples/scenario_4_local_llamacpp/backends.yaml \
+  --traffic examples/scenario_4_local_llamacpp/traffic.jsonl \
+  --profiles examples/scenario_4_local_llamacpp/runtime_profiles.yaml \
+  --slo examples/scenario_4_local_llamacpp/slo.yaml \
+  --output /tmp/pred_plan/
+
+python scripts/predictive_scale_up_experiment.py \
+  --plan /tmp/pred_plan/deployment_plan.yaml \
+  --model /path/to/qwen2.5-0.5b-instruct-q4_k_m.gguf \
+  --out /tmp/predictive
+
+autopilot reconcile \
+  --plan /tmp/pred_plan/deployment_plan.yaml \
+  --telemetry /tmp/predictive/telemetry.jsonl \
+  --slo examples/scenario_4_local_llamacpp/predictive_slo.yaml \
+  --output /tmp/predictive/reconcile/
+```
+
 ### Cost Tiers and Scale-to-Zero
 
 - **Spot/preemptible pools**: declare `pricing_model: spot` on a `cluster.yaml` pool and its (lower) price flows into cost scoring. Because spot capacity is reclaimable, the disaggregation advisory keeps the long-running decode pool on on-demand capacity unless a spot discount exceeds 10%, and the plan report warns when the recommended plan runs on a spot pool (naming the on-demand fallback pools, or that none exist).
