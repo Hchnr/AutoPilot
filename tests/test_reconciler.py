@@ -2765,8 +2765,9 @@ class TestProportionalScaling:
 
 
 class TestSevereOverloadFastPath:
-    """One severe TTFT window can bypass the 3-window confirmation only when
-    the queue is also growing and the GPU is already saturated."""
+    """One severe TTFT window can bypass the 3-window confirmation when the
+    GPU is already saturated; queue growth is not required because the backlog
+    metric can lag a fast ramp."""
 
     def _records(
         self,
@@ -2826,11 +2827,15 @@ class TestSevereOverloadFastPath:
         analysis = analyze_telemetry(telemetry)
         assert decide_actions(self._plan(), telemetry, analysis) == []
 
-    def test_fast_path_requires_growing_queue(self):
-        telemetry = self._records(queues=[10, 10, 10, 10])
+    def test_fast_path_does_not_wait_for_queue_growth(self):
+        telemetry = self._records(queues=[0, 0, 0, 0])
         analysis = analyze_telemetry(telemetry)
         assert analysis["queue_depth"]["trend"] != "increasing"
-        assert decide_actions(self._plan(), telemetry, analysis) == []
+        actions = decide_actions(self._plan(), telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+        assert actions[0].confidence == 0.80
+        assert "fast-path" in actions[0].reason
 
     def test_fast_path_requires_severe_slo_ratio(self):
         telemetry = self._records(ttfts=[300, 350, 320, 900])
@@ -2883,6 +2888,61 @@ class TestPredictiveScaleUp:
         ]
         assert len(predictive) == 1
         assert predictive[0].to_value == current_plan.replicas + 1
+
+    def test_predictive_scale_up_fires_on_request_rate_jump_with_flat_queue(
+        self, current_plan
+    ):
+        """A fast ramp can lift TTFT into the danger band before any queue
+        backlog is exported; a recent TTFT jump plus a request-rate jump is
+        enough evidence even when queue depth stays at zero."""
+        ttfts = [300, 300, 300, 520, 780]
+        rates = [0.3, 0.3, 0.3, 0.4, 0.8]
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                request_rate=rates[i],
+                queue_depth=0,
+                p95_ttft_ms=ttfts[i],
+                p95_itl_ms=30,
+                gpu_utilization=0.75,
+                kv_cache_utilization=0.5,
+                error_rate=0.001,
+            )
+            for i in range(len(ttfts))
+        ]
+        analysis = analyze_telemetry(telemetry)
+        assert analysis["queue_depth"]["trend"] == "stable"
+        actions = decide_actions(current_plan, telemetry, analysis)
+        predictive = [
+            a for a in actions if a.action == "scale_replicas" and "Predictive" in a.reason
+        ]
+        assert len(predictive) == 1
+        assert predictive[0].to_value == current_plan.replicas + 1
+        assert "rising request rate" in predictive[0].reason
+
+    def test_predictive_scale_up_requires_load_corroboration_with_flat_queue(
+        self, current_plan
+    ):
+        """A TTFT jump inside the approaching band is not enough on its own:
+        with a flat empty queue and flat request rate there is no evidence
+        the load is still rising."""
+        ttfts = [300, 300, 300, 520, 780]
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                request_rate=10.0,
+                queue_depth=0,
+                p95_ttft_ms=ttfts[i],
+                p95_itl_ms=30,
+                gpu_utilization=0.75,
+                kv_cache_utilization=0.5,
+                error_rate=0.001,
+            )
+            for i in range(len(ttfts))
+        ]
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert not any("Predictive" in a.reason for a in actions)
 
     def test_predictive_scale_up_blocked_by_pool_capacity_discloses(self):
         # tp=4, replicas=2: one more replica needs 12 GPUs but the pool only

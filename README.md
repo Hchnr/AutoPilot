@@ -311,21 +311,23 @@ cooldown; references use their documented 15s poll):
 | keda | 41.5 ± 0.0 | 37.7% ± 13.1% | 22212 ± 9650 | 0.0 ± 0.0 | 287 ± 10 |
 | llm-d | 47.5 ± 7.3 | 45.5% ± 5.1% | 26771 ± 4553 | 0.4 ± 0.5 | 278 ± 4 |
 | dynamo | 44.5 ± 11.2 | 37.8% ± 15.8% | 19455 ± 10745 | 0.0 ± 0.0 | 285 ± 13 |
-| autopilot | 41.0 ± 0.0 | 43.8% ± 2.4% | 25826 ± 2446 | 0.0 ± 0.0 | 283 ± 3 |
+| autopilot | 41.0 ± 0.0 | 42.3% ± 5.0% | 23713 ± 5389 | 0.0 ± 0.0 | 285 ± 6 |
 
 **Verdict after cadence + proportional/predictive + severe fast-path changes:**
 shortening observation windows to 15s and cooldown to 1 window closes the
-long-ramp gap (violations 91.0% → 1.3%, p95 TTFT 336899ms → 532ms on
+long-ramp gap (violations 91.0% → 0.9%, p95 TTFT 336899ms → 563ms on
 `slow-ramp-30min`). Proportional steps (`ceil(replicas × p95/SLO)`, capped at
 4× and by the GPU budget) cut time-to-capacity; predictive pre-scaling in the
-80–100% TTFT band lowers latency; and the severe-overload fast path (p95 ≥1.25×
-SLO + growing queue + GPU ≥90%, confidence 0.80) bypasses the 3-window
-confirmation, bringing `paper-5min` to **41.0s time-to-capacity / 43.8%
-violations / p95 25826ms** (vs 62.0s / 55.8% / 34381ms before the fast path)
-and `local-m4-5min` to 4.8s / 15.5% / 9555ms. Remaining honest gaps: burst
-violation rate still trails the best reference (43.8% vs 37.7%) and M4
-latency/cost still trail; see [docs/benchmark.md](docs/benchmark.md) for the
-ablation table, all presets and the full verdict. Reproduce:
+80–100% TTFT band now also fires on a TTFT jump corroborated by request rate
+(catching fast ramps before any queue backlog is exported); and the
+severe-overload fast path (p95 ≥1.25× SLO + GPU ≥90%, confidence 0.80) bypasses
+the 3-window confirmation, bringing `paper-5min` to **41.0s time-to-capacity /
+42.3% violations / p95 23713ms** and `local-m4-5min` to 7.1% violations /
+p95 4140ms (from 15.5% / 9555ms). Remaining honest gaps: burst violation rate
+still trails the best reference (42.3% vs 37.7%), and M4 latency/cost still
+trail (p95 4140ms vs llm-d 1645ms; cost 3530 vs 3068–3239 replica-s/1k); see
+[docs/benchmark.md](docs/benchmark.md) for the ablation table, all presets and
+the full verdict. Reproduce:
 
 ```bash
 python scripts/autoscaler_benchmark.py simulate \
@@ -505,7 +507,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1197 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1199 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):

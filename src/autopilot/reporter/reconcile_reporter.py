@@ -414,7 +414,7 @@ def _predictive_scale_up_blocked_note(analysis: dict) -> str | None:
     if latest is not None and slo:
         detail = (
             f" Latest TTFT p95 is {format_percent(latest / slo)} of the "
-            f"{slo:.0f}ms budget with increasing queue depth — the next windows "
+            f"{slo:.0f}ms budget with rising load (queue or request rate) — the next windows "
             "are likely to breach the SLO."
         )
     if next_total is not None:
@@ -424,7 +424,7 @@ def _predictive_scale_up_blocked_note(analysis: dict) -> str | None:
         )
     return (
         "**Predictive scale-up blocked.** TTFT is approaching the SLO with "
-        "rising queue depth, but no replica headroom is available." + detail + "\n"
+        "rising load, but no replica headroom is available." + detail + "\n"
     )
 
 
