@@ -2648,7 +2648,7 @@ class TestCli:
         """Regression: when scale-up and scale-down candidates are generated in the same round, a selected scale-up must not carry the scale-down headroom warning.
 
         Replicas 2, TP2, capacity headroom 21%, GPUs at 20% for 6 consecutive windows but TTFT 1500ms
-        breaching: the TTFT scale-up candidate (2->3) ranks before the low-load scale-down (2->1) and is
+        breaching: the proportional TTFT scale-up candidate (2->4) ranks before the low-load scale-down (2->1) and is
         selected, yet the old implementation wrote scale_down_capacity_shortfall into the analysis
         when generating the scale-down candidate, so the CLI and report gave "scale_replicas 2 -> 3"
         while also writing "the scale-down would push headroom below the floor / The scale-down above is justified"; the projection is now disclosed only when that action is actually selected.
@@ -2699,7 +2699,7 @@ class TestCli:
         )
         assert result.exit_code == 0, result.output
         assert "Suggested action: scale_replicas" in result.output
-        assert "replicas 2 -> 3" in result.output
+        assert "replicas 2 -> 4" in result.output
         assert "push the capacity headroom below the declared minimum" not in result.output
         log = (out / "decision_log.md").read_text(encoding="utf-8")
         assert "Scale-down drops capacity headroom below the declared minimum" not in log

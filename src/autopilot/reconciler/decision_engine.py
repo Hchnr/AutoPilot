@@ -67,6 +67,11 @@ LOAD_BEYOND_PLAN_FACTOR = 2.0
 # lower than any reactive branch), moving the action ahead of the violation.
 PREDICTIVE_SCALE_UP_TRIGGER_RATIO = 0.8
 
+# Proportional scaling bounds: one cycle can grow capacity to match the observed
+# pressure ratio (e.g. TTFT p95 / SLO), capped so a single pathological reading
+# cannot ask for an unbounded jump. Never shrinks below +1 on scale-up.
+MAX_PROPORTIONAL_SCALE_FACTOR = 4.0
+
 
 def _above_ratio_threshold(value: float, threshold: float) -> bool:
     """Whether the ratio is **clearly** above the threshold (floating-point
@@ -159,6 +164,34 @@ def _predictive_scale_up_allowed(
         if next_total > plan.gpu_pool_capacity:
             return False
     return True
+
+
+def _proportional_scale_up_target(
+    plan: DeploymentPlan,
+    pressure_ratio: float,
+) -> int:
+    """HPA-style proportional target: ceil(replicas * pressure), bounded.
+
+    ``pressure_ratio`` is the observed latency over the SLO target for the
+    triggering metric. A ratio below 1 (predictive band) still guarantees at
+    least one additional replica. Growth per cycle is capped at
+    ``MAX_PROPORTIONAL_SCALE_FACTOR`` to avoid unbounded jumps.
+    """
+    multiplier = min(MAX_PROPORTIONAL_SCALE_FACTOR, max(1.0, pressure_ratio))
+    target = math.ceil(plan.replicas * multiplier)
+    return max(plan.replicas + 1, target)
+
+
+def _recent_jump(values: list[float], *, ratio: float) -> bool:
+    """Whether the latest window is clearly above the recent 3-window baseline."""
+    if len(values) < 2:
+        return False
+    prior = values[max(0, len(values) - 4) : -1]
+    baseline = sum(prior) / len(prior)
+    latest = values[-1]
+    if baseline <= 0:
+        return latest > 0
+    return latest >= baseline * ratio
 
 
 def is_error_rate_elevated(analysis: dict) -> bool:
@@ -512,6 +545,15 @@ def decide_actions(
                 )
             )
         else:
+            latest_ttft = telemetry[-1].p95_ttft_ms
+            ttft_ratio = latest_ttft / ttft_slo if ttft_slo > 0 else 1.0
+            target_replicas = _proportional_scale_up_target(plan, ttft_ratio)
+            step_note = (
+                f" (proportional step: TTFT p95 {ttft_ratio:.1f}x SLO -> "
+                f"{target_replicas} replicas)"
+                if target_replicas > plan.replicas + 1
+                else ""
+            )
             _append_scale_up(
                 candidates,
                 plan,
@@ -523,9 +565,11 @@ def decide_actions(
                         if queue_growing
                         else ", scaling up to handle load"
                     )
+                    + step_note
                 ),
                 confidence=0.87,
                 kv_utilization=avg_kv,
+                target_replicas=target_replicas,
             )
         _tag("ttft")
     elif itl_violations >= CONSECUTIVE_WINDOWS_SCALE_UP:
@@ -560,13 +604,24 @@ def decide_actions(
                 )
             )
         else:
+            latest_itl = telemetry[-1].p95_itl_ms
+            itl_ratio = latest_itl / itl_slo if itl_slo > 0 else 1.0
+            target_replicas = _proportional_scale_up_target(plan, itl_ratio)
+            step_note = (
+                f" (proportional step: ITL p95 {itl_ratio:.1f}x SLO -> "
+                f"{target_replicas} replicas)"
+                if target_replicas > plan.replicas + 1
+                else ""
+            )
             _append_scale_up(
                 candidates,
                 plan,
                 constraints,
-                reason=f"ITL SLO violated for {itl_violations} consecutive windows",
+                reason=f"ITL SLO violated for {itl_violations} consecutive windows"
+                + step_note,
                 confidence=0.82,
                 kv_utilization=avg_kv,
+                target_replicas=target_replicas,
             )
         _tag("itl")
 
@@ -656,7 +711,17 @@ def decide_actions(
             kv_utils[-1], KV_CACHE_HIGH_THRESHOLD
         ) and not _above_ratio_threshold(avg_kv, KV_CACHE_HIGH_THRESHOLD)
         if plan.replicas > minimum_replicas and kv_has_headroom and not scaling_up:
-            target_replicas = plan.replicas - 1
+            latest_util = max(0.0, gpu_utils[-1])
+            util_ratio = (
+                latest_util / GPU_UTIL_LOW_THRESHOLD
+                if GPU_UTIL_LOW_THRESHOLD > 0
+                else 1.0
+            )
+            proportional_target = math.ceil(plan.replicas * util_ratio)
+            target_replicas = max(
+                minimum_replicas,
+                min(plan.replicas - 1, proportional_target),
+            )
             scale_to_zero = target_replicas == 0
             reason = (
                 f"GPU utilization below {_format_percent(GPU_UTIL_LOW_THRESHOLD)} for "
@@ -798,21 +863,37 @@ def decide_actions(
     ttft_approaching = _above_ratio_threshold(
         latest_ttft, PREDICTIVE_SCALE_UP_TRIGGER_RATIO * ttft_slo
     ) and not _exceeds_latency_slo(latest_ttft, ttft_slo)
+    ttft_recent_rising = _recent_jump(
+        [r.p95_ttft_ms for r in telemetry], ratio=1.25
+    )
+    queue_recent_rising = _recent_jump(
+        [float(r.queue_depth) for r in telemetry], ratio=1.15
+    )
+    # The half-vs-half trend needs several windows and dilutes a sudden step;
+    # also accept a recent jump in both TTFT and queue so the predictor fires
+    # on the first window that enters the 80-100% band during a ramp.
+    predictive_evidence = queue_trend == "increasing" or (
+        ttft_recent_rising and queue_recent_rising
+    )
     if (
         ttft_violations == 0
         and itl_violations == 0
         and ttft_approaching
-        and queue_trend == "increasing"
+        and predictive_evidence
         and not analysis.get("load_beyond_plan")
         and len(telemetry) >= 2
     ):
         if _predictive_scale_up_allowed(plan, constraints):
+            predictive_target = _proportional_scale_up_target(
+                plan,
+                latest_ttft / ttft_slo if ttft_slo > 0 else 1.0,
+            )
             candidates.append(
                 ReconcileAction(
                     action="scale_replicas",
                     field="replicas",
                     from_value=plan.replicas,
-                    to_value=plan.replicas + 1,
+                    to_value=predictive_target,
                     reason=(
                         f"Predictive: TTFT p95 {_format_percent(latest_ttft / ttft_slo)} of "
                         f"the {ttft_slo:.0f}ms budget with increasing queue depth — "
@@ -1275,6 +1356,7 @@ def _append_scale_up(
     reason: str,
     confidence: float,
     kv_utilization: float | None = None,
+    target_replicas: int | None = None,
 ) -> None:
     """Append a scale-up candidate, respecting hard GPU-count constraints.
 
@@ -1299,12 +1381,19 @@ def _append_scale_up(
     limit = min(limits, key=lambda item: item[1]) if limits else None
 
     if limit is None or next_total <= limit[1]:
+        desired = (
+            target_replicas if target_replicas is not None else plan.replicas + 1
+        )
+        desired = max(plan.replicas + 1, desired)
+        if limit is not None:
+            max_affordable = limit[1] // gpus_per_replica
+            desired = min(desired, max(plan.replicas + 1, max_affordable))
         candidates.append(
             ReconcileAction(
                 action="scale_replicas",
                 field="replicas",
                 from_value=plan.replicas,
-                to_value=plan.replicas + 1,
+                to_value=desired,
                 reason=reason,
                 confidence=confidence,
             )

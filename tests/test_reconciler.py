@@ -566,7 +566,8 @@ class TestDecisionPriority:
         actions = decide_actions(current_plan, telemetry, analysis)
         assert len(actions) == 1
         assert actions[0].action == "scale_replicas"
-        assert actions[0].to_value == current_plan.replicas + 1
+        # Proportional step: ITL p95 90ms is 2x the 45ms SLO -> 2 * 2 = 4.
+        assert actions[0].to_value == current_plan.replicas * 2
 
     def test_itl_violation_stale_gpu_spike_does_not_force_scale_up(self, current_plan):
         """Regression: a one-off GPU spike in a historical window must not
@@ -601,7 +602,7 @@ class TestDecisionPriority:
         actions = decide_actions(current_plan, telemetry, analysis)
         assert len(actions) == 1
         assert actions[0].action == "scale_replicas"
-        assert actions[0].to_value == current_plan.replicas + 1
+        assert actions[0].to_value == current_plan.replicas * 2
 
     def test_itl_violation_batch_at_floor_scales_up(self, current_plan):
         """Regression: with an ITL violation, GPU not saturated but concurrency
@@ -619,7 +620,7 @@ class TestDecisionPriority:
         actions = decide_actions(plan, telemetry, analysis)
         assert len(actions) == 1
         assert actions[0].action == "scale_replicas"
-        assert actions[0].to_value == plan.replicas + 1
+        assert actions[0].to_value == plan.replicas * 2
 
     def test_oom_takes_priority_over_ttft(self, current_plan):
         """With both OOM and TTFT violations present, take the aggressive OOM
@@ -2317,7 +2318,7 @@ class TestErrorRateHealth:
         ctrl = _make_telemetry(count=3, itl=90, gpu_util=0.95)
         ctrl_actions = decide_actions(current_plan, ctrl, analyze_telemetry(ctrl))
         assert [action.action for action in ctrl_actions] == ["scale_replicas"]
-        assert ctrl_actions[0].to_value == current_plan.replicas + 1
+        assert ctrl_actions[0].to_value == current_plan.replicas * 2
 
     def test_low_gpu_threshold_float_edge_does_not_scale_down(self, current_plan):
         """Regression: GPU inside the 25% floating-point error band must not be
@@ -2582,7 +2583,7 @@ class TestErrorRateHealth:
         assert [
             (action.action, action.from_value, action.to_value)
             for action in actions
-        ] == [("scale_replicas", 2, 3)]
+        ] == [("scale_replicas", 2, 4)]
         assert "low_util_blocked_by_kv" not in analysis
         assert analysis["low_util_deferred_for_scaling"] is True
 
@@ -2716,6 +2717,53 @@ class TestErrorRateHealth:
         assert "scale_down_capacity_shortfall" not in legacy_analysis
 
 
+class TestProportionalScaling:
+    """Proportional step: ceil(replicas * pressure), bounded per cycle."""
+
+    def test_scale_up_jumps_proportionally(self, current_plan):
+        # TTFT 4000ms is 5x the 800ms SLO, so 2 replicas -> 10 (capped at 4x
+        # would be 8; 5x exceeds MAX_PROPORTIONAL_SCALE_FACTOR = 4).
+        plan = _build_plan("bf16", "auto").model_copy(
+            update={"gpu_pool_capacity": 64, "max_num_seqs": 16}
+        )
+        telemetry = _make_telemetry(count=5, ttft=4000)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+        assert actions[0].to_value == plan.replicas * 4
+        assert "proportional step" in actions[0].reason
+
+    def test_scale_up_proportional_clamped_by_gpu_cap(self, current_plan):
+        plan = _build_plan("bf16", "auto").model_copy(
+            update={"gpu_pool_capacity": 64, "max_num_seqs": 16}
+        )
+        telemetry = _make_telemetry(count=5, ttft=4000)
+        analysis = analyze_telemetry(telemetry)
+        constraints = SloConstraints(
+            p95_ttft_ms=800, p95_itl_ms=45, maximum_gpu_count=16
+        )
+        actions = decide_actions(
+            plan, telemetry, analysis, constraints=constraints
+        )
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+        # 16 GPUs / 4 TP = at most 4 replicas.
+        assert actions[0].to_value == 4
+
+    def test_scale_down_drops_proportionally(self):
+        plan = _build_plan("bf16", "auto").model_copy(
+            update={"replicas": 4, "gpu_pool_capacity": 64}
+        )
+        telemetry = _make_telemetry(count=6, gpu_util=0.05)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+        # util/SLO_floor = 0.05/0.25 = 0.2 -> ceil(4 * 0.2) = 1 replica.
+        assert actions[0].to_value == 1
+
+
 class TestPredictiveScaleUp:
     """Forward-looking scale-up: TTFT inside the 80-100% SLO budget band with a
     growing queue suggests scaling before the breach; with no spare GPUs it
@@ -2733,6 +2781,34 @@ class TestPredictiveScaleUp:
         assert len(predictive) == 1
         assert predictive[0].to_value == current_plan.replicas + 1
         assert predictive[0].confidence == 0.65
+
+    def test_predictive_scale_up_fires_on_recent_jump(self, current_plan):
+        """A sudden ramp can keep the half-vs-half trend "stable" for a full
+        window; the predictor must still fire when TTFT enters the 80-100% band
+        and both TTFT and queue jump relative to the recent baseline."""
+        ttfts = [500, 500, 500, 520, 780]
+        queues = [3, 2, 2, 2, 3]
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                request_rate=10.0,
+                queue_depth=queues[i],
+                p95_ttft_ms=ttfts[i],
+                p95_itl_ms=30,
+                gpu_utilization=0.75,
+                kv_cache_utilization=0.5,
+                error_rate=0.001,
+            )
+            for i in range(len(ttfts))
+        ]
+        analysis = analyze_telemetry(telemetry)
+        assert analysis["queue_depth"]["trend"] == "stable"
+        actions = decide_actions(current_plan, telemetry, analysis)
+        predictive = [
+            a for a in actions if a.action == "scale_replicas" and "Predictive" in a.reason
+        ]
+        assert len(predictive) == 1
+        assert predictive[0].to_value == current_plan.replicas + 1
 
     def test_predictive_scale_up_blocked_by_pool_capacity_discloses(self):
         # tp=4, replicas=2: one more replica needs 12 GPUs but the pool only
