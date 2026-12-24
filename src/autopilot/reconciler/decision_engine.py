@@ -86,8 +86,11 @@ SEVERE_TTFT_FAST_PATH_RATIO = 1.25
 FAST_PATH_SCALE_UP_CONFIDENCE = 0.80
 # HPA-style headroom protection: a slow ramp can sit at 70-85% GPU with p95
 # TTFT still under SLO for many windows before the 80% latency band is hit.
-# Three sustained high-utilization windows add one replica at moderate
+# A 3-window average above this threshold adds one replica at moderate
 # confidence, bounded by GPU pool headroom (no pool change from this signal).
+# Averaging (rather than requiring every window high) avoids a single noisy
+# dip postponing the first scale-up on a slow ramp; the cap/cooldown still
+# bounds overreaction.
 GPU_UTIL_HEADROOM_THRESHOLD = 0.70
 HEADROOM_SCALE_UP_CONFIDENCE = 0.60
 HEADROOM_WINDOWS = 3
@@ -1056,9 +1059,9 @@ def decide_actions(
     if (
         not any(a.action == "scale_replicas" for a in candidates)
         and len(telemetry) >= HEADROOM_WINDOWS
-        and all(
-            _above_ratio_threshold(u, GPU_UTIL_HEADROOM_THRESHOLD)
-            for u in gpu_utils[-HEADROOM_WINDOWS:]
+        and _above_ratio_threshold(
+            sum(gpu_utils[-HEADROOM_WINDOWS:]) / HEADROOM_WINDOWS,
+            GPU_UTIL_HEADROOM_THRESHOLD,
         )
         and not _exceeds_latency_slo(latest_ttft, ttft_slo)
         and itl_violations == 0
@@ -1072,8 +1075,8 @@ def decide_actions(
                     from_value=plan.replicas,
                     to_value=plan.replicas + 1,
                     reason=(
-                        f"GPU utilization above {_format_percent(GPU_UTIL_HEADROOM_THRESHOLD)} "
-                        f"for {HEADROOM_WINDOWS} consecutive windows "
+                        f"GPU utilization averaging above {_format_percent(GPU_UTIL_HEADROOM_THRESHOLD)} "
+                        f"over {HEADROOM_WINDOWS} windows "
                         f"(latest {_format_percent(gpu_utils[-1])}) with "
                         "latency below SLO — scaling up early to protect headroom"
                     ),
