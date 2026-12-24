@@ -80,6 +80,13 @@ PREDICTIVE_SCALE_UP_TRIGGER_RATIO = 0.8
 # path.
 SEVERE_TTFT_FAST_PATH_RATIO = 1.25
 FAST_PATH_SCALE_UP_CONFIDENCE = 0.80
+# HPA-style headroom protection: a slow ramp can sit at 70-85% GPU with p95
+# TTFT still under SLO for many windows before the 80% latency band is hit.
+# Three sustained high-utilization windows add one replica at moderate
+# confidence, bounded by GPU pool headroom (no pool change from this signal).
+GPU_UTIL_HEADROOM_THRESHOLD = 0.70
+HEADROOM_SCALE_UP_CONFIDENCE = 0.60
+HEADROOM_WINDOWS = 3
 
 # Proportional scaling bounds: one cycle can grow capacity to match the observed
 # pressure ratio (e.g. TTFT p95 / SLO), capped so a single pathological reading
@@ -1017,6 +1024,38 @@ def decide_actions(
                 "gpus_per_replica": gpus_per_replica,
                 "next_total_gpus": (plan.replicas + 1) * gpus_per_replica,
             }
+    # Sustained high GPU utilization with no active violation: HPA-style
+    # headroom protection. A slow ramp can sit at 70-85% GPU with p95 TTFT
+    # still under SLO for many windows; without this, the controller only
+    # reacts after TTFT crosses the 80% band or violates, leaving avoidable
+    # queuing latency on the table.
+    if (
+        not any(a.action == "scale_replicas" for a in candidates)
+        and len(telemetry) >= HEADROOM_WINDOWS
+        and all(
+            _above_ratio_threshold(u, GPU_UTIL_HEADROOM_THRESHOLD)
+            for u in gpu_utils[-HEADROOM_WINDOWS:]
+        )
+        and not _exceeds_latency_slo(latest_ttft, ttft_slo)
+        and itl_violations == 0
+        and not analysis.get("load_beyond_plan")
+    ):
+        if _predictive_scale_up_allowed(plan, constraints):
+            candidates.append(
+                ReconcileAction(
+                    action="scale_replicas",
+                    field="replicas",
+                    from_value=plan.replicas,
+                    to_value=plan.replicas + 1,
+                    reason=(
+                        f"GPU utilization above {_format_percent(GPU_UTIL_HEADROOM_THRESHOLD)} "
+                        f"for {HEADROOM_WINDOWS} consecutive windows "
+                        f"(latest {_format_percent(gpu_utils[-1])}) with "
+                        "latency below SLO — scaling up early to protect headroom"
+                    ),
+                    confidence=HEADROOM_SCALE_UP_CONFIDENCE,
+                )
+            )
     _tag("predictive")
 
     # "KV high but no automated relief" must be judged only after the candidate
