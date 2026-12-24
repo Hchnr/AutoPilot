@@ -438,7 +438,7 @@ The reconciler watches runtime telemetry and decides whether to adjust:
 | OOM events | Any OOM | Aggressively reduce `max_num_seqs`; at the floor, switch to FP8 KV / recommend a different pool |
 | Elevated error rate | Average error rate > 5% | No automatic config change; flag for manual investigation of application/upstream faults (never reported as healthy; still surfaced in cycles that also produce actions, with the note that the action does not fix request failures; not repeated as a "latency normal" claim when unresolved latency/capacity signals exist in the same cycle) |
 | Predictive scale-up (TTFT approaching SLO) | Latest TTFT in the 80%–100% band with no violation, OR one mild breach (<1.25× SLO), AND load evidence (TTFT jumps ≥1.25× over the prior 3-window baseline and queue ≥1.15× or request rate ≥1.25×) | Proactive `scale_replicas` +1 at low confidence (0.65), gated by GPU pool/budget headroom; when headroom is missing, the advisory is disclosed as `predictive_scale_up_blocked` instead of emitting an unexecutable action |
-| Sustained GPU headroom | Latest 3-window average ≥70% GPU utilization while TTFT/ITL remain inside SLO (TPOT/ITL predictive headroom not yet covered) | Proactive `scale_replicas` +1 at confidence 0.60, gated by GPU pool/budget headroom; does not fire on active latency violations |
+| Sustained GPU headroom | Latest 3-window average ≥70% GPU utilization while TTFT/ITL remain inside SLO (TPOT/ITL predictive headroom not yet covered) | Proactive `scale_replicas` +1 at confidence 0.60, gated by GPU pool/budget headroom (discloses `predictive_scale_up_blocked` when no spare GPU); does not fire on active latency violations |
 
 **Safeguards:**
 - **Consecutive-window confirmation** — a single-window blip triggers nothing, except a load-corroborated mild breach (adds +1 at 0.65) or a severe overload window with saturated GPU (fast path at 0.80); both stay subject to cooldown and caps
@@ -514,7 +514,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1206 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1207 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):

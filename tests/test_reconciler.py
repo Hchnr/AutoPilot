@@ -3136,6 +3136,34 @@ class TestPredictiveScaleUp:
         assert blocked["gpus_per_replica"] == 4
         assert blocked["queue_trend"] == "increasing"
 
+    def test_headroom_scale_up_blocked_by_pool_capacity_discloses(self):
+        # tp=4, replicas=2: one more replica needs 12 GPUs but the pool only
+        # has 8. The headroom branch must disclose instead of silently doing
+        # nothing when sustained high GPU utilization has no spare GPU.
+        plan = _build_plan("bf16", "auto").model_copy(
+            update={"gpu_pool_capacity": 8}
+        )
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                request_rate=10.0,
+                queue_depth=2,
+                p95_ttft_ms=300,
+                p95_itl_ms=30,
+                gpu_utilization=0.80,
+                kv_cache_utilization=0.5,
+                error_rate=0.001,
+            )
+            for i in range(3)
+        ]
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert not any(a.action == "scale_replicas" for a in actions)
+        blocked = analysis["predictive_scale_up_blocked"]
+        assert blocked["trigger"] == "headroom"
+        assert blocked["next_total_gpus"] == 12
+        assert blocked["gpu_utilization"] == 0.80
+
     def test_predictive_scale_up_blocked_by_gpu_budget_discloses(self):
         plan = _build_plan("bf16", "auto")
         telemetry = _make_growing_queue_telemetry(ttft=700)
