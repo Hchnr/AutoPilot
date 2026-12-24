@@ -147,16 +147,40 @@ def test_simulation_is_deterministic_per_seed() -> None:
     assert other_seed["metrics"]["requests"] != first["metrics"]["requests"]
 
 
-def test_autopilot_arm_drives_real_reconcile_engine_over_300s_windows() -> None:
-    result = bench.simulate("autopilot", bench.PAPER_GPU_PROFILE, _spec(duration=700.0))
+def test_autopilot_arm_drives_real_reconcile_engine_on_configured_cadence() -> None:
+    from datetime import datetime
+
+    result = bench.simulate("autopilot", bench.PAPER_GPU_PROFILE, _spec(duration=95.0))
     telemetry = result["autopilot_telemetry"]
-    assert len(telemetry) >= 2
-    stamps = [entry["timestamp"] for entry in telemetry]
-    assert len(set(stamps)) == len(stamps)
+    assert len(telemetry) == 6  # 15s windows over 95s
+    stamps = [datetime.fromisoformat(entry["timestamp"]) for entry in telemetry]
+    assert all((b - a).total_seconds() == 15.0 for a, b in zip(stamps, stamps[1:], strict=False))
     assert "autopilot_actions" in result
     for action in result["autopilot_actions"]:
-        assert action["action"] in {"scale_replicas", "adjust_max_num_seqs"}
+        assert action["action"] in {
+            "scale_replicas",
+            "adjust_max_num_seqs",
+            "change_gpu_pool",
+        }
         assert action["reason"]
+
+
+def test_autopilot_arm_supports_legacy_300s_cadence_override() -> None:
+    from datetime import datetime
+
+    result = bench.simulate(
+        "autopilot",
+        bench.PAPER_GPU_PROFILE,
+        _spec(
+            duration=700.0,
+            autopilot_window_seconds=300,
+            autopilot_cooldown_windows=3,
+        ),
+    )
+    telemetry = result["autopilot_telemetry"]
+    assert len(telemetry) == 2  # 300s windows over 700s
+    stamps = [datetime.fromisoformat(entry["timestamp"]) for entry in telemetry]
+    assert (stamps[1] - stamps[0]).total_seconds() == 300.0
 
 
 def test_autopilot_arm_scales_under_sustained_overload() -> None:

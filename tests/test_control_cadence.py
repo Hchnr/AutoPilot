@@ -1,0 +1,219 @@
+"""Tests for configurable control cadence (observation window + cooldown)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+from click.testing import CliRunner
+
+from autopilot.cli import main
+from autopilot.models import DeploymentPlan
+from autopilot.models.telemetry import TelemetryRecord
+from autopilot.orchestrator import reconcile_workflow
+from autopilot.reconciler.state import (
+    STATE_IGNORED_WINDOW_MISMATCH,
+    load_state,
+    save_last_action_window,
+    window_index,
+)
+
+
+def _plan() -> DeploymentPlan:
+    return DeploymentPlan(
+        gpu_pool="h800",
+        gpu_type="H800-80GB",
+        backend="vllm",
+        replicas=2,
+        tensor_parallel=4,
+        pipeline_parallel=1,
+        precision="bf16",
+        kv_cache_dtype="auto",
+        max_num_seqs=64,
+        max_num_batched_tokens=8192,
+        enable_prefix_cache=True,
+        enable_chunked_prefill=True,
+    )
+
+
+def _write_plan(tmp_path: Path) -> Path:
+    path = tmp_path / "deployment_plan.yaml"
+    path.write_text(
+        yaml.safe_dump(_plan().model_dump(mode="json")), encoding="utf-8"
+    )
+    return path
+
+
+def _write_telemetry(
+    tmp_path: Path, *, window_seconds: int, count: int = 5, ttft: float = 920.0
+) -> Path:
+    path = tmp_path / f"telemetry_{window_seconds}.jsonl"
+    lines = []
+    for i in range(count):
+        record = TelemetryRecord(
+            timestamp=(
+                "2026-06-20T10:00:00Z" if i == 0 else f"2026-06-20T10:{i * (window_seconds // 60):02d}:00Z"
+            ),
+            request_rate=10.0,
+            queue_depth=2 + i * 6,
+            p95_ttft_ms=ttft,
+            p95_itl_ms=30.0,
+            gpu_utilization=0.85,
+            kv_cache_utilization=0.7,
+            error_rate=0.001,
+        )
+        lines.append(record.model_dump_json())
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def test_window_index_honours_custom_window_seconds() -> None:
+    base = "2026-01-01T00:00:00+00:00"
+    one_minute_later = "2026-01-01T00:01:00+00:00"
+    assert window_index(base) == window_index(one_minute_later)  # 300s default
+    assert window_index(one_minute_later, 60) - window_index(base, 60) == 1
+    assert window_index(one_minute_later, 15) - window_index(base, 15) == 4
+    with pytest.raises(ValueError, match="positive integer"):
+        window_index(base, 0)
+    with pytest.raises(ValueError, match="positive integer"):
+        window_index(base, True)
+
+
+def test_state_round_trip_and_window_width_guard(tmp_path: Path) -> None:
+    save_last_action_window(tmp_path, 123, "2026-06-20T10:00:00Z", window_seconds=15)
+    payload = json.loads((tmp_path / "reconcile_state.json").read_text())
+    assert payload["window_seconds"] == 15
+
+    matching = load_state(tmp_path, window_seconds=15)
+    assert matching.last_action_window == 123
+    assert matching.ignored_reason is None
+
+    mismatched = load_state(tmp_path, window_seconds=300)
+    assert mismatched.last_action_window is None
+    assert mismatched.ignored_reason == STATE_IGNORED_WINDOW_MISMATCH
+
+    # Legacy state files without the field were written under 300s windows.
+    (tmp_path / "reconcile_state.json").write_text(
+        json.dumps(
+            {
+                "last_action_window": 55,
+                "last_action_timestamp": "2026-06-20T10:00:00Z",
+            }
+        )
+    )
+    legacy_300 = load_state(tmp_path)
+    assert legacy_300.last_action_window == 55
+    legacy_as_15 = load_state(tmp_path, window_seconds=15)
+    assert legacy_as_15.last_action_window is None
+    assert legacy_as_15.ignored_reason == STATE_IGNORED_WINDOW_MISMATCH
+
+
+def test_reconcile_short_windows_trigger_action_where_300s_does_not(
+    tmp_path: Path,
+) -> None:
+    plan_path = _write_plan(tmp_path)
+    telemetry_path = _write_telemetry(tmp_path, window_seconds=60)
+
+    short = reconcile_workflow(
+        str(plan_path),
+        str(telemetry_path),
+        str(tmp_path / "short"),
+        window_seconds=60,
+        cooldown_windows=1,
+    )
+    assert short.analysis_summary["control_cadence"] == {
+        "window_seconds": 60,
+        "cooldown_windows": 1,
+    }
+    assert short.actions, "5 minutes of SLO violations in 60s windows must trigger an action"
+
+    legacy = reconcile_workflow(
+        str(plan_path),
+        str(telemetry_path),
+        str(tmp_path / "legacy"),
+        window_seconds=300,
+        cooldown_windows=3,
+    )
+    # With a 300s window the same 60s-spaced rows collapse into at most two
+    # 5-minute buckets, so the 3-window confirmation cannot fire.
+    assert legacy.actions == []
+
+
+def test_reconcile_cooldown_window_is_configurable(tmp_path: Path) -> None:
+    plan_path = _write_plan(tmp_path)
+    telemetry_path = _write_telemetry(tmp_path, window_seconds=60)
+    last_window = window_index("2026-06-20T10:04:00Z", 60) - 1
+
+    suppressed_dir = tmp_path / "suppressed"
+    suppressed_dir.mkdir()
+    save_last_action_window(
+        suppressed_dir, last_window, "2026-06-20T10:03:00Z", window_seconds=60
+    )
+    suppressed = reconcile_workflow(
+        str(plan_path),
+        str(telemetry_path),
+        str(suppressed_dir),
+        window_seconds=60,
+        cooldown_windows=3,
+    )
+    assert suppressed.actions == []
+
+    # The same persisted state, with a 1-window cooldown, allows the action at
+    # the next window boundary.
+    allowed_dir = tmp_path / "allowed"
+    allowed_dir.mkdir()
+    save_last_action_window(
+        allowed_dir, last_window, "2026-06-20T10:03:00Z", window_seconds=60
+    )
+    allowed = reconcile_workflow(
+        str(plan_path),
+        str(telemetry_path),
+        str(allowed_dir),
+        window_seconds=60,
+        cooldown_windows=1,
+    )
+    assert allowed.actions
+
+
+def test_reconcile_rejects_invalid_cadence_arguments(tmp_path: Path) -> None:
+    plan_path = _write_plan(tmp_path)
+    telemetry_path = _write_telemetry(tmp_path, window_seconds=60)
+    with pytest.raises(ValueError, match="window_seconds"):
+        reconcile_workflow(
+            str(plan_path), str(telemetry_path), str(tmp_path / "a"), window_seconds=0
+        )
+    with pytest.raises(ValueError, match="cooldown_windows"):
+        reconcile_workflow(
+            str(plan_path),
+            str(telemetry_path),
+            str(tmp_path / "b"),
+            cooldown_windows=-1,
+        )
+
+
+def test_cli_reconcile_exposes_window_and_cooldown_options(tmp_path: Path) -> None:
+    plan_path = _write_plan(tmp_path)
+    telemetry_path = _write_telemetry(tmp_path, window_seconds=60)
+    output = tmp_path / "cli_out"
+    result = CliRunner().invoke(
+        main,
+        [
+            "reconcile",
+            "--plan",
+            str(plan_path),
+            "--telemetry",
+            str(telemetry_path),
+            "--output",
+            str(output),
+            "--window-seconds",
+            "60",
+            "--cooldown-windows",
+            "1",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    state = json.loads((output / "reconcile_state.json").read_text())
+    assert state["window_seconds"] == 60
+    assert json.loads((output / "actions.json").read_text())

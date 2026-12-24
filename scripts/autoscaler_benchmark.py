@@ -46,10 +46,11 @@ Policy arms:
   performance model) and a fast load loop (15s: +/-1 on queue or latency).
   Again a reference reimplementation, not NVIDIA's code.
 * ``autopilot`` -- drives the *real* ``analyze_telemetry`` +
-  ``decide_actions`` from ``autopilot.reconciler`` over 300s windows built
-  from simulated telemetry, including the safeguard engine. This is the
-  as-shipped controller: it inherits the fixed 300s window and consecutive
-  window rules, which is exactly the limitation this benchmark quantifies.
+  ``decide_actions`` from ``autopilot.reconciler`` over simulated telemetry,
+  including the safeguard engine, on the configured short control cadence
+  (default 15s windows, 1-window cooldown). Pass
+  ``--autopilot-window-seconds 300 --autopilot-cooldown-windows 3`` to
+  reproduce the legacy 5-minute cadence.
 
 For live-cluster numbers (the actual KEDA/llm-d/Dynamo binaries) use
 ``analyze``: export one JSON per arm with the same metric keys and this script
@@ -92,7 +93,7 @@ from autopilot.models.telemetry import TelemetryRecord  # noqa: E402
 from autopilot.reconciler.analyzer import analyze_telemetry  # noqa: E402
 from autopilot.reconciler.decision_engine import decide_actions  # noqa: E402
 from autopilot.reconciler.safeguards import SafeguardEngine  # noqa: E402
-from autopilot.reconciler.state import WINDOW_SECONDS, window_index  # noqa: E402
+from autopilot.reconciler.state import window_index  # noqa: E402
 
 POLICIES = ("keda", "llm-d", "dynamo", "autopilot")
 REQUIRED_METRICS = (
@@ -171,6 +172,10 @@ class TraceSpec:
     output_tokens: int = 256
     dt: float = 0.5
     seed: int = 0
+    # Control cadence of the AutoPilot arm (the reference arms use their own
+    # documented poll intervals).
+    autopilot_window_seconds: int = 15
+    autopilot_cooldown_windows: int = 1
 
     def config_dict(self) -> dict[str, Any]:
         return {
@@ -185,6 +190,8 @@ class TraceSpec:
             "input_tokens": [self.input_tokens_min, self.input_tokens_max],
             "output_tokens": self.output_tokens,
             "tick_s": self.dt,
+            "autopilot_window_seconds": self.autopilot_window_seconds,
+            "autopilot_cooldown_windows": self.autopilot_cooldown_windows,
         }
 
 
@@ -252,6 +259,7 @@ class ClusterView:
     arrivals_output_tokens: int
     ttft_ms_this_tick: list[float]
     itl_samples_this_tick: list[tuple[float, int]]
+    busy_fraction: float
     recent_qps: float
     recent_ttft_p95_ms: float
     profile: CapacityProfile
@@ -493,7 +501,8 @@ class DynamoTwoLoopPolicy:
 class AutoPilotPolicy:
     """Drives the real reconcile decision engine from simulated telemetry.
 
-    Uses the as-shipped 300s windows, all telemetry fields (including the
+    Uses the configured short-cadence observation windows (``window_seconds``)
+    and cooldown (``cooldown_windows``), all telemetry fields (including the
     sampled queue depth and busy-slot utilization proxy) and the safeguard
     engine. Non-replica actions are recorded and ignored (there is nothing to
     apply them to in this simulator).
@@ -504,7 +513,11 @@ class AutoPilotPolicy:
     def __init__(self, profile: CapacityProfile, spec: TraceSpec) -> None:
         self.profile = profile
         self.spec = spec
-        self.base_epoch = (1_700_000_000 // WINDOW_SECONDS) * WINDOW_SECONDS
+        self.window_seconds = spec.autopilot_window_seconds
+        self.cooldown_windows = spec.autopilot_cooldown_windows
+        self.base_epoch = (
+            1_700_000_000 // self.window_seconds
+        ) * self.window_seconds
         self.desired = 1
         self.last_action_window: int | None = None
         self.telemetry: list[TelemetryRecord] = []
@@ -552,10 +565,9 @@ class AutoPilotPolicy:
         self._ttft.extend(view.ttft_ms_this_tick)
         self._itl.extend(view.itl_samples_this_tick)
         self._queue_samples.append(float(view.waiting))
-        slots = max(1, view.ready * self.profile.slots)
-        self._busy_samples.append(min(1.0, view.active / slots))
+        self._busy_samples.append(view.busy_fraction)
         self._ticks += 1
-        boundary = (self.window_no + 1) * WINDOW_SECONDS
+        boundary = (self.window_no + 1) * self.window_seconds
         if view.t + view.dt + 1e-9 >= boundary and self._ticks > 0:
             self._flush_window()
         return self.desired
@@ -563,7 +575,7 @@ class AutoPilotPolicy:
     def _flush_window(self) -> None:
         elapsed = max(1.0, self._elapsed)
         timestamp = datetime.fromtimestamp(
-            self.base_epoch + self.window_no * WINDOW_SECONDS, UTC
+            self.base_epoch + self.window_no * self.window_seconds, UTC
         ).strftime("%Y-%m-%dT%H:%M:%S+00:00")
         record = TelemetryRecord(
             timestamp=timestamp,
@@ -577,14 +589,20 @@ class AutoPilotPolicy:
             error_rate=0.0,
         )
         self.telemetry.append(record)
-        analysis = analyze_telemetry(self.telemetry)
+        analysis = analyze_telemetry(self.telemetry, self.window_seconds)
+        current_window = window_index(record.timestamp, self.window_seconds)
         safeguard = SafeguardEngine(
-            cooldown_windows=3,
+            cooldown_windows=self.cooldown_windows,
             last_action_window=self.last_action_window,
-            current_window=window_index(record.timestamp),
+            current_window=current_window,
         )
         actions = decide_actions(
-            self.plan, list(self.telemetry), analysis, self.constraints, safeguard
+            self.plan,
+            list(self.telemetry),
+            analysis,
+            self.constraints,
+            safeguard,
+            window_seconds=self.window_seconds,
         )
         for action in actions:
             self.actions.append(
@@ -605,14 +623,14 @@ class AutoPilotPolicy:
                 new_replicas = max(1, min(self.spec.max_replicas, first.to_value))
                 self.plan = self.plan.model_copy(update={"replicas": new_replicas})
                 self.desired = new_replicas
-                self.last_action_window = window_index(record.timestamp)
+                self.last_action_window = current_window
             elif first.action == "adjust_max_num_seqs" and isinstance(
                 first.to_value, int
             ):
                 self.plan = self.plan.model_copy(
                     update={"max_num_seqs": max(1, first.to_value)}
                 )
-                self.last_action_window = window_index(record.timestamp)
+                self.last_action_window = current_window
         self.window_no += 1
         self._reset_buffers()
 
@@ -676,6 +694,7 @@ def simulate(
     last_output = 0
     last_ttfts: list[float] = []
     last_itl: list[tuple[float, int]] = []
+    last_busy = 0.0
 
     peak_required = 1
     for probe_t in _frange(0.0, spec.duration, 1.0):
@@ -738,6 +757,7 @@ def simulate(
             arrivals_output_tokens=last_output,
             ttft_ms_this_tick=last_ttfts,
             itl_samples_this_tick=last_itl,
+            busy_fraction=last_busy,
             recent_qps=sum(item[1] for item in recent_arrivals) / span,
             recent_ttft_p95_ms=_nearest_rank_p95(
                 [value for _, value in recent_ttfts]
@@ -783,9 +803,11 @@ def simulate(
         #    each request spends its share on prefill first, then decode.
         tick_ttfts: list[float] = []
         tick_itl: list[tuple[float, int]] = []
+        tick_busy = 0.0
         if ready > 0 and active:
             share = ready * dt / len(active)  # replica-seconds per request
             finished: list[_Active] = []
+            used_work = 0.0
             for item in active:
                 remaining_share = share
                 if item.prefill_left > 0 and remaining_share > 0:
@@ -803,14 +825,17 @@ def simulate(
                         recent_ttfts.append((t, ttft_ms))
                         item.prefill_left = 0.0
                         item.decoding = True
+                        used_work += work_needed
                         remaining_share -= work_needed
                     else:
                         item.prefill_left -= remaining_share * profile.prefill_tps
+                        used_work += remaining_share
                         remaining_share = 0.0
                 if item.decoding and item.decode_left > 0 and remaining_share > 0:
                     rate = (remaining_share / dt) * profile.decode_tps
                     itl_ms = 1000.0 / rate + profile.base_itl_ms
                     done = min(item.decode_left, remaining_share * profile.decode_tps)
+                    used_work += done / profile.decode_tps
                     weight = int(round(done))
                     if weight > 0:
                         stats.itl_samples.append((itl_ms, weight))
@@ -821,6 +846,7 @@ def simulate(
                         finished.append(item)
             for item in finished:
                 active.remove(item)
+            tick_busy = max(0.0, min(1.0, used_work / (ready * dt)))
 
         # 7. Bookkeeping: cost, capacity gap, recent arrivals.
         if t < spec.duration:
@@ -838,6 +864,7 @@ def simulate(
                 stats.capacity_gap_seconds += dt
 
         recent_arrivals.append((t, arrivals_this_tick))
+        last_busy = tick_busy
         last_arrivals = arrivals_this_tick
         last_input = arrivals_input
         last_output = arrivals_output
@@ -1139,6 +1166,8 @@ def build_parser() -> argparse.ArgumentParser:
     sim.add_argument("--startup-delay", type=float)
     sim.add_argument("--max-replicas", type=int)
     sim.add_argument("--slo-ttft-ms", type=float)
+    sim.add_argument("--autopilot-window-seconds", type=int)
+    sim.add_argument("--autopilot-cooldown-windows", type=int)
     sim.add_argument("--out", help="directory for results.json and report.md")
     sim.add_argument(
         "--note",
@@ -1169,6 +1198,8 @@ def main(argv: list[str] | None = None) -> int:
             "startup_delay": args.startup_delay,
             "max_replicas": args.max_replicas,
             "slo_ttft_ms": args.slo_ttft_ms,
+            "autopilot_window_seconds": args.autopilot_window_seconds,
+            "autopilot_cooldown_windows": args.autopilot_cooldown_windows,
         }
         started = time.monotonic()
         rows, metadata = run_simulation(

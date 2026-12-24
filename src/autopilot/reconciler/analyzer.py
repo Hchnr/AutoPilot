@@ -4,7 +4,7 @@ import math
 from collections.abc import Callable, Sequence
 
 from autopilot.models.telemetry import TelemetryRecord
-from autopilot.reconciler.state import window_index
+from autopilot.reconciler.state import WINDOW_SECONDS, window_index
 
 # Trends are compared via the mean of the first and second halves; with too few
 # samples the comparison is meaningless (with 1 window you cannot even split
@@ -14,7 +14,9 @@ from autopilot.reconciler.state import window_index
 MIN_TREND_SAMPLES = 3
 
 
-def analyze_telemetry(records: list[TelemetryRecord]) -> dict:
+def analyze_telemetry(
+    records: list[TelemetryRecord], window_seconds: int = WINDOW_SECONDS
+) -> dict:
     """Analyze telemetry data and produce a trend summary.
 
     Returns:
@@ -78,7 +80,9 @@ def analyze_telemetry(records: list[TelemetryRecord]) -> dict:
         "errors": {
             "total_oom": sum(oom_counts),
             "last_oom_index": _last_index(oom_counts, lambda v: v > 0),
-            "windows_since_last_oom": _windows_since_last_oom(records, oom_counts),
+            "windows_since_last_oom": _windows_since_last_oom(
+                records, oom_counts, window_seconds
+            ),
             "avg_error_rate": sum(error_rates) / n,
             "max_error_rate": max(error_rates),
         },
@@ -94,7 +98,9 @@ def _last_index(values: Sequence[float], predicate: Callable[[float], bool]) -> 
 
 
 def _windows_since_last_oom(
-    records: Sequence[TelemetryRecord], oom_counts: Sequence[int]
+    records: Sequence[TelemetryRecord],
+    oom_counts: Sequence[int],
+    window_seconds: int = WINDOW_SECONDS,
 ) -> int | None:
     """Return the **number of windows** since the last OOM (current window = 0);
     None if no OOM ever occurred.
@@ -111,7 +117,9 @@ def _windows_since_last_oom(
     index = _last_index(list(oom_counts), lambda v: v > 0)
     if index is None:
         return None
-    return window_index(records[-1].timestamp) - window_index(records[index].timestamp)
+    return window_index(
+        records[-1].timestamp, window_seconds
+    ) - window_index(records[index].timestamp, window_seconds)
 
 
 
