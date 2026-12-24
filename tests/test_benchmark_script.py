@@ -201,6 +201,33 @@ def test_autopilot_arm_scales_under_sustained_overload() -> None:
     assert result["metrics"]["ttft_violation_rate"] > 0.0
 
 
+def test_autopilot_arm_uses_predictive_and_proportional_steps_on_burst() -> None:
+    # Paper burst with the 15s cadence: the first action is a pre-breach
+    # predictive scale-up in the 80-100% TTFT band, and the reactive action
+    # jumps proportionally past +1 instead of walking one replica at a time.
+    result = bench.simulate(
+        "autopilot", bench.PAPER_GPU_PROFILE, bench.TraceSpec(seed=0)
+    )
+    actions = result["autopilot_actions"]
+    predictive = [a for a in actions if a["reason"].startswith("Predictive:")]
+    assert len(predictive) >= 1
+    assert predictive[0]["action"] == "scale_replicas"
+    assert predictive[0]["from"] == 1
+    assert predictive[0]["to"] == 2
+    jumps = [
+        a
+        for a in actions
+        if a["action"] == "scale_replicas"
+        and isinstance(a["to"], int)
+        and isinstance(a["from"], int)
+        and a["to"] - a["from"] > 1
+    ]
+    assert len(jumps) == 1
+    assert jumps[0]["from"] == 2
+    assert jumps[0]["to"] == 4
+    assert result["metrics"]["time_to_capacity_s"] == 71.0
+
+
 def test_autopilot_arm_does_not_act_within_first_window() -> None:
     result = bench.simulate("autopilot", bench.PAPER_GPU_PROFILE, _spec(duration=120.0))
     assert result["autopilot_actions"] == []

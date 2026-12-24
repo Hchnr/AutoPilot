@@ -273,16 +273,20 @@ cooldown; references use their documented 15s poll):
 | keda | 41.5 ± 0.0 | 37.7% ± 13.1% | 22212 ± 9650 | 0.0 ± 0.0 | 287 ± 10 |
 | llm-d | 47.5 ± 7.3 | 45.5% ± 5.1% | 26771 ± 4553 | 0.4 ± 0.5 | 278 ± 4 |
 | dynamo | 44.5 ± 11.2 | 37.8% ± 15.8% | 19455 ± 10745 | 0.0 ± 0.0 | 285 ± 13 |
-| autopilot | 77.0 ± 7.3 | 69.4% ± 5.0% | 42113 ± 4410 | 0.0 ± 0.0 | 252 ± 7 |
+| autopilot | 62.0 ± 7.3 | 55.8% ± 4.4% | 34381 ± 4176 | 0.0 ± 0.0 | 268 ± 4 |
 
-**Verdict after the cadence change:** shortening observation windows to 15s and
-cooldown to 1 window (`reconcile --window-seconds 15 --cooldown-windows 1`,
-`verify --telemetry-window-seconds 15`) closes the long-ramp gap: on
-`slow-ramp-30min` violations fall from 91.0% to 2.1% and p95 TTFT from 336899ms
-to 706ms. AutoPilot still trails on the 5-minute burst and measured M4 trace
-(3-window confirmation and +1 scale steps remain slower than KEDA's immediate
-proportional jump); see [docs/benchmark.md](docs/benchmark.md) for all tables,
-the honest verdict and the legacy 300s/3-window comparison. Reproduce:
+**Verdict after cadence + proportional/predictive changes:** shortening
+observation windows to 15s and cooldown to 1 window (`reconcile --window-seconds
+15 --cooldown-windows 1`, `verify --telemetry-window-seconds 15`) closes the
+long-ramp gap (violations 91.0% → 1.8%, p95 TTFT 336899ms → 626ms on
+`slow-ramp-30min`). Proportional steps (`ceil(replicas × p95/SLO)`, capped at
+4× and by the GPU budget) cut 5-minute burst time-to-capacity from 77.0s to
+62.0s and violations from 69.4% to 55.8%. Predictive pre-scaling in the 80–100%
+TTFT band fires at t=75s and lowers violations further (to 55.8%) and p95 TTFT
+(42113ms → 34381ms), but does not shorten time-to-capacity (62.0s both) because
+the third replica still waits for the 3-window confirmation; see
+[docs/benchmark.md](docs/benchmark.md) for the ablation table, all presets and
+the honest verdict. Reproduce:
 
 ```bash
 python scripts/autoscaler_benchmark.py simulate \
@@ -462,7 +466,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1170 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1175 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):
