@@ -205,7 +205,8 @@ def test_autopilot_arm_uses_predictive_and_proportional_steps_on_burst() -> None
     # Paper burst with the 15s cadence: the first action is a pre-breach
     # predictive scale-up in the 80-100% TTFT band; once the SLO is breached,
     # the severe-overload fast path fires immediately (confidence 0.80) and
-    # takes proportional steps 2->3->4 without waiting for 3-window confirmation.
+    # uses the growing backlog (capped 2x) to jump 2->4 in one proportional
+    # step without waiting for 3-window confirmation.
     result = bench.simulate(
         "autopilot", bench.PAPER_GPU_PROFILE, bench.TraceSpec(seed=0)
     )
@@ -220,8 +221,9 @@ def test_autopilot_arm_uses_predictive_and_proportional_steps_on_burst() -> None
         for a in actions
         if a["action"] == "scale_replicas" and "fast-path" in a["reason"]
     ]
-    assert [(a["from"], a["to"]) for a in fast_path[:2]] == [(2, 3), (3, 4)]
+    assert [(a["from"], a["to"]) for a in fast_path[:1]] == [(2, 4)]
     assert all(a["confidence"] == 0.8 for a in fast_path)
+    assert "queue" in fast_path[0]["reason"]
     assert result["metrics"]["time_to_capacity_s"] == 41.0
 
 

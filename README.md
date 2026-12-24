@@ -311,7 +311,7 @@ cooldown; references use their documented 15s poll):
 | keda | 41.5 ± 0.0 | 37.7% ± 13.1% | 22212 ± 9650 | 0.0 ± 0.0 | 287 ± 10 |
 | llm-d | 47.5 ± 7.3 | 45.5% ± 5.1% | 26771 ± 4553 | 0.4 ± 0.5 | 278 ± 4 |
 | dynamo | 44.5 ± 11.2 | 37.8% ± 15.8% | 19455 ± 10745 | 0.0 ± 0.0 | 285 ± 13 |
-| autopilot | 41.0 ± 0.0 | 42.3% ± 5.0% | 23713 ± 5389 | 0.0 ± 0.0 | 285 ± 6 |
+| autopilot | 41.0 ± 0.0 | 41.6% ± 4.9% | 23677 ± 5399 | 0.0 ± 0.0 | 286 ± 6 |
 
 **Verdict after cadence + proportional/predictive + severe fast-path changes:**
 shortening observation windows to 15s and cooldown to 1 window closes the
@@ -322,9 +322,9 @@ long-ramp gap (violations 91.0% → 0.9%, p95 TTFT 336899ms → 563ms on
 (catching fast ramps before any queue backlog is exported); and the
 severe-overload fast path (p95 ≥1.25× SLO + GPU ≥90%, confidence 0.80) bypasses
 the 3-window confirmation, bringing `paper-5min` to **41.0s time-to-capacity /
-42.3% violations / p95 23713ms** and `local-m4-5min` to 7.1% violations /
+41.6% violations / p95 23677ms** and `local-m4-5min` to 7.1% violations /
 p95 4140ms (from 15.5% / 9555ms). Remaining honest gaps: burst violation rate
-still trails the best reference (42.3% vs 37.7%), and M4 latency/cost still
+still trails the best reference (41.6% vs 37.7%), and M4 latency/cost still
 trail (p95 4140ms vs llm-d 1645ms; cost 3530 vs 3068–3239 replica-s/1k); see
 [docs/benchmark.md](docs/benchmark.md) for the ablation table, all presets and
 the full verdict. Reproduce:
