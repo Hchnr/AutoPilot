@@ -114,6 +114,33 @@ What the numbers say:
 - **Predictive scale-up does not further shorten `time_to_capacity_s` on `paper-5min` (62.0s both)**, but it does reduce violations (58.2% → 55.8%) and p95 TTFT (37549ms → 34381ms), and on `slow-ramp-30min` it lowers violations (2.5% → 1.8%), p95 TTFT (661ms → 626ms), capacity gap (73.5s → 53.1s) and cost (320 → 302/1k). The reason time-to-capacity is unchanged on the burst is mechanical: on seed 0 the predictor fires at window 4 (t=75s, TTFT p95 1749ms = 87.5% of the 2000ms SLO, queue 2→3) and raises 1→2 replicas, which become ready at t=135s. Peak demand (3 replicas) is reached at t=108.5s, but the third replica is only requested by the reactive 3-consecutive-window confirmation at t=120s, so capacity 4 becomes ready at t=180s (71s after the crossing) — identical to the reactive-only arm, which also jumps to 4 at t=120s. The predictor is below the SLO (pressure ratio < 1), so it adds one replica rather than jumping to the projected peak; shortening this further needs a forecast of future offered load or fewer confirmation windows, not just an earlier +1.
 - **Honest ranking**: AutoPilot is still last on `paper-5min` time-to-capacity and latency (62.0s vs 41.5–47.5s; 55.8% vs 37.7–45.5% violations). On `local-m4-5min` its mean time-to-capacity (16.8s) is no longer last (llm-d 18.9s, KEDA 24.5s; Dynamo is 8.6s) but violations (23.6%) still trail llm-d/Dynamo and cost is the highest arm. Its remaining advantage is cost on `paper-5min` (268 vs 278–287/1k) and zero oscillations / low violations on smooth ramps. The reference arms are unchanged by this round because only the AutoPilot arm executes the changed code.
 
+### Old vs new version at a glance
+
+| Dimension | Previous (fixed step) | Current (proportional + predictive) |
+|---|---|---|
+| Scale-up step | always `replicas + 1` | `ceil(replicas × max(1, p95/SLO))`, capped at 4× per cycle and by the GPU budget / pool capacity; ITL violations use the ITL SLO |
+| Scale-down step | always `replicas - 1` | `min(current - 1, max(minimum, ceil(current × util / 25%)))`, so sustained low load collapses capacity proportionally |
+| Predictive branch | existed but required the half-vs-half trend to be `increasing`; short bursts often looked `stable`, so it rarely fired | also fires on a recent jump over the 3-window baseline (TTFT ≥1.25× and queue ≥1.15×) while keeping the 80–100% TTFT band |
+| Action reason | only SLO violation streak | adds `proportional step: TTFT p95 7.3x SLO -> 8 replicas` when the target exceeds `+1` |
+| `paper-5min` result | time→cap 77.0s, 69.4% violations, p95 42113ms, 252 replica-s/1k | time→cap 62.0s, 55.8% violations, p95 34381ms, 268 replica-s/1k |
+| Unchanged safeguards | 3-window scale-up confirmation, 5-window scale-down, cooldown, GPU limit, KV/headroom guards | same |
+
+### When each mode applies
+
+| Scenario | Fixed `+1` step | Proportional step | Predictive scale-up |
+|---|---|---|---|
+| Smooth load, small changes | preferred: low overshoot risk and stable cost | may jump extra replicas and raise replica-seconds | useful only in the 80–100% SLO band; otherwise dormant |
+| Strong burst, SLO already breached, long cold start | too slow: one replica per cycle misses the burst | preferred: closes the gap in one cycle, capped by GPU budget | does not cover this case (hands over to reactive scaling once SLO is breached) |
+| Ramp-up just before the SLO breach | waits for 3 violating windows | may still wait for confirmation to reach the peak | preferred: acts one window earlier; low confidence (0.65) and limited to `+1` below SLO |
+| Tight GPU quota / cost-sensitive | safe and conservative | truncated by `maximum_gpu_count` / pool capacity, but still pays for extra replicas | only adds `+1`, so low extra capacity risk |
+| Noisy telemetry / false-positive sensitivity | most conservative | 4× cap and confirmation windows bound the error, but a noisy high p95 still widens the step | riskiest on noise: requires TTFT + queue jump corroboration, but still low confidence |
+
+The practical split is: **proportional scaling** governs the reactive path and is
+the main source of the burst improvement; **predictive scaling** is an early,
+low-confidence add-on for the pre-breach band. It improves latency metrics and
+smooth-ramp behavior, but cannot by itself shorten `time_to_capacity_s` on the
+5-minute burst because it only adds one replica below the SLO.
+
 Reproduce (the AutoPilot arm uses 15s / 1 by default; add
 `--autopilot-window-seconds 300 --autopilot-cooldown-windows 3` to see the
 legacy cadence):
