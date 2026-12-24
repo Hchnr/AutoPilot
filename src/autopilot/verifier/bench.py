@@ -264,10 +264,17 @@ def scrape_metrics(base_url: str, timeout: float = 5.0) -> dict[str, float] | No
     Anything unknown is ignored; missing fields simply stay absent.
     """
     wanted = {
+        # llama.cpp names
         "requests_deferred": "requests_deferred",
         "requests_processing": "requests_processing",
         "kv_cache_usage": "kv_cache_usage",
         "kv_cache_usage_ratio": "kv_cache_usage",
+        # vLLM names (vllm:num_requests_waiting/running,
+        # vllm:gpu_cache_usage_perc / vllm:kv_cache_usage_perc)
+        "num_requests_waiting": "requests_deferred",
+        "num_requests_running": "requests_processing",
+        "gpu_cache_usage_perc": "kv_cache_usage",
+        "kv_cache_usage_perc": "kv_cache_usage",
     }
     try:
         with urllib.request.urlopen(f"{base_url}/metrics", timeout=timeout) as resp:

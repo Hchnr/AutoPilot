@@ -10,6 +10,7 @@ from autopilot.models.slo import (
     DEFAULT_P95_TTFT_MS,
     SloConfig,
 )
+from autopilot.verifier.backend_adapter import get_backend_adapter
 from autopilot.verifier.bench import (
     BenchResult,
     run_benchmark,
@@ -17,7 +18,7 @@ from autopilot.verifier.bench import (
     summarize,
     write_telemetry,
 )
-from autopilot.verifier.plan_mapper import args_for_port, map_plan
+from autopilot.verifier.plan_mapper import args_for_port
 from autopilot.verifier.server import ServerHandle, ServerPool
 
 DEFAULT_PROMPT = (
@@ -67,7 +68,7 @@ def run_verification(
     plan_path: Path,
     model_path: Path,
     *,
-    binary: str,
+    binary: str | None = None,
     port: int,
     ngl: int,
     requests: int,
@@ -82,11 +83,18 @@ def run_verification(
 ) -> tuple[bool, str]:
     """Run the full loop and write the report; returns (passed, report text)."""
     plan = load_deployment_plan(plan_path)
-    mapping = map_plan(plan, model_path=Path(model_path), port=port, ngl=ngl)
+    adapter = get_backend_adapter(plan.backend)
+    launch_binary = binary or adapter.default_binary
+    mapping = adapter.build_launch_spec(
+        plan, model_path=Path(model_path), port=port, ngl=ngl
+    )
     pool = ServerPool(
         [
             ServerHandle(
-                binary, args_for_port(mapping.args, port + i), ready_timeout=ready_timeout
+                launch_binary,
+                args_for_port(mapping.args, port + i),
+                ready_timeout=ready_timeout,
+                label=adapter.launch_label,
             )
             for i in range(plan.replicas)
         ]
@@ -149,12 +157,12 @@ def run_verification(
         )
         telemetry_note = (
             f"\nTelemetry windows: {telemetry_path} ({windows_written} window(s) of"
-            f" {telemetry_window_seconds:.0f}s; queue_depth from /metrics"
-            " requests_deferred; gpu_utilization is the busy-slot ratio"
-            " requests_processing / total parallel slots — llama.cpp exposes no GPU"
-            " utilization ratio, so treat 0.0 from an unsampled window as unknown;"
-            " a window shorter than reconcile's 300s window will be merged into one"
-            " record by reconcile)"
+            f" {telemetry_window_seconds:.0f}s; queue_depth and busy-slot samples from"
+            f" {adapter.name} /metrics; gpu_utilization is the busy-slot ratio"
+            " requests_processing / total parallel slots — the harness does not read"
+            " a GPU compute utilization ratio, so treat 0.0 from an unsampled window"
+            " as unknown; a window shorter than reconcile's 300s window will be"
+            " merged into one record by reconcile)"
         )
 
     itls_all = [v for s in result.successful for v in s.itl_ms]
@@ -163,7 +171,7 @@ def run_verification(
         queue_line = (
             f"{max(m.queue_depth for m in result.metrics_samples)} (max queued requests"
             f" across replicas; {len(result.metrics_samples)} /metrics samples —"
-            " llama.cpp's requests_deferred)"
+            f" {adapter.name} queue metric)"
         )
     processing_samples = [
         m.requests_processing
@@ -174,8 +182,8 @@ def run_verification(
         busy = sum(processing_samples) / len(processing_samples) / total_slots
         utilization_line = (
             f"{min(1.0, max(0.0, busy)):.0%} (mean requests_processing / {total_slots}"
-            " parallel slots — busy-slot proxy; llama.cpp exposes no GPU utilization"
-            " ratio)"
+            f" parallel slots — busy-slot proxy; {adapter.name} exposes no GPU"
+            " compute utilization ratio to this harness)"
         )
     else:
         utilization_line = "n/a (no /metrics requests_processing samples)"
@@ -185,7 +193,7 @@ def run_verification(
         f"- Verdict: **{'PASS' if passed else 'FAIL'}**",
         f"- Plan: `{plan_path}` (backend `{plan.backend}`, replicas {plan.replicas},"
         f" max_num_seqs {plan.max_num_seqs})",
-        f"- Replicas launched: {plan.replicas} llama-server process(es) at"
+        f"- Replicas launched: {plan.replicas} {adapter.launch_label} process(es) at"
         f" {', '.join(pool.base_urls)} (round-robin client)",
         f"- Model: `{model_path}`",
         f"- Load: {requests} requests × concurrency {concurrency},"
@@ -210,7 +218,7 @@ def run_verification(
     lines += [
         "## Unverified Assumptions",
         "",
-        "Plan decisions this local run could NOT exercise (llama.cpp's limits):",
+        f"Plan decisions this local run could NOT exercise ({adapter.name}'s limits):",
         "",
     ]
     lines += [f"- `{f}`: {r}" for f, r in mapping.unmapped] or ["- (none)"]
