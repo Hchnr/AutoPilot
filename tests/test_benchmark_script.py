@@ -203,8 +203,9 @@ def test_autopilot_arm_scales_under_sustained_overload() -> None:
 
 def test_autopilot_arm_uses_predictive_and_proportional_steps_on_burst() -> None:
     # Paper burst with the 15s cadence: the first action is a pre-breach
-    # predictive scale-up in the 80-100% TTFT band, and the reactive action
-    # jumps proportionally past +1 instead of walking one replica at a time.
+    # predictive scale-up in the 80-100% TTFT band; once the SLO is breached,
+    # the severe-overload fast path fires immediately (confidence 0.80) and
+    # takes proportional steps 2->3->4 without waiting for 3-window confirmation.
     result = bench.simulate(
         "autopilot", bench.PAPER_GPU_PROFILE, bench.TraceSpec(seed=0)
     )
@@ -214,18 +215,14 @@ def test_autopilot_arm_uses_predictive_and_proportional_steps_on_burst() -> None
     assert predictive[0]["action"] == "scale_replicas"
     assert predictive[0]["from"] == 1
     assert predictive[0]["to"] == 2
-    jumps = [
+    fast_path = [
         a
         for a in actions
-        if a["action"] == "scale_replicas"
-        and isinstance(a["to"], int)
-        and isinstance(a["from"], int)
-        and a["to"] - a["from"] > 1
+        if a["action"] == "scale_replicas" and "fast-path" in a["reason"]
     ]
-    assert len(jumps) == 1
-    assert jumps[0]["from"] == 2
-    assert jumps[0]["to"] == 4
-    assert result["metrics"]["time_to_capacity_s"] == 71.0
+    assert [(a["from"], a["to"]) for a in fast_path[:2]] == [(2, 3), (3, 4)]
+    assert all(a["confidence"] == 0.8 for a in fast_path)
+    assert result["metrics"]["time_to_capacity_s"] == 41.0
 
 
 def test_autopilot_arm_does_not_act_within_first_window() -> None:

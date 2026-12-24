@@ -2764,6 +2764,80 @@ class TestProportionalScaling:
         assert actions[0].to_value == 1
 
 
+class TestSevereOverloadFastPath:
+    """One severe TTFT window can bypass the 3-window confirmation only when
+    the queue is also growing and the GPU is already saturated."""
+
+    def _records(
+        self,
+        *,
+        ttfts: list[float] | None = None,
+        queues: list[int] | None = None,
+        gpu: float = 0.95,
+    ) -> list[TelemetryRecord]:
+        ttfts = ttfts or [300, 350, 320, 1200]
+        queues = queues or [2, 3, 4, 10]
+        return [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                request_rate=10.0,
+                queue_depth=queues[i],
+                p95_ttft_ms=ttfts[i],
+                p95_itl_ms=20,
+                gpu_utilization=gpu,
+                kv_cache_utilization=0.5,
+                error_rate=0.001,
+            )
+            for i in range(len(ttfts))
+        ]
+
+    def _plan(self) -> DeploymentPlan:
+        return _build_plan("bf16", "auto").model_copy(
+            update={"gpu_pool_capacity": 64, "max_num_seqs": 16}
+        )
+
+    def test_single_severe_window_scales_immediately(self):
+        telemetry = self._records()
+        analysis = analyze_telemetry(telemetry)
+        assert analysis["queue_depth"]["trend"] == "increasing"
+        actions = decide_actions(self._plan(), telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+        assert actions[0].to_value == 3  # ceil(2 * 1200/800)
+        assert actions[0].confidence == 0.80
+        assert "fast-path" in actions[0].reason
+        assert "bypassing 3-window confirmation" in actions[0].reason
+
+    def test_two_severe_windows_still_take_fast_path(self):
+        telemetry = self._records(
+            ttfts=[300, 350, 320, 1200, 2500],
+            queues=[1, 2, 3, 8, 12],
+        )
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(self._plan(), telemetry, analysis)
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+        assert actions[0].confidence == 0.80
+        assert "for 2 consecutive windows" in actions[0].reason
+        assert "fast-path" in actions[0].reason
+
+    def test_fast_path_requires_saturated_gpu(self):
+        telemetry = self._records(gpu=0.80)
+        analysis = analyze_telemetry(telemetry)
+        assert decide_actions(self._plan(), telemetry, analysis) == []
+
+    def test_fast_path_requires_growing_queue(self):
+        telemetry = self._records(queues=[10, 10, 10, 10])
+        analysis = analyze_telemetry(telemetry)
+        assert analysis["queue_depth"]["trend"] != "increasing"
+        assert decide_actions(self._plan(), telemetry, analysis) == []
+
+    def test_fast_path_requires_severe_slo_ratio(self):
+        telemetry = self._records(ttfts=[300, 350, 320, 900])
+        analysis = analyze_telemetry(telemetry)
+        assert decide_actions(self._plan(), telemetry, analysis) == []
+
+
 class TestPredictiveScaleUp:
     """Forward-looking scale-up: TTFT inside the 80-100% SLO budget band with a
     growing queue suggests scaling before the breach; with no spare GPUs it
