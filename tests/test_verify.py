@@ -63,11 +63,12 @@ class H(BaseHTTPRequestHandler):
             if metrics_style == "vllm":
                 body = (
                     "# TYPE vllm:num_requests_waiting gauge\\n"
-                    "vllm:num_requests_waiting %d\\n"
+                    'vllm:num_requests_waiting{engine="0",model_name="fake"} %d\\n'
                     "# TYPE vllm:num_requests_running gauge\\n"
-                    "vllm:num_requests_running %d\\n"
-                    "# TYPE vllm:gpu_cache_usage_perc gauge\\n"
-                    "vllm:gpu_cache_usage_perc 0.5\\n" % (deferred, processing)
+                    'vllm:num_requests_running{engine="0",model_name="fake"} %d\\n'
+                    "# TYPE vllm:kv_cache_usage_perc gauge\\n"
+                    'vllm:kv_cache_usage_perc{engine="0",model_name="fake"} 0.5\\n'
+                    % (deferred, processing)
                 )
             else:
                 body = (
