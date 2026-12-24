@@ -2804,10 +2804,14 @@ class TestSevereOverloadFastPath:
         actions = decide_actions(self._plan(), telemetry, analysis)
         assert len(actions) == 1
         assert actions[0].action == "scale_replicas"
-        assert actions[0].to_value == 3  # ceil(2 * 1200/800)
+        # Queue [2,3,4,10] is 3.3x its baseline, capped at 2x pressure, so
+        # ceil(2 replicas * 2.0) = 4 rather than latency-only ceil(2*1.5)=3.
+        assert actions[0].to_value == 4
         assert actions[0].confidence == 0.80
         assert "fast-path" in actions[0].reason
         assert "bypassing 3-window confirmation" in actions[0].reason
+        # Queue growth is capped at 2x pressure (baseline 3, latest 10 = 3.3x)
+        assert "queue 2.0x baseline" in actions[0].reason
 
     def test_two_severe_windows_still_take_fast_path(self):
         telemetry = self._records(

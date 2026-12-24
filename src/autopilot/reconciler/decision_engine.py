@@ -196,6 +196,28 @@ def _proportional_scale_up_target(
     return max(plan.replicas + 1, target)
 
 
+def _queue_backlog_ratio(telemetry: list[TelemetryRecord]) -> float:
+    """Queue backlog growth over the recent 3-window baseline, at least 1.0.
+
+    Latency ratio alone underestimates the required capacity during a burst
+    because p95 TTFT reflects both queueing delay and service time; a queue
+    that has multiplied several times over its baseline is direct evidence of
+    overload (the signal KEDA's queue scaler uses). Baseline is clamped to at
+    least 1 so a 0->1 queue does not create an unbounded multiplier.
+    """
+    if len(telemetry) < 2:
+        return 1.0
+    latest = max(0.0, float(telemetry[-1].queue_depth))
+    if latest <= 0:
+        return 1.0
+    prior = telemetry[max(0, len(telemetry) - 4) : -1]
+    baseline = max(
+        1.0,
+        sum(max(0.0, float(r.queue_depth)) for r in prior) / len(prior),
+    )
+    return max(1.0, latest / baseline)
+
+
 def _recent_jump(values: list[float], *, ratio: float) -> bool:
     """Whether the latest window is clearly above the recent 3-window baseline."""
     if len(values) < 2:
@@ -566,9 +588,25 @@ def decide_actions(
                 )
             )
         else:
-            target_replicas = _proportional_scale_up_target(plan, ttft_ratio)
+            # On the severe fast path, latency ratio alone can understate the
+            # needed capacity because p95 TTFT lags a surging backlog (KEDA's
+            # queue scaler reacts to the backlog directly). Use queue growth
+            # over its recent baseline as a second pressure signal, capped at
+            # 2x so a single noisy queue sample cannot force the 4x ceiling.
+            queue_ratio = (
+                min(2.0, _queue_backlog_ratio(telemetry))
+                if severe_fast_path and queue_growing
+                else 1.0
+            )
+            pressure_ratio = max(ttft_ratio, queue_ratio)
+            target_replicas = _proportional_scale_up_target(plan, pressure_ratio)
+            pressure_note = (
+                f"TTFT p95 {ttft_ratio:.1f}x SLO, queue {queue_ratio:.1f}x baseline"
+                if pressure_ratio > ttft_ratio
+                else f"TTFT p95 {ttft_ratio:.1f}x SLO"
+            )
             step_note = (
-                f" (proportional step: TTFT p95 {ttft_ratio:.1f}x SLO -> "
+                f" (proportional step: {pressure_note} -> "
                 f"{target_replicas} replicas)"
                 if target_replicas > plan.replicas + 1
                 else ""
