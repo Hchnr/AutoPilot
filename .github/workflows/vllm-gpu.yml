@@ -1,0 +1,65 @@
+name: vLLM GPU integration
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: HF model id or local path for the real vLLM run
+        default: Qwen/Qwen3-0.6B
+        required: true
+      vllm_binary:
+        description: vLLM binary on the runner PATH
+        default: vllm
+        required: true
+
+jobs:
+  real-vllm:
+    # Requires a self-hosted Linux GPU runner with vLLM installed. Kept out of
+    # pull-request CI so the normal suite stays dependency-free (stub servers)
+    # while CUDA/FP8/multi-GPU paths can still be validated on demand.
+    runs-on: [self-hosted, linux, gpu]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install project and HF downloader
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" huggingface_hub
+      - name: Resolve GPU capabilities and download model
+        env:
+          MODEL: ${{ inputs.model }}
+        run: |
+          if [ -d "$MODEL" ]; then
+            echo "AUTOPILOT_VLLM_MODEL=$MODEL" >> "$GITHUB_ENV"
+          else
+            hf download "$MODEL" --local-dir "$RUNNER_TEMP/vllm-model"
+            echo "AUTOPILOT_VLLM_MODEL=$RUNNER_TEMP/vllm-model" >> "$GITHUB_ENV"
+          fi
+          echo "AUTOPILOT_VLLM_BINARY=${{ inputs.vllm_binary }}" >> "$GITHUB_ENV"
+          python - <<'PY' >> "$GITHUB_ENV"
+          import subprocess
+
+          count = 0
+          min_cc = 0.0
+          try:
+              out = subprocess.check_output(
+                  [
+                      "nvidia-smi",
+                      "--query-gpu=compute_cap",
+                      "--format=csv,noheader",
+                  ],
+                  text=True,
+              )
+              caps = [float(line.strip()) for line in out.splitlines() if line.strip()]
+              count = len(caps)
+              min_cc = min(caps) if caps else 0.0
+          except Exception:
+              pass
+          print(f"AUTOPILOT_VLLM_GPUS={count}")
+          print(f"AUTOPILOT_VLLM_FP8={'1' if count and min_cc >= 8.9 else ''}")
+          PY
+      - name: Run real vLLM integration tests
+        run: python -m pytest tests/test_vllm_integration.py -q
