@@ -1083,6 +1083,23 @@ def decide_actions(
                     confidence=HEADROOM_SCALE_UP_CONFIDENCE,
                 )
             )
+        else:
+            # Mirror the predictive branch's disclosure: a sustained high-GPU
+            # signal with no spare GPU is still an advisory, not a silent no-op.
+            gpus_per_replica = max(
+                plan.tensor_parallel * plan.pipeline_parallel, 1
+            )
+            analysis["predictive_scale_up_blocked"] = {
+                "trigger": "headroom",
+                "latest_ttft_ms": latest_ttft,
+                "ttft_slo_ms": ttft_slo,
+                "queue_trend": queue_trend,
+                "request_rate_rising": request_rate_recent_rising,
+                "gpu_utilization": gpu_utils[-1],
+                "replicas": plan.replicas,
+                "gpus_per_replica": gpus_per_replica,
+                "next_total_gpus": (plan.replicas + 1) * gpus_per_replica,
+            }
     _tag("predictive")
 
     # "KV high but no automated relief" must be judged only after the candidate
