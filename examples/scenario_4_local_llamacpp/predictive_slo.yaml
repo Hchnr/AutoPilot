@@ -1,0 +1,24 @@
+# Experiment SLO for the predictive scale-up check (see
+# scripts/predictive_scale_up_experiment.py and README "Predictive scale-up
+# from sampled queue depth").
+#
+# This is NOT the scenario's serving SLO (slo.yaml, p95_itl_ms: 60). The p95
+# TTFT budget was calibrated from a separate 5-minute probe at concurrency 32
+# on an Apple M4 with Qwen2.5-0.5B q4_k_m (pooled p95 TTFT 1515.81ms over 896
+# requests, mean queue depth 5.21); 1750ms puts that calibration point at 87%
+# of budget so the 3-window ramp ends inside the (0.8*SLO, SLO] predictive
+# band. The ITL budget is widened to 2000ms so the run isolates the
+# latency-budget signal (real p95 ITL at concurrency 32 is ~625ms; the
+# scenario SLO of 60ms would instead trigger the reactive ITL branch first).
+objective:
+  primary: minimize_hourly_cost
+  secondary: maximize_goodput
+
+constraints:
+  p95_ttft_ms: 1750
+  p95_itl_ms: 2000
+  p99_e2e_ms: 30000
+  minimum_quality_retention: 0.95
+  minimum_capacity_headroom: 0.1
+  maximum_gpu_count: 2
+  minimum_replicas: 1
