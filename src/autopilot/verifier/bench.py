@@ -261,7 +261,10 @@ def scrape_metrics(base_url: str, timeout: float = 5.0) -> dict[str, float] | No
     - ``requests_processing`` → in-flight requests
     - ``kv_cache_usage`` / ``kv_cache_usage_ratio`` → KV cache utilization
 
-    Anything unknown is ignored; missing fields simply stay absent.
+    vLLM exports the same Prometheus gauges with ``{engine=...,model_name=...}``
+    labels (e.g. ``vllm:num_requests_waiting{...} 0.0``); labels are stripped
+    before suffix matching. Anything unknown is ignored; missing fields simply
+    stay absent.
     """
     wanted = {
         # llama.cpp names
@@ -288,7 +291,9 @@ def scrape_metrics(base_url: str, timeout: float = 5.0) -> dict[str, float] | No
         parts = line.rsplit(" ", 1)
         if len(parts) != 2:
             continue
-        name = parts[0].strip()
+        # Prometheus labels live after the metric name; strip them so both
+        # llama.cpp's unlabeled gauges and vLLM's labeled gauges match.
+        name = parts[0].strip().split("{", 1)[0].strip()
         for candidate, key in wanted.items():
             # Builds prefix the gauge with "llamacpp:" or "llama_"; older
             # builds used the bare name. Match the suffix, not the prefix.

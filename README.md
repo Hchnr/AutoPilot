@@ -144,8 +144,15 @@ Scope and disclosures:
   `int8`/`int4` precision flags, disable-feature switches and local GPU pool
   placement are disclosed as unverified assumptions. Multi-replica vLLM runs
   launch N separate `vllm serve` processes on the same host.
-- The adapter tests use a stub server; a real vLLM GPU end-to-end run is not
-  part of CI.
+- A real local end-to-end run was completed on Apple Silicon (M4, 16 GB) with
+  the vLLM Metal plugin (`vllm-metal` wheels for vLLM 0.35.0) and
+  `Qwen/Qwen3-0.6B`: `verify` launched `vllm serve` through the adapter mapping,
+  streamed 8 requests at concurrency 2, parsed the labeled `/metrics` gauges,
+  emitted reconcile-compatible telemetry, and passed a local SLO (p95 TTFT 1500
+  ms / p95 ITL 50 ms; measured p50/p95 TTFT 48/373 ms, p50/p95 ITL 14/18 ms,
+  103 tok/s, 0 errors). That run also exposed and fixed Prometheus label
+  stripping for vLLM gauges. CI still uses stub servers; FP8, CUDA and
+  multi-GPU paths remain unverified locally.
 - **Multi-replica plans are verified as written**: `replicas: N` launches N
   `llama-server` processes on `--port .. --port+N-1` and spreads requests
   round-robin across them. The disclosure notes that all replicas share this
