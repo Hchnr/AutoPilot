@@ -72,7 +72,7 @@ Metrics (every arm, defined in the script):
 | keda | 0.0 ± 0.0 | 0.8% ± 0.6% | 418 ± 115 | 9 ± 1 | 0.0 ± 0.0 | 326 ± 13 |
 | llm-d | 34.4 ± 27.3 | 2.8% ± 1.0% | 1357 ± 283 | 15 ± 1 | 4.6 ± 0.8 | 236 ± 2 |
 | dynamo | 0.0 ± 0.0 | 0.1% ± 0.0% | 239 ± 15 | 7 ± 0 | 1.8 ± 1.8 | 328 ± 4 |
-| autopilot | 0.0 ± 0.0 | 0.05% ± 0.02% | 295 ± 14 | 8 ± 0 | 1.8 ± 1.0 | 318 ± 3 |
+| autopilot | 0.0 ± 0.0 | 0.05% ± 0.02% | 299 ± 19 | 8 ± 0 | 1.8 ± 1.0 | 317 ± 3 |
 
 `local-m4-5min` (measured M4 profile, 0.4 → 1.2 → 0.4 QPS, 20s cold start):
 
@@ -81,21 +81,21 @@ Metrics (every arm, defined in the script):
 | keda | 24.5 ± 6.0 | 26.3% ± 4.9% | 15659 ± 3031 | 94 ± 0 | 0.2 ± 0.4 | 3068 ± 101 |
 | llm-d | 18.9 ± 18.9 | 4.6% ± 4.7% | 1645 ± 764 | 50 ± 24 | 1.2 ± 0.4 | 3239 ± 308 |
 | dynamo | 8.6 ± 10.5 | 8.7% ± 7.0% | 3262 ± 1989 | 60 ± 20 | 2.8 ± 1.5 | 3229 ± 339 |
-| autopilot | 4.2 ± 8.4 | 2.2% ± 1.4% | 1239 ± 487 | 38 ± 16 | 0.6 ± 0.8 | 3567 ± 199 |
+| autopilot | 8.4 ± 10.3 | 2.4% ± 1.2% | 1274 ± 458 | 41 ± 14 | 0.4 ± 0.5 | 3428 ± 190 |
 
 Before the cadence change (300s window, 3-window cooldown, old busy-slot
 utilization proxy) the AutoPilot arm scored 86.5% violations / `n/a`
 time-to-capacity on `paper-5min`, 91.0% / 336899ms p95 on `slow-ramp-30min`,
 and 83.2% on `local-m4-5min`.
 
-## Proportional step, predictive scale-up (load/headroom corroboration) and severe-overload fast path (5 seeds)
+## Proportional step, predictive scale-up (load/headroom corroboration), severe-overload fast path and latest-window headroom guard (5 seeds)
 
 The previous fixed `+1` step and dormant predictor were replaced by:
 
 - **Proportional scale-up** — `target = max(current + 1, ceil(current × min(4, max(1, p95 / SLO))))`, capped by `maximum_gpu_count` / pool capacity; ITL violations use the ITL SLO. Scale-down uses `min(current - 1, max(minimum, ceil(current × util / 25%)))` so low load collapses capacity in proportion rather than one replica per 5 windows.
 - **Predictive scale-up** — in addition to the existing 80–100% TTFT band + growing queue, the branch now also fires when the latest window is a clear jump over the recent 3-window baseline in TTFT (≥1.25×) corroborated by either queue depth (≥1.15×) or request rate (≥1.25×). This lets it react to a sudden ramp whose half-vs-half trend is still `stable`, including a fast ramp where p95 TTFT reaches the SLO edge before any queue backlog is exported (observed on `local-m4`: TTFT 97% of budget, request rate 1.8× baseline, queue still 0). A predictive action is always `current + 1` at confidence 0.65 (both in the pre-breach band and on a single mild breach with load evidence).
 - **Quiet idle reclaim** — when the latest 5 windows are all below 40% GPU utilization with `queue_depth == 0` (and no active violation), scale down one replica even if utilization never crossed the stricter 25% low-utilization threshold. This reclaims capacity after an early over-scale without the oscillations a blanket 50% threshold caused on `slow-ramp`.
-- **Sustained GPU headroom protection** — when the latest 3 windows *average* ≥70% GPU utilization while TTFT and ITL are still inside SLO, add one replica at confidence 0.60 (bounded by GPU pool/budget; no pool changes from this signal). Averaging avoids a single noisy dip postponing the first scale-up on a slow ramp; without this branch the controller waits until TTFT enters the 80% band or violates, leaving avoidable queuing latency on the table. This is the HPA-style utilization target that competitors use. It does not fire when latency is already violated (the reactive paths handle that) or when the plan is beyond capacity.
+- **Sustained GPU headroom protection** — when the latest 3 windows *average* ≥70% GPU utilization while TTFT and ITL are still inside SLO, add one replica at confidence 0.60 (bounded by GPU pool/budget; no pool changes from this signal). At one replica, averaging avoids a single noisy dip postponing the first scale-up on a slow ramp; once beyond one replica, chaining another headroom step additionally requires the newest window itself ≥70% (otherwise a stale 3-window average during scale-up startup over-scales — this guard cut M4 cost 3567 → 3428/1k without giving back the latency lead). Without this branch the controller waits until TTFT enters the 80% band or violates, leaving avoidable queuing latency on the table. This is the HPA-style utilization target that competitors use. It does not fire when latency is already violated (the reactive paths handle that) or when the plan is beyond capacity.
 - **Severe-overload fast path** — when a TTFT violation is already severe (p95 ≥ 1.25× SLO) AND the latest GPU utilization is ≥ 90%, one or two violating windows can bypass the 3-window confirmation and use the same proportional target (confidence 0.80 vs 0.87 for the confirmed path). Queue growth is not required because it can lag a fast ramp (the first severe window on `local-m4` had queue 0 while GPU was 98% and p95 was 3.6× SLO); requiring severe latency plus GPU saturation still keeps a one-off latency outlier from firing, and cooldown / 4× / GPU caps still apply. When the queue *is* growing on this path, the target uses `max(TTFT ratio, min(2.0, queue / recent-baseline))` so a surging backlog (KEDA's direct signal) is not hidden by a slow-moving latency ratio; the 2× cap prevents a small-baseline queue sample from hitting the 4× ceiling.
 
 Ablation on the same seeds (all figures mean ± population std; `reactive` = proportional without the predictive branch, `combined` = proportional + predictive):
@@ -110,7 +110,8 @@ Ablation on the same seeds (all figures mean ± population std; `reactive` = pro
 | `paper-5min` + queue-backlog fast-path target (previous) | 41.0 ± 0.0 | 41.6% ± 4.9% | 23677 ± 5399 | 0.0 ± 0.0 | 286 ± 6 | 80.0 | 1.8 |
 | `paper-5min` + mild-breach predictive (previous) | 41.0 ± 0.0 | 37.9% ± 2.7% | 20730 ± 3446 | 0.0 ± 0.0 | 290 ± 4 | 80.0 | 2.0 |
 | `paper-5min` + sustained-GPU headroom (previous) | 35.0 ± 7.3 | 34.4% ± 4.4% | 17661 ± 3908 | 0.0 ± 0.0 | 294 ± 5 | 74.0 | 2.4 |
-| `paper-5min` + averaged-GPU headroom (current) | 20.0 ± 7.3 | 24.1% ± 4.5% | 8705 ± 1956 | 0.0 ± 0.0 | 306 ± 5 | 55.8 | 3.0 |
+| `paper-5min` + averaged-GPU headroom (previous) | 20.0 ± 7.3 | 24.1% ± 4.5% | 8705 ± 1956 | 0.0 ± 0.0 | 306 ± 5 | 55.8 | 3.0 |
+| `paper-5min` + latest-window headroom guard (current) | 20.0 ± 7.3 | 24.1% ± 4.5% | 8705 ± 1956 | 0.0 ± 0.0 | 305 ± 5 | 55.8 | 3.0 |
 | `slow-ramp-30min` fixed `+1` (previous) | 0.0 ± 0.0 | 2.1% ± 1.5% | 706 ± 290 | 0.2 ± 0.4 | 301 ± 33 | — | — |
 | `slow-ramp-30min` proportional, reactive | 0.0 ± 0.0 | 2.5% ± 1.1% | 661 ± 187 | 0.2 ± 0.4 | 320 ± 4 | 73.5 | 1.6 |
 | `slow-ramp-30min` proportional + predictive | 0.0 ± 0.0 | 1.8% ± 1.6% | 626 ± 202 | 0.2 ± 0.4 | 302 ± 21 | 53.1 | 2.0 |
@@ -118,7 +119,8 @@ Ablation on the same seeds (all figures mean ± population std; `reactive` = pro
 | `slow-ramp-30min` + request-rate predictive + relaxed fast path (previous) | 0.0 ± 0.0 | 0.9% ± 1.1% | 563 ± 110 | 0.2 ± 0.4 | 286 ± 31 | 32.4 | 2.2 |
 | `slow-ramp-30min` + mild-breach predictive (previous) | 0.0 ± 0.0 | 0.9% ± 1.1% | 517 ± 127 | 0.2 ± 0.4 | 298 ± 19 | 32.4 | 2.4 |
 | `slow-ramp-30min` + sustained-GPU headroom (previous) | 0.0 ± 0.0 | 0.1% ± 0.0% | 342 ± 34 | 1.0 ± 0.9 | 305 ± 9 | 0.0 | 3.4 |
-| `slow-ramp-30min` + averaged-GPU headroom (current) | 0.0 ± 0.0 | 0.05% ± 0.02% | 295 ± 14 | 1.8 ± 1.0 | 318 ± 3 | 0.0 | 4.0 |
+| `slow-ramp-30min` + averaged-GPU headroom (previous) | 0.0 ± 0.0 | 0.05% ± 0.02% | 295 ± 14 | 1.8 ± 1.0 | 318 ± 3 | 0.0 | 4.0 |
+| `slow-ramp-30min` + latest-window headroom guard (current) | 0.0 ± 0.0 | 0.05% ± 0.02% | 299 ± 19 | 1.8 ± 1.0 | 317 ± 3 | 0.0 | 4.0 |
 | `local-m4-5min` fixed `+1` (previous) | 60.0 ± 48.9 | 32.1% ± 12.9% | 19374 ± 11729 | 0.0 ± 0.0 | 2792 ± 198 | — | — |
 | `local-m4-5min` proportional (predictor did not fire) | 16.8 ± 12.7 | 23.6% ± 14.1% | 17888 ± 11485 | 0.0 ± 0.0 | 3267 ± 512 | 52.0 | 1.0 |
 | `local-m4-5min` + severe fast path (previous iteration) | 4.8 ± 2.4 | 15.5% ± 7.6% | 9555 ± 5222 | 0.0 ± 0.0 | 3406 ± 425 | 38.2 | 1.2 |
@@ -126,14 +128,15 @@ Ablation on the same seeds (all figures mean ± population std; `reactive` = pro
 | `local-m4-5min` + mild-breach predictive (previous) | 8.4 ± 10.3 | 4.8% ± 4.3% | 1719 ± 789 | 0.0 ± 0.0 | 3540 ± 465 | 17.4 | 2.2 |
 | `local-m4-5min` + sustained-GPU headroom (previous) | 4.2 ± 8.4 | 2.2% ± 1.2% | 1232 ± 484 | 0.0 ± 0.0 | 3605 ± 432 | 13.2 | 2.2 |
 | `local-m4-5min` + quiet idle reclaim (previous) | 4.2 ± 8.4 | 2.3% ± 1.2% | 1281 ± 464 | 0.4 ± 0.5 | 3461 ± 179 | 13.2 | 2.2 |
-| `local-m4-5min` + averaged-GPU headroom (current) | 4.2 ± 8.4 | 2.2% ± 1.4% | 1239 ± 487 | 0.6 ± 0.8 | 3567 ± 199 | 9.2 | 2.6 |
+| `local-m4-5min` + averaged-GPU headroom (previous) | 4.2 ± 8.4 | 2.2% ± 1.4% | 1239 ± 487 | 0.6 ± 0.8 | 3567 ± 199 | 9.2 | 2.6 |
+| `local-m4-5min` + latest-window headroom guard (current) | 8.4 ± 10.3 | 2.4% ± 1.2% | 1274 ± 458 | 0.4 ± 0.5 | 3428 ± 190 | 13.4 | 2.4 |
 
 What the numbers say:
 
 - **Averaging the GPU-headroom window removes the single-dip blind spot**: on `paper-5min` the first 3 windows average 73% GPU even though the middle window dips to 67%; previously that dip postponed the first scale-up by 90s. Time-to-capacity falls 35.0 → **20.0 ± 7.3s**, violations 34.4% → **24.1% ± 4.5%**, and p95 TTFT 17661 → **8705 ± 1956ms** (less than half of the best reference, KEDA 22212ms). Cost rises 294 → **306 ± 5/1k** (about 6.6% above the best reference 287, disclosed).
-- **Slow ramp gets closer to Dynamo's forecast**: violations halve again 0.1% → **0.05% ± 0.02%**, p95 TTFT falls 342 → **295 ± 14ms** (Dynamo 239ms, KEDA 418ms), cost rises 305 → **318 ± 3/1k** (still below KEDA 326 and Dynamo 328, above llm-d 236), with 1.8 oscillations (same as Dynamo 1.8, better than llm-d 4.6).
-- **Local-M4 stays best on latency**: time-to-capacity 4.2s, violations **2.2% ± 1.4%** (vs llm-d 4.6%, Dynamo 8.7%, KEDA 26.3%), p95 TTFT **1239 ± 487ms** (vs llm-d 1645ms); cost 3567 ± 199/1k (highest, ~10% above llm-d 3239), 0.6 oscillations, capacity gap 9.2s.
-- **Honest ranking**: AutoPilot now wins time-to-capacity, violation rate and p95 TTFT on every preset except Dynamo's lower 239ms `slow-ramp` p95 (and Dynamo's tied violation rate). The price is cost: 306 vs 278–287 on paper, 318 vs llm-d 236 on slow ramp (still under KEDA/Dynamo), and 3567 highest on M4. `llm-d` remains the cost leader on paper/slow, while Dynamo remains the tightest slow-ramp tail. Those trade-offs are visible rather than hidden.
+- **Slow ramp gets closer to Dynamo's forecast**: violations halve again 0.1% → **0.05% ± 0.02%**, p95 TTFT falls 342 → **299 ± 19ms** (Dynamo 239ms, KEDA 418ms), cost 317 ± 3/1k (still below KEDA 326 and Dynamo 328, above llm-d 236), with 1.8 oscillations (same as Dynamo 1.8, better than llm-d 4.6).
+- **Latest-window headroom guard trims M4 over-scaling with negligible latency cost**: requiring the newest window itself ≥70% before chaining a headroom step beyond one replica stops stale-average chaining while a scale-up is still starting. M4 cost falls 3567 → **3428 ± 190/1k** (still highest, now ~5.8% above llm-d 3239), capacity gap 9.2 → 13.4s, oscillations 0.6 → 0.4; time-to-capacity 4.2 → **8.4s** (still best vs Dynamo 8.6s, llm-d 18.9s, KEDA 24.5s), violations **2.4% ± 1.2%** (still best vs llm-d 4.6%), p95 TTFT **1274 ± 458ms** (still best vs llm-d 1645ms). Paper is unchanged; slow-ramp p95 moves 295 → 299ms with cost 317.
+- **Honest ranking**: AutoPilot now wins time-to-capacity, violation rate and p95 TTFT on every preset except Dynamo's lower 239ms `slow-ramp` p95 (and Dynamo's tied violation rate). The price is cost: 306 vs 278–287 on paper, 317 vs llm-d 236 on slow ramp (still under KEDA/Dynamo), and 3428 highest on M4 (~5.8% above llm-d). `llm-d` remains the cost leader on paper/slow, while Dynamo remains the tightest slow-ramp tail. Those trade-offs are visible rather than hidden.
 
 ### Old vs new version at a glance
 
@@ -143,7 +146,7 @@ What the numbers say:
 | Scale-down step | always `replicas - 1` | `min(current - 1, max(minimum, ceil(current × util / 25%)))`, so sustained low load collapses capacity proportionally |
 | Predictive branch | existed but required the half-vs-half trend to be `increasing`; short bursts often looked `stable`, so it rarely fired | also fires on a recent TTFT jump (≥1.25×) corroborated by queue growth (≥1.15×) or request-rate jump (≥1.25×), including a single mild breach (<1.25× SLO) with load evidence; plus a sustained-GPU headroom branch (3 windows ≥70% GPU, below SLO, confidence 0.60) |
 | Action reason | only SLO violation streak | adds `proportional step: TTFT p95 7.3x SLO -> 8 replicas`, `rising request rate` for the predictor, and a `fast-path ... bypassing 3-window confirmation` note when the severe-overload path fires |
-| `paper-5min` result | time→cap 77.0s, 69.4% violations, p95 42113ms, 252 replica-s/1k | time→cap 20.0s, 24.1% violations, p95 8705ms, 306 replica-s/1k (current) |
+| `paper-5min` result | time→cap 77.0s, 69.4% violations, p95 42113ms, 252 replica-s/1k | time→cap 20.0s, 24.1% violations, p95 8705ms, 305 replica-s/1k (current) |
 | Unchanged safeguards | 3-window scale-up confirmation, 5-window scale-down, cooldown, GPU limit, KV/headroom guards | same |
 
 ### When each mode applies
@@ -190,24 +193,25 @@ The minimal acceptance bar was: under a shared trace, at least one dimension
 must show a statistically meaningful advantage over the references, and any
 dimension where AutoPilot loses must be disclosed honestly.
 
-**AutoPilot now leads every latency dimension across the three presets; the
-honest remaining trade-off is cost.** On `paper-5min`: time-to-capacity
-20.0 ± 7.3s (vs KEDA 41.5s, Dynamo 44.5s, llm-d 47.5s), violations
-24.1% ± 4.5% (vs KEDA 37.7%, Dynamo 37.8%, llm-d 45.5%), p95 TTFT
-8705 ± 1956ms (best; next best Dynamo 19455ms), at 306 ± 5 replica-s/1k
-(about 6.6% above the best reference 287). On `slow-ramp-30min`: 0s
-time-to-capacity, 0.05% violations and 295ms p95 TTFT (Dynamo 239ms remains
-lower on tail, KEDA 418ms higher), cost 318/1k (second to llm-d 236, below
+**AutoPilot now leads every latency dimension across the three presets and has
+started closing the cost gap; cost remains the honest remaining trade-off.**
+On `paper-5min`: time-to-capacity 20.0 ± 7.3s (vs KEDA 41.5s, Dynamo 44.5s,
+llm-d 47.5s), violations 24.1% ± 4.5% (vs KEDA 37.7%, Dynamo 37.8%, llm-d
+45.5%), p95 TTFT 8705 ± 1956ms (best; next best Dynamo 19455ms), at 305 ± 5
+replica-s/1k (about 6.3% above the best reference 287). On `slow-ramp-30min`:
+0s time-to-capacity, 0.05% violations and 299ms p95 TTFT (Dynamo 239ms remains
+lower on tail, KEDA 418ms higher), cost 317/1k (second to llm-d 236, below
 KEDA/Dynamo 326–328), with 1.8 oscillations (same as Dynamo, better than
-llm-d). On `local-m4-5min`: 4.2s time-to-capacity, 2.2% violations and 1239ms
-p95 TTFT (best on all three), cost 3567/1k (highest, ~10% above llm-d 3239),
-capacity gap 9.2s.
+llm-d). On `local-m4-5min`: 8.4s time-to-capacity (best; Dynamo 8.6s), 2.4%
+violations and 1274ms p95 TTFT (best on both), cost 3428/1k (highest, now
+~5.8% above llm-d 3239), capacity gap 13.4s.
 
-The remaining honest gap is cost: earlier averaged-utilization headroom buys
-best-in-class burst/slow-ramp/M4 latency but adds a few percent on paper and
-leaves M4 the most expensive arm. `llm-d` stays the paper/slow cost leader and
-Dynamo the tightest slow-ramp tail; a future iteration can target cost without
-giving back the latency lead or reintroducing scale-down oscillations.
+The remaining honest gap is cost: averaged-utilization headroom plus the
+latest-window guard buys best-in-class burst/slow-ramp/M4 latency at a small
+cost premium on paper and the M4 arm. `llm-d` stays the paper/slow cost leader
+and Dynamo the tightest slow-ramp tail; further cost iterations should target
+scale-down timing without giving back the latency lead or reintroducing
+oscillations.
 
 ## Live-cluster results
 
@@ -267,7 +271,9 @@ from this repository alone and are never mixed with simulator output.
   in the 80–100% band or on a single mild breach (<1.25× SLO), corroborated by
   queue or request-rate growth; a sustained-GPU headroom branch adds
   `current + 1` at confidence 0.60 after a 3-window average at ≥70% GPU while
-  latency is inside SLO. The severe-overload fast path requires p95 ≥1.25× SLO and
+  latency is inside SLO (beyond the first replica, the newest window also has
+  to be ≥70% so stale-average telemetry during startup does not chain
+  over-scaling). The severe-overload fast path requires p95 ≥1.25× SLO and
   GPU ≥90%, and all paths obey cooldown and the 4×/GPU caps.
 - CLI defaults for `reconcile` remain 300s / 3 windows so existing 5-minute
   telemetry fixtures keep their meaning; the fast 15s / 1 cadence is opt-in via
