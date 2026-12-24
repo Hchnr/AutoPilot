@@ -311,21 +311,22 @@ cooldown; references use their documented 15s poll):
 | keda | 41.5 ± 0.0 | 37.7% ± 13.1% | 22212 ± 9650 | 0.0 ± 0.0 | 287 ± 10 |
 | llm-d | 47.5 ± 7.3 | 45.5% ± 5.1% | 26771 ± 4553 | 0.4 ± 0.5 | 278 ± 4 |
 | dynamo | 44.5 ± 11.2 | 37.8% ± 15.8% | 19455 ± 10745 | 0.0 ± 0.0 | 285 ± 13 |
-| autopilot | 41.0 ± 0.0 | 41.6% ± 4.9% | 23677 ± 5399 | 0.0 ± 0.0 | 286 ± 6 |
+| autopilot | 41.0 ± 0.0 | 37.9% ± 2.7% | 20730 ± 3446 | 0.0 ± 0.0 | 290 ± 4 |
 
 **Verdict after cadence + proportional/predictive + severe fast-path changes:**
 shortening observation windows to 15s and cooldown to 1 window closes the
-long-ramp gap (violations 91.0% → 0.9%, p95 TTFT 336899ms → 563ms on
+long-ramp gap (violations 91.0% → 0.9%, p95 TTFT 336899ms → 517ms on
 `slow-ramp-30min`). Proportional steps (`ceil(replicas × p95/SLO)`, capped at
 4× and by the GPU budget) cut time-to-capacity; predictive pre-scaling in the
-80–100% TTFT band now also fires on a TTFT jump corroborated by request rate
-(catching fast ramps before any queue backlog is exported); and the
+80–100% TTFT band also fires on a TTFT jump corroborated by queue or request
+rate, including a single mild breach (<1.25× SLO) with load evidence; and the
 severe-overload fast path (p95 ≥1.25× SLO + GPU ≥90%, confidence 0.80) bypasses
-the 3-window confirmation, bringing `paper-5min` to **41.0s time-to-capacity /
-41.6% violations / p95 23677ms** and `local-m4-5min` to 7.1% violations /
-p95 4140ms (from 15.5% / 9555ms). Remaining honest gaps: burst violation rate
-still trails the best reference (41.6% vs 37.7%), and M4 latency/cost still
-trail (p95 4140ms vs llm-d 1645ms; cost 3530 vs 3068–3239 replica-s/1k); see
+the 3-window confirmation. `paper-5min` is now **41.0s time-to-capacity /
+37.9% violations / p95 20730ms** (best p95 among the arms; violations tied with
+KEDA/Dynamo within one std), and `local-m4-5min` is 4.8% violations /
+p95 1719ms (near llm-d's 4.6% / 1645ms). Remaining honest gaps: a small cost
+premium (290 vs 278–287 replica-s/1k on paper; M4 3540 vs 3068–3239, highest
+arm) and smooth-ramp tail slightly behind KEDA/Dynamo; see
 [docs/benchmark.md](docs/benchmark.md) for the ablation table, all presets and
 the full verdict. Reproduce:
 
@@ -507,7 +508,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1199 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1200 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):

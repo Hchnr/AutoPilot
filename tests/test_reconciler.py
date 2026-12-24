@@ -2844,7 +2844,16 @@ class TestSevereOverloadFastPath:
     def test_fast_path_requires_severe_slo_ratio(self):
         telemetry = self._records(ttfts=[300, 350, 320, 900])
         analysis = analyze_telemetry(telemetry)
-        assert decide_actions(self._plan(), telemetry, analysis) == []
+        actions = decide_actions(self._plan(), telemetry, analysis)
+        # 900/800 = 1.125x is a single mild breach: not severe enough for the
+        # fast path, but the load-corroborated predictor still adds one replica
+        # at lower confidence instead of waiting for 3-window confirmation.
+        assert not any("fast-path" in a.reason for a in actions)
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+        assert actions[0].to_value == 3
+        assert actions[0].confidence == 0.65
+        assert "mild breach" in actions[0].reason
 
 
 class TestPredictiveScaleUp:
@@ -2947,6 +2956,29 @@ class TestPredictiveScaleUp:
         analysis = analyze_telemetry(telemetry)
         actions = decide_actions(current_plan, telemetry, analysis)
         assert not any("Predictive" in a.reason for a in actions)
+
+    def test_predictive_scale_up_requires_load_evidence_on_mild_breach(
+        self, current_plan
+    ):
+        """A single mild breach with flat queue and request rate is not enough
+        evidence to add capacity; it waits for confirmation instead."""
+        ttfts = [300, 300, 300, 520, 900]  # 900/800 = 1.125x SLO
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                request_rate=10.0,
+                queue_depth=0,
+                p95_ttft_ms=ttfts[i],
+                p95_itl_ms=30,
+                gpu_utilization=0.75,
+                kv_cache_utilization=0.5,
+                error_rate=0.001,
+            )
+            for i in range(len(ttfts))
+        ]
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert actions == []
 
     def test_predictive_scale_up_blocked_by_pool_capacity_discloses(self):
         # tp=4, replicas=2: one more replica needs 12 GPUs but the pool only

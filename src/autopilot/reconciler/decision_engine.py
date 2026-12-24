@@ -926,9 +926,20 @@ def decide_actions(
     # keeps growing, emit a low-confidence scale-up suggestion, moving the
     # action ahead of the violation.
     latest_ttft = telemetry[-1].p95_ttft_ms
+    latest_ttft_ratio = latest_ttft / ttft_slo if ttft_slo > 0 else 1.0
     ttft_approaching = _above_ratio_threshold(
         latest_ttft, PREDICTIVE_SCALE_UP_TRIGGER_RATIO * ttft_slo
     ) and not _exceeds_latency_slo(latest_ttft, ttft_slo)
+    # A single mild breach (below the severe fast-path ratio) with GPU not
+    # saturated is often just noise on a fast ramp; waiting two more windows
+    # for the 3-window confirmation can leave one replica serving the peak.
+    # Let the predictor act on it when load evidence corroborates the rise;
+    # mild here means the trailing streak is exactly 1 and the ratio stayed
+    # below the severe threshold (a severe breach already takes the fast path).
+    mild_breach = (
+        ttft_violations == 1
+        and latest_ttft_ratio < SEVERE_TTFT_FAST_PATH_RATIO
+    )
     ttft_recent_rising = _recent_jump(
         [r.p95_ttft_ms for r in telemetry], ratio=1.25
     )
@@ -958,9 +969,9 @@ def decide_actions(
     else:
         predictive_basis = "rising request rate"
     if (
-        ttft_violations == 0
+        (ttft_violations == 0 or mild_breach)
         and itl_violations == 0
-        and ttft_approaching
+        and (ttft_approaching or mild_breach)
         and predictive_evidence
         and not analysis.get("load_beyond_plan")
         and len(telemetry) >= 2
@@ -979,7 +990,11 @@ def decide_actions(
                     reason=(
                         f"Predictive: TTFT p95 {_format_percent(latest_ttft / ttft_slo)} of "
                         f"the {ttft_slo:.0f}ms budget with {predictive_basis} — "
-                        "scaling up before the SLO is breached"
+                        + (
+                            "scaling up before the mild breach worsens"
+                            if mild_breach
+                            else "scaling up before the SLO is breached"
+                        )
                     ),
                     confidence=0.65,
                 )
