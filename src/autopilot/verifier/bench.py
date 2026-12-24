@@ -37,9 +37,19 @@ class RequestSample:
 
 
 @dataclass
+class MetricsSample:
+    """One /metrics scrape taken while the load was running."""
+
+    offset_s: float
+    queue_depth: int = 0  # sum of queued requests across replicas
+    kv_cache_usage: float | None = None
+
+
+@dataclass
 class BenchResult:
     samples: list[RequestSample]
     wall_seconds: float
+    metrics_samples: list[MetricsSample] = field(default_factory=list)
 
     @property
     def successful(self) -> list[RequestSample]:
@@ -127,28 +137,35 @@ def _post_stream(url: str, payload: dict, timeout: float) -> RequestSample:
 def run_benchmark(
     base_url: str | list[str],
     *,
-    prompt: str,
+    prompt: str | list[str],
     max_tokens: int,
     requests: int,
     concurrency: int,
     timeout: float = 300.0,
+    metrics_interval: float = 5.0,
 ) -> BenchResult:
     """Fire ``requests`` streaming completions, ``concurrency`` at a time.
 
     ``base_url`` may be a list of replica base URLs; requests are spread
     round-robin across them (one connection per request, no client-side
-    stickiness).
+    stickiness). ``prompt`` may be a list of prompts, handed out round-robin
+    — varying the prompt start defeats llama.cpp's prefix cache, which
+    otherwise turns every request after the first into a near-zero-prefill
+    measurement.
+
+    While the load runs, ``/metrics`` is scraped every ``metrics_interval``
+    seconds (llama.cpp exposes ``requests_deferred`` — the queue depth — but
+    no latency percentiles, so this is the only way telemetry can carry a
+    queue signal instead of a hardcoded zero).
     """
     if requests < 1 or concurrency < 1:
         raise BenchError("requests and concurrency must be >= 1")
     base_urls = [base_url] if isinstance(base_url, str) else list(base_url)
     if not base_urls:
         raise BenchError("at least one base_url is required")
-    payload = {
-        "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": max_tokens,
-        "stream": True,
-    }
+    prompts = [prompt] if isinstance(prompt, str) else list(prompt)
+    if not prompts:
+        raise BenchError("at least one prompt is required")
     samples: list[RequestSample] = []
     lock = threading.Lock()
     queue = list(range(requests))
@@ -160,9 +177,15 @@ def run_benchmark(
             with lock:
                 if not queue:
                     return
-                queue.pop()
+                index = queue.pop()
                 url = f"{base_urls[next_replica % len(base_urls)]}/v1/chat/completions"
                 next_replica += 1
+                text = prompts[index % len(prompts)]
+            payload = {
+                "messages": [{"role": "user", "content": text}],
+                "max_tokens": max_tokens,
+                "stream": True,
+            }
             start_offset = time.monotonic() - start
             sample = _post_stream(url, payload, timeout)
             sample.start_offset_s = start_offset
@@ -171,13 +194,92 @@ def run_benchmark(
                 samples.append(sample)
 
     start = time.monotonic()
+    metrics_samples: list[MetricsSample] = []
+    stop_sampler = threading.Event()
+
+    def sampler() -> None:
+        while not stop_sampler.is_set():
+            offset = time.monotonic() - start
+            queue_depth = 0
+            kv_values: list[float] = []
+            responded = False
+            for base in base_urls:
+                metrics = scrape_metrics(base, timeout=2.0)
+                if metrics is None:
+                    continue
+                responded = True
+                queue_depth += int(round(metrics.get("requests_deferred", 0.0)))
+                if "kv_cache_usage" in metrics:
+                    kv_values.append(metrics["kv_cache_usage"])
+            if responded:
+                metrics_samples.append(
+                    MetricsSample(
+                        offset_s=offset,
+                        queue_depth=queue_depth,
+                        kv_cache_usage=(
+                            sum(kv_values) / len(kv_values) if kv_values else None
+                        ),
+                    )
+                )
+            stop_sampler.wait(metrics_interval)
+
+    sampler_thread = threading.Thread(target=sampler, daemon=True)
+    sampler_thread.start()
     threads = [threading.Thread(target=worker) for _ in range(concurrency)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
+    stop_sampler.set()
+    sampler_thread.join(timeout=5.0)
     wall = time.monotonic() - start
-    return BenchResult(samples=samples, wall_seconds=wall)
+    return BenchResult(samples=samples, wall_seconds=wall, metrics_samples=metrics_samples)
+
+
+def scrape_metrics(base_url: str, timeout: float = 5.0) -> dict[str, float] | None:
+    """Parse the llama-server ``/metrics`` fields verification understands.
+
+    Returns None when the endpoint cannot be reached so callers can tell
+    "no response" from "responded without the field". Recognized metric names
+    (prefix varies across llama.cpp builds: ``llamacpp:``, ``llama_``, bare):
+
+    - ``requests_deferred`` → queue depths (requests waiting for a slot)
+    - ``requests_processing`` → in-flight requests
+    - ``kv_cache_usage`` / ``kv_cache_usage_ratio`` → KV cache utilization
+
+    Anything unknown is ignored; missing fields simply stay absent.
+    """
+    wanted = {
+        "requests_deferred": "requests_deferred",
+        "requests_processing": "requests_processing",
+        "kv_cache_usage": "kv_cache_usage",
+        "kv_cache_usage_ratio": "kv_cache_usage",
+    }
+    try:
+        with urllib.request.urlopen(f"{base_url}/metrics", timeout=timeout) as resp:
+            body = resp.read().decode(errors="replace")
+    except (urllib.error.URLError, OSError):
+        return None
+    parsed: dict[str, float] = {}
+    for line in body.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        parts = line.rsplit(" ", 1)
+        if len(parts) != 2:
+            continue
+        name = parts[0].strip()
+        for candidate, key in wanted.items():
+            # Builds prefix the gauge with "llamacpp:" or "llama_"; older
+            # builds used the bare name. Match the suffix, not the prefix.
+            if name == candidate or name.endswith(f":{candidate}") or name.endswith(
+                f"_{candidate}"
+            ):
+                try:
+                    parsed[key] = float(parts[1])
+                except ValueError:
+                    pass
+                break
+    return parsed
 
 
 def scrape_kv_usage(base_url: str, timeout: float = 5.0) -> float | None:
@@ -186,17 +288,10 @@ def scrape_kv_usage(base_url: str, timeout: float = 5.0) -> float | None:
     Returns None when the metric is absent (older builds) so callers can
     disclose the gap instead of fabricating a zero.
     """
-    try:
-        with urllib.request.urlopen(f"{base_url}/metrics", timeout=timeout) as resp:
-            for line in resp.read().decode(errors="replace").splitlines():
-                if line.startswith("llama_kv_cache_usage"):
-                    try:
-                        return float(line.rsplit(" ", 1)[1])
-                    except ValueError:
-                        return None
-    except (urllib.error.URLError, OSError):
+    metrics = scrape_metrics(base_url, timeout=timeout)
+    if metrics is None:
         return None
-    return None
+    return metrics.get("kv_cache_usage")
 
 
 def write_telemetry(
@@ -215,6 +310,12 @@ def write_telemetry(
     default 300-second window the rows line up with reconcile's 5-minute
     window index, which is what lets reconcile count consecutive violating
     windows and act.
+
+    ``queue_depth`` comes from the ``/metrics`` samples taken during that
+    window (mean of the queued-request counts, i.e. ``requests_deferred``);
+    it is 0 when the build exposes no queue metric or no sample landed in the
+    window. ``kv_cache_utilization`` uses the window's own KV samples when
+    present, falling back to the ``kv_usage`` argument (end-of-run scrape).
 
     ``gpu_utilization`` is a placeholder 0.0 (llama.cpp's /metrics does not
     expose a GPU utilization ratio; on CPU/Metal hosts there is no such
@@ -237,19 +338,32 @@ def write_telemetry(
         bucket = [
             s for s in result.samples if min(int(s.end_offset_s // window_seconds), windows - 1) == i
         ]
+        metrics_bucket = [
+            m
+            for m in result.metrics_samples
+            if min(int(m.offset_s // window_seconds), windows - 1) == i
+        ]
         ok = [s for s in bucket if s.error is None]
         ttfts = [s.ttft_ms for s in ok if s.ttft_ms is not None]
         itls = [v for s in ok for v in s.itl_ms]
         errors = sum(1 for s in bucket if s.error is not None)
+        queue_depth = (
+            int(round(sum(m.queue_depth for m in metrics_bucket) / len(metrics_bucket)))
+            if metrics_bucket
+            else 0
+        )
+        window_kv = [m.kv_cache_usage for m in metrics_bucket if m.kv_cache_usage is not None]
+        kv_value = sum(window_kv) / len(window_kv) if window_kv else kv_usage
         record = TelemetryRecord(
             timestamp=time.strftime(
                 "%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(base_epoch + i * window_seconds)
             ),
             request_rate=round(len(bucket) / window_seconds, 4),
+            queue_depth=queue_depth,
             p95_ttft_ms=round(_p95(ttfts), 2),
             p95_itl_ms=round(_p95(itls), 2),
             gpu_utilization=0.0,
-            kv_cache_utilization=round(kv_usage, 4) if kv_usage is not None else 0.0,
+            kv_cache_utilization=round(kv_value, 4) if kv_value is not None else 0.0,
             error_rate=round(errors / len(bucket), 4) if bucket else 0.0,
         )
         lines.append(record.model_dump_json())

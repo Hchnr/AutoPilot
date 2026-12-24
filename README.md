@@ -130,8 +130,12 @@ Scope and disclosures:
 - `--emit-telemetry` writes one record per real window (default 300s, matching
   reconcile's 5-minute window index) with that window's own p95 TTFT/ITL,
   request rate and error rate — so reconcile can count consecutive violating
-  windows and act. `gpu_utilization` is a placeholder `0.0` (llama.cpp exposes
-  no GPU utilization ratio); the report says so next to the emitted path.
+  windows and act. `queue_depth` is sampled from llama.cpp's `/metrics`
+  (`requests_deferred`, summed over replicas, averaged per window), which is
+  what makes reconcile's predictive scale-up signal (queue rising while TTFT
+  is still inside the budget) observable. `gpu_utilization` remains a
+  placeholder `0.0` (llama.cpp exposes no GPU utilization ratio); the report
+  says so next to the emitted path.
 
 #### Dynamic closed loop on a local host
 
@@ -177,6 +181,38 @@ concurrency 32, 62ms at concurrency 16), because the planner treats each
 replica as a separate GPU and that assumption does not hold when N processes
 share one device. `verify` discloses this in the report; the loop itself
 (detect → decide → apply → re-verify) is exercised end to end.
+
+**Predictive scale-up from sampled queue depth.** With `queue_depth` coming
+from `/metrics` (`requests_deferred`), a 3-window ramp (concurrency
+20 → 24 → 32, ~125-token prompts unique per request to defeat the prefix
+cache, chunks paced to 16s so the request rate stays below the plan's
+load-beyond-plan threshold) produced real windows:
+
+| window | concurrency | queue_depth | p95 TTFT (budget 1750ms) | p95 ITL |
+|---|---|---|---|---|
+| 0 | 20 | 1 | 1729ms (98.8%) | 460ms |
+| 1 | 24 | 3 | 1548ms (88.4%) | 559ms |
+| 2 | 32 | 5 | 1472ms (84.1%) | 625ms |
+
+The 1750ms budget was calibrated from a separate 5-minute probe at
+concurrency 32 on the same model (pooled p95 TTFT 1516ms, 896 requests), and
+the ITL budget was set to 2000ms so this run isolates the latency-budget
+signal. No window breached the budget, the latest window sat at 84% of it
+with a rising queue, and `reconcile` emitted (with the plan's replicas still
+1 and no breach in sight):
+
+```
+scale_replicas replicas 1 -> 2 (risk=low, confidence=0.65)
+reason: Predictive: TTFT p95 84.13% of the 1750ms budget with increasing
+        queue depth — scaling up before the SLO is breached
+```
+
+That is the forward-looking branch acting one signal ahead of an SLO
+violation, on real `llama-server` measurements rather than synthetic data.
+Note window 0 was at 98.8% of budget without breaching — the predictive
+branch was only emitted at window 2 because the queue trend needs at least
+three windows (`MIN_TREND_SAMPLES = 3`); with a two-window history the trend
+is `unknown` and reconcile correctly refuses to act on it.
 
 ### Cost Tiers and Scale-to-Zero
 
@@ -347,7 +383,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1135 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1141 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):
