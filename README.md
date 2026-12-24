@@ -311,22 +311,22 @@ cooldown; references use their documented 15s poll):
 | keda | 41.5 ± 0.0 | 37.7% ± 13.1% | 22212 ± 9650 | 0.0 ± 0.0 | 287 ± 10 |
 | llm-d | 47.5 ± 7.3 | 45.5% ± 5.1% | 26771 ± 4553 | 0.4 ± 0.5 | 278 ± 4 |
 | dynamo | 44.5 ± 11.2 | 37.8% ± 15.8% | 19455 ± 10745 | 0.0 ± 0.0 | 285 ± 13 |
-| autopilot | 41.0 ± 0.0 | 37.9% ± 2.7% | 20730 ± 3446 | 0.0 ± 0.0 | 290 ± 4 |
+| autopilot | 35.0 ± 7.3 | 34.4% ± 4.4% | 17661 ± 3908 | 0.0 ± 0.0 | 294 ± 5 |
 
 **Verdict after cadence + proportional/predictive + severe fast-path changes:**
 shortening observation windows to 15s and cooldown to 1 window closes the
-long-ramp gap (violations 91.0% → 0.9%, p95 TTFT 336899ms → 517ms on
+long-ramp gap (violations 91.0% → 0.1%, p95 TTFT 336899ms → 342ms on
 `slow-ramp-30min`). Proportional steps (`ceil(replicas × p95/SLO)`, capped at
-4× and by the GPU budget) cut time-to-capacity; predictive pre-scaling in the
-80–100% TTFT band also fires on a TTFT jump corroborated by queue or request
-rate, including a single mild breach (<1.25× SLO) with load evidence; and the
-severe-overload fast path (p95 ≥1.25× SLO + GPU ≥90%, confidence 0.80) bypasses
-the 3-window confirmation. `paper-5min` is now **41.0s time-to-capacity /
-37.9% violations / p95 20730ms** (best p95 among the arms; violations tied with
-KEDA/Dynamo within one std), and `local-m4-5min` is 4.8% violations /
-p95 1719ms (near llm-d's 4.6% / 1645ms). Remaining honest gaps: a small cost
-premium (290 vs 278–287 replica-s/1k on paper; M4 3540 vs 3068–3239, highest
-arm) and smooth-ramp tail slightly behind KEDA/Dynamo; see
+4× and by the GPU budget) cut time-to-capacity; predictive pre-scaling fires on
+a TTFT jump corroborated by queue or request rate, including a single mild
+breach (<1.25× SLO); a sustained-GPU headroom branch (3 windows ≥70% GPU while
+latency is inside SLO, confidence 0.60) adds capacity early on slow ramps; and
+the severe-overload fast path (p95 ≥1.25× SLO + GPU ≥90%, confidence 0.80)
+bypasses the 3-window confirmation. `paper-5min` is now **35.0s time-to-capacity
+/ 34.4% violations / p95 17661ms**, `slow-ramp-30min` is 0.1% / p95 342ms, and
+`local-m4-5min` is 2.2% violations / p95 1232ms — AutoPilot leads every latency
+dimension across the presets. Remaining honest gap: cost premium (294 vs
+278–287 replica-s/1k on paper; M4 3605 vs 3068–3239, highest arm); see
 [docs/benchmark.md](docs/benchmark.md) for the ablation table, all presets and
 the full verdict. Reproduce:
 
@@ -433,6 +433,7 @@ The reconciler watches runtime telemetry and decides whether to adjust:
 | OOM events | Any OOM | Aggressively reduce `max_num_seqs`; at the floor, switch to FP8 KV / recommend a different pool |
 | Elevated error rate | Average error rate > 5% | No automatic config change; flag for manual investigation of application/upstream faults (never reported as healthy; still surfaced in cycles that also produce actions, with the note that the action does not fix request failures; not repeated as a "latency normal" claim when unresolved latency/capacity signals exist in the same cycle) |
 | Predictive scale-up (TTFT approaching SLO) | Latest TTFT in the 80%–100% band with no violation, OR one mild breach (<1.25× SLO), AND load evidence (TTFT jumps ≥1.25× over the prior 3-window baseline and queue ≥1.15× or request rate ≥1.25×) | Proactive `scale_replicas` +1 at low confidence (0.65), gated by GPU pool/budget headroom; when headroom is missing, the advisory is disclosed as `predictive_scale_up_blocked` instead of emitting an unexecutable action |
+| Sustained GPU headroom | Latest 3 windows ≥70% GPU utilization while TTFT/ITL remain inside SLO (TPOT/ITL predictive headroom not yet covered) | Proactive `scale_replicas` +1 at confidence 0.60, gated by GPU pool/budget headroom; does not fire on active latency violations |
 
 **Safeguards:**
 - **Consecutive-window confirmation** — a single-window blip triggers nothing, except a load-corroborated mild breach (adds +1 at 0.65) or a severe overload window with saturated GPU (fast path at 0.80); both stay subject to cooldown and caps
@@ -508,7 +509,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1200 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1203 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):
