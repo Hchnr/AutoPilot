@@ -40,6 +40,7 @@ from autopilot.reconciler.decision_engine import (
 )
 from autopilot.reconciler.safeguards import SafeguardEngine
 from autopilot.reconciler.state import (
+    WINDOW_SECONDS,
     load_state,
     save_last_action_window,
     window_index,
@@ -343,6 +344,8 @@ def reconcile_workflow(
     telemetry_path: str,
     output_dir: str,
     slo_path: str | None = None,
+    window_seconds: int = WINDOW_SECONDS,
+    cooldown_windows: int = 3,
 ) -> ReconcileResult:
     """Run the full reconcile workflow.
 
@@ -350,11 +353,22 @@ def reconcile_workflow(
         slo_path: explicitly specify the SLO file; by default, try reading the
             SLO snapshot from the plan first, then fall back to built-in
             conservative defaults.
+        window_seconds: observation window width (seconds) used by the
+            telemetry timestamps (default 300s; pass the matching width when
+            the telemetry is emitted on a shorter cadence).
+        cooldown_windows: number of windows after an action during which further
+            actions are suppressed (default 3).
     """
+    if window_seconds <= 0:
+        raise ValueError(f"window_seconds must be positive, got {window_seconds}")
+    if cooldown_windows < 0:
+        raise ValueError(
+            f"cooldown_windows must be non-negative, got {cooldown_windows}"
+        )
     # 1. Load inputs
     current_plan = load_deployment_plan(plan_path)
     telemetry = load_telemetry(telemetry_path)
-    telemetry, duplicate_windows = dedupe_same_window(telemetry)
+    telemetry, duplicate_windows = dedupe_same_window(telemetry, window_seconds)
 
     # SLO thresholds: explicit file > plan snapshot > built-in defaults,
     # merged **field by field**. An earlier implementation replaced wholesale
@@ -409,7 +423,11 @@ def reconcile_workflow(
     # budget of 16 GPUs").
 
     # 2. Analyze telemetry
-    analysis = analyze_telemetry(telemetry)
+    analysis = analyze_telemetry(telemetry, window_seconds)
+    analysis["control_cadence"] = {
+        "window_seconds": window_seconds,
+        "cooldown_windows": cooldown_windows,
+    }
     # Record the threshold source: with neither an explicit --slo nor a plan
     # snapshot, the built-in defaults (800/45ms) are used silently. If the real
     # deployment SLO is looser (e.g. 2000ms), normal windows would be misjudged
@@ -443,9 +461,11 @@ def reconcile_workflow(
     # 3. Cross-cycle state: backfill the last action window to implement cooldown
     output = _prepare_output_dir(output_dir)
 
-    state = load_state(output)
+    state = load_state(output, window_seconds)
     last_action_window = state.last_action_window
-    current_window = window_index(telemetry[-1].timestamp) if telemetry else 0
+    current_window = (
+        window_index(telemetry[-1].timestamp, window_seconds) if telemetry else 0
+    )
     # When the state file exists but its window cannot be read (truncated /
     # non-UTF-8 / field type changed): what is lost is the anti-oscillation
     # history, this cycle's cooldown is inactive, and the last scaling may be
@@ -485,6 +505,7 @@ def reconcile_workflow(
         analysis["current_window"] = current_window
         last_action_window = None
     safeguard = SafeguardEngine(
+        cooldown_windows=cooldown_windows,
         last_action_window=last_action_window,
         current_window=current_window,
     )
@@ -496,6 +517,7 @@ def reconcile_workflow(
         analysis=analysis,
         constraints=constraints,
         safeguard=safeguard,
+        window_seconds=window_seconds,
     )
     # A trigger signal was present but suppressed by cooldown: this differs
     # from "all is well" and must be distinguished in the output, otherwise a
@@ -573,7 +595,9 @@ def reconcile_workflow(
 
     # If actions were produced, record the window index for the next cycle's cooldown
     if actions and telemetry:
-        save_last_action_window(output, current_window, telemetry[-1].timestamp)
+        save_last_action_window(
+            output, current_window, telemetry[-1].timestamp, window_seconds
+        )
 
     return result
 

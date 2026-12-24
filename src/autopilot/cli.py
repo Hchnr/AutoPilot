@@ -69,6 +69,7 @@ _STATE_IGNORED_TEXT = {
     "not_a_dict": "the JSON top level is not an object",
     "missing_field": "the last_action_window field is missing",
     "invalid_window": "last_action_window is not an integer",
+    "window_mismatch": "it was written for a different observation-window width",
 }
 
 
@@ -463,7 +464,21 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
     help="SLO constraints YAML (read from the plan's slo_snapshot when omitted)",
 )
 @click.option("--output", required=True, type=click.Path(), help="Output directory")
-def reconcile(plan_path, telemetry, slo_path, output):
+@click.option(
+    "--window-seconds",
+    type=click.IntRange(min=1),
+    default=300,
+    show_default=True,
+    help="Observation window width (seconds) matching the telemetry timestamps",
+)
+@click.option(
+    "--cooldown-windows",
+    type=click.IntRange(min=0),
+    default=3,
+    show_default=True,
+    help="Number of windows after an action during which further actions are suppressed",
+)
+def reconcile(plan_path, telemetry, slo_path, output, window_seconds, cooldown_windows):
     """Closed-loop adjustment based on production metrics."""
     try:
         result = reconcile_workflow(
@@ -471,6 +486,8 @@ def reconcile(plan_path, telemetry, slo_path, output):
             telemetry_path=telemetry,
             output_dir=output,
             slo_path=slo_path,
+            window_seconds=window_seconds,
+            cooldown_windows=cooldown_windows,
         )
     except (RuntimeError, ValueError) as e:
         # Clear error for invalid input (e.g. missing/out-of-range plan fields)
@@ -672,8 +689,15 @@ def rollback(output):
     "--emit-telemetry",
     is_flag=True,
     default=False,
-    help="Also write reconcile-compatible telemetry.jsonl (one 300s window per record;"
+    help="Also write reconcile-compatible telemetry.jsonl (one observation window per record;"
     " gpu_utilization is a busy-slot proxy from /metrics requests_processing, 0.0 when unsampled)",
+)
+@click.option(
+    "--telemetry-window-seconds",
+    type=click.FloatRange(min=1.0),
+    default=300.0,
+    show_default=True,
+    help="Observation window width for emitted telemetry (pass the same value to reconcile --window-seconds)",
 )
 def verify(
     plan_path,
@@ -688,6 +712,7 @@ def verify(
     slo_path,
     output,
     emit_telemetry,
+    telemetry_window_seconds,
 ):
     """Launch the plan's configuration locally on llama-server and measure real TTFT/ITL."""
     from pathlib import Path
@@ -710,6 +735,7 @@ def verify(
             output_dir=Path(output),
             slo_path=Path(slo_path) if slo_path else None,
             emit_telemetry=emit_telemetry,
+            telemetry_window_seconds=telemetry_window_seconds,
         )
     except (VerifyError, BenchError) as e:
         raise click.ClickException(str(e)) from e

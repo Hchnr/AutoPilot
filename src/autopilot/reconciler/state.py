@@ -4,8 +4,9 @@ Each reconcile call was originally stateless, which made SafeguardEngine's
 cooldown never take effect. This module persists "which window the last action
 happened in" to the output directory, making cross-cycle cooldowns possible.
 
-Windows are quantized to fixed 5-minute (300-second) buckets; Unix timestamps
-are converted to integer window indices, consistent with the Telemetry window
+Windows are quantized to fixed buckets (5-minute / 300s by default, or the
+explicit window size chosen for shorter-cadence control); Unix timestamps are
+converted to integer window indices, consistent with the Telemetry window
 semantics.
 """
 
@@ -19,13 +20,20 @@ WINDOW_SECONDS = 300
 STATE_FILENAME = "reconcile_state.json"
 
 
-def window_index(timestamp: str) -> int:
-    """Convert an ISO timestamp into a 5-minute window index."""
+def _validate_window_seconds(window_seconds: int) -> int:
+    if isinstance(window_seconds, bool) or not isinstance(window_seconds, int) or window_seconds <= 0:
+        raise ValueError(f"window_seconds must be a positive integer, got {window_seconds!r}")
+    return window_seconds
+
+
+def window_index(timestamp: str, window_seconds: int = WINDOW_SECONDS) -> int:
+    """Convert an ISO timestamp into a fixed-window index (default 5 minutes)."""
+    window_seconds = _validate_window_seconds(window_seconds)
     ts = timestamp.replace("Z", "+00:00")
     dt = datetime.fromisoformat(ts)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=UTC)
-    return int(dt.timestamp()) // WINDOW_SECONDS
+    return int(dt.timestamp()) // window_seconds
 
 
 #: Drop reasons for when a state file exists but no usable window can be read
@@ -38,6 +46,7 @@ STATE_IGNORED_DUPLICATE_KEY = "duplicate_key"
 STATE_IGNORED_NOT_A_DICT = "not_a_dict"
 STATE_IGNORED_MISSING_FIELD = "missing_field"
 STATE_IGNORED_INVALID_WINDOW = "invalid_window"
+STATE_IGNORED_WINDOW_MISMATCH = "window_mismatch"
 
 
 class _DuplicateKeyError(ValueError):
@@ -62,7 +71,9 @@ class StateSnapshot:
     ignored_reason: str | None = None
 
 
-def load_state(output_dir: str | Path) -> StateSnapshot:
+def load_state(
+    output_dir: str | Path, window_seconds: int = WINDOW_SECONDS
+) -> StateSnapshot:
     """Read cross-cycle state, distinguishing "no history" from "history unreadable".
 
     ``load_last_action_window`` folds both cases into ``None``, so callers
@@ -98,6 +109,18 @@ def load_state(output_dir: str | Path) -> StateSnapshot:
     # anything else is dropped as invalid_window and disclosed.
     if isinstance(value, bool) or not isinstance(value, int):
         return StateSnapshot(ignored_reason=STATE_IGNORED_INVALID_WINDOW)
+    # A window index only means something together with the bucket width it
+    # was computed with: switching reconcile from 300s to 60s windows makes an
+    # old index incomparable, and keeping it would either extend the cooldown
+    # indefinitely or disable it unpredictably. Legacy files without the field
+    # are 300s-era state.
+    stored_window_seconds = data.get("window_seconds", WINDOW_SECONDS)
+    if (
+        isinstance(stored_window_seconds, bool)
+        or not isinstance(stored_window_seconds, int)
+        or stored_window_seconds != _validate_window_seconds(window_seconds)
+    ):
+        return StateSnapshot(ignored_reason=STATE_IGNORED_WINDOW_MISMATCH)
     return StateSnapshot(last_action_window=value)
 
 
@@ -116,7 +139,10 @@ def load_last_action_window(output_dir: str | Path) -> int | None:
 
 
 def save_last_action_window(
-    output_dir: str | Path, last_action_window: int, timestamp: str
+    output_dir: str | Path,
+    last_action_window: int,
+    timestamp: str,
+    window_seconds: int = WINDOW_SECONDS,
 ) -> None:
     """Record the window index of this action (atomic write).
 
@@ -135,6 +161,7 @@ def save_last_action_window(
     payload = {
         "last_action_window": last_action_window,
         "last_action_timestamp": timestamp,
+        "window_seconds": _validate_window_seconds(window_seconds),
     }
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:

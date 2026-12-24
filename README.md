@@ -260,26 +260,29 @@ over 5 minutes, Pareto 256–4096 input / 256 output tokens, 60s cold start, 1�
 replicas, 2000ms TTFT SLO). The `keda`, `llm-d` and `dynamo` arms are reference
 reimplementations of their published control logic; the `autopilot` arm drives
 the real `analyze_telemetry` + `decide_actions` + `SafeguardEngine` over
-simulated 300s telemetry windows. Same metrics for every arm: time-to-capacity,
+configurable short-cadence telemetry windows (default 15s / 1-window cooldown). Same metrics for every arm: time-to-capacity,
 TTFT violation rate, p95 TTFT/ITL, replica oscillations, and replica-seconds
 per 1k requests. `analyze` imports externally measured JSON files into the same
 table for live-cluster comparisons.
 
-5-seed results on `paper-5min`:
+5-seed results on `paper-5min` (short-cadence AutoPilot: 15s window, 1-window
+cooldown; references use their documented 15s poll):
 
 | policy | time→cap (s) | TTFT viol. % | p95 TTFT (ms) | oscillations | replica-s / 1k req |
 |---|---|---|---|---|---|
 | keda | 41.5 ± 0.0 | 37.7% ± 13.1% | 22212 ± 9650 | 0.0 ± 0.0 | 287 ± 10 |
 | llm-d | 47.5 ± 7.3 | 45.5% ± 5.1% | 26771 ± 4553 | 0.4 ± 0.5 | 278 ± 4 |
 | dynamo | 44.5 ± 11.2 | 37.8% ± 15.8% | 19455 ± 10745 | 0.0 ± 0.0 | 285 ± 13 |
-| autopilot | n/a | 86.5% ± 0.5% | 209118 ± 3780 | 0.0 ± 0.0 | 92 ± 1 |
+| autopilot | 77.0 ± 7.3 | 69.4% ± 5.0% | 42113 ± 4410 | 0.0 ± 0.0 | 252 ± 7 |
 
-**Honest verdict:** AutoPilot does not meet the acceptance bar today. The
-as-shipped controller's fixed 300s window plus 3-window confirmation/cooldown
-cannot react inside these traces, so it loses on time-to-capacity and TTFT
-violations and saves capacity only by under-provisioning. The benchmark makes
-that gap reproducible and points at control cadence (not thresholds) as the
-thing to fix. Reproduce:
+**Verdict after the cadence change:** shortening observation windows to 15s and
+cooldown to 1 window (`reconcile --window-seconds 15 --cooldown-windows 1`,
+`verify --telemetry-window-seconds 15`) closes the long-ramp gap: on
+`slow-ramp-30min` violations fall from 91.0% to 2.1% and p95 TTFT from 336899ms
+to 706ms. AutoPilot still trails on the 5-minute burst and measured M4 trace
+(3-window confirmation and +1 scale steps remain slower than KEDA's immediate
+proportional jump); see [docs/benchmark.md](docs/benchmark.md) for all tables,
+the honest verdict and the legacy 300s/3-window comparison. Reproduce:
 
 ```bash
 python scripts/autoscaler_benchmark.py simulate \
@@ -459,7 +462,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1163 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1170 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):

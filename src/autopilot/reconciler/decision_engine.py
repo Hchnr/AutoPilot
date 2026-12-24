@@ -19,7 +19,7 @@ from autopilot.planner.candidate_generator import (
     quality_retention_meets,
 )
 from autopilot.reconciler.safeguards import SafeguardEngine
-from autopilot.reconciler.state import window_index
+from autopilot.reconciler.state import WINDOW_SECONDS, window_index
 
 logger = logging.getLogger(__name__)
 
@@ -222,6 +222,7 @@ def decide_actions(
     analysis: dict,
     constraints: SloConstraints | None = None,
     safeguard: SafeguardEngine | None = None,
+    window_seconds: int = WINDOW_SECONDS,
 ) -> list[ReconcileAction]:
     """Decide actions from the telemetry analysis results.
 
@@ -249,7 +250,7 @@ def decide_actions(
 
     # Dedupe repeated rows within the same window first: consecutive-window
     # confirmation counts by window, repeated rows must not pad the count.
-    telemetry, _ = dedupe_same_window(telemetry)
+    telemetry, _ = dedupe_same_window(telemetry, window_seconds)
 
     if safeguard is None:
         safeguard = SafeguardEngine()
@@ -263,7 +264,7 @@ def decide_actions(
     # treating list-adjacent records as consecutive windows overestimates the
     # evidence duration (e.g. 2 records 3 hours apart plus 1 record counted as
     # "15 minutes of sustained violation").
-    windows = [window_index(r.timestamp) for r in telemetry]
+    windows = [window_index(r.timestamp, window_seconds) for r in telemetry]
     ttft_violations = _trailing_streak(
         windows,
         [r.p95_ttft_ms for r in telemetry],
@@ -990,11 +991,13 @@ def decide_actions(
 
 def dedupe_same_window(
     telemetry: list[TelemetryRecord],
+    window_seconds: int = WINDOW_SECONDS,
 ) -> tuple[list[TelemetryRecord], int]:
-    """Merge multiple records within the same 5-minute window into the latest
+    """Merge multiple records within the same observation window into the latest
     one (input already sorted ascending by real time).
 
-    Each telemetry record represents a 5-minute window; scale-up needs 3
+    Each telemetry record represents one observation window (300s by default,
+    or ``window_seconds`` when shorter cadence is configured); scale-up needs 3
     consecutive windows, scale-down 5. Export retries / duplicate collection
     write the same window as multiple rows: counting rows would let a single
     observation fill "multiple consecutive windows", bypassing the anti-flap
@@ -1007,7 +1010,7 @@ def dedupe_same_window(
         return telemetry, 0
     by_window: dict[int, TelemetryRecord] = {}
     for record in telemetry:
-        by_window[window_index(record.timestamp)] = record
+        by_window[window_index(record.timestamp, window_seconds)] = record
     merged = len(telemetry) - len(by_window)
     if not merged:
         return telemetry, 0
