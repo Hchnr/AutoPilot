@@ -407,6 +407,24 @@ def _predictive_scale_up_blocked_note(analysis: dict) -> str | None:
     blocked = analysis.get("predictive_scale_up_blocked")
     if not isinstance(blocked, dict):
         return None
+    if blocked.get("trigger") == "headroom":
+        gpu = blocked.get("gpu_utilization")
+        next_total = blocked.get("next_total_gpus")
+        detail = ""
+        if gpu is not None:
+            detail = (
+                f" The 3-window average GPU utilization was {format_percent(gpu)} "
+                "with latency inside SLO."
+            )
+        if next_total is not None:
+            detail += (
+                f" Scaling out by one replica would need {next_total} GPUs; "
+                "no headroom in the GPU pool or budget."
+            )
+        return (
+            "**GPU headroom scale-up blocked.** Sustained GPU utilization is above "
+            "the headroom threshold, but no replica headroom is available." + detail + "\n"
+        )
     latest = blocked.get("latest_ttft_ms")
     slo = blocked.get("ttft_slo_ms")
     next_total = blocked.get("next_total_gpus")
