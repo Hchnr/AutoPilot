@@ -89,8 +89,9 @@ FAST_PATH_SCALE_UP_CONFIDENCE = 0.80
 # A 3-window average above this threshold adds one replica at moderate
 # confidence, bounded by GPU pool headroom (no pool change from this signal).
 # Averaging (rather than requiring every window high) avoids a single noisy
-# dip postponing the first scale-up on a slow ramp; the cap/cooldown still
-# bounds overreaction.
+# dip postponing the first scale-up; chaining beyond the first replica still
+# requires the latest window itself high to avoid stale-average over-scaling.
+# The cap/cooldown still bounds overreaction.
 GPU_UTIL_HEADROOM_THRESHOLD = 0.70
 HEADROOM_SCALE_UP_CONFIDENCE = 0.60
 HEADROOM_WINDOWS = 3
@@ -1062,6 +1063,16 @@ def decide_actions(
         and _above_ratio_threshold(
             sum(gpu_utils[-HEADROOM_WINDOWS:]) / HEADROOM_WINDOWS,
             GPU_UTIL_HEADROOM_THRESHOLD,
+        )
+        # When already beyond the first replica, require the newest window
+        # itself above threshold before chaining another headroom step;
+        # otherwise a stale 3-window average (old capacity still visible in
+        # telemetry while a scale-up is starting) over-scales and wastes cost.
+        # The first replica still uses the average so a slow ramp's first
+        # scale-up is not postponed by a single noisy dip.
+        and (
+            plan.replicas == 1
+            or _above_ratio_threshold(gpu_utils[-1], GPU_UTIL_HEADROOM_THRESHOLD)
         )
         and not _exceeds_latency_slo(latest_ttft, ttft_slo)
         and itl_violations == 0

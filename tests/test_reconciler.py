@@ -3094,7 +3094,7 @@ class TestPredictiveScaleUp:
                 kv_cache_utilization=0.5,
                 error_rate=0.001,
             )
-            for i, gpu in enumerate([0.90, 0.75, 0.50])  # avg 0.717 >= 0.70
+            for i, gpu in enumerate([0.95, 0.60, 0.72])  # avg 0.757, latest 0.72
         ]
         analysis = analyze_telemetry(telemetry)
         actions = decide_actions(current_plan, telemetry, analysis)
@@ -3102,6 +3102,58 @@ class TestPredictiveScaleUp:
         assert actions[0].action == "scale_replicas"
         assert "averaging above" in actions[0].reason
         assert actions[0].confidence == 0.60
+
+    def test_high_gpu_headroom_chaining_requires_latest_window_high(
+        self, current_plan
+    ):
+        """Beyond the first replica, a high trailing average alone must not
+        chain another scale-up when the newest window has already dropped."""
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                request_rate=10.0,
+                queue_depth=2,
+                p95_ttft_ms=300,
+                p95_itl_ms=30,
+                gpu_utilization=gpu,
+                kv_cache_utilization=0.5,
+                error_rate=0.001,
+            )
+            for i, gpu in enumerate([0.95, 0.95, 0.55])  # avg 0.817, latest 0.55
+        ]
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(current_plan, telemetry, analysis)
+        assert not any("protect headroom" in a.reason for a in actions)
+
+    def test_high_gpu_headroom_first_replica_uses_average_despite_latest_dip(
+        self, current_plan
+    ):
+        """At one replica the average still triggers despite a single dip in
+        the newest window, matching the slow-ramp start."""
+        plan = current_plan.model_copy(update={"replicas": 1})
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                request_rate=10.0,
+                queue_depth=2,
+                p95_ttft_ms=300,
+                p95_itl_ms=30,
+                gpu_utilization=gpu,
+                kv_cache_utilization=0.5,
+                error_rate=0.001,
+            )
+            for i, gpu in enumerate([0.90, 0.85, 0.66])  # avg 0.803, latest 0.66
+        ]
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        scale_ups = [
+            a
+            for a in actions
+            if a.action == "scale_replicas" and "protect headroom" in a.reason
+        ]
+        assert len(scale_ups) == 1
+        assert scale_ups[0].from_value == 1
+        assert scale_ups[0].to_value == 2
 
     def test_high_gpu_headroom_does_not_fire_when_latency_violated(
         self, current_plan
