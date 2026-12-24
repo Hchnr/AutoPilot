@@ -165,7 +165,8 @@ Scope and disclosures:
   one host's devices/memory, so inter-replica contention is measured rather
   than modeled.
 - `--emit-telemetry` writes one record per real window (default 300s, matching
-  reconcile's 5-minute window index) with that window's own p95 TTFT/ITL,
+  reconcile's default window; use `--window-seconds` to change the cadence)
+  with that window's own p95 TTFT/ITL,
   request rate and error rate — so reconcile can count consecutive violating
   windows and act. `queue_depth` is sampled from the backend's `/metrics`
   (`requests_deferred` for llama.cpp, `num_requests_waiting` for vLLM; summed
@@ -198,11 +199,14 @@ autopilot apply --plan outputs/scenario_4/plan/deployment_plan.yaml \
 # verify again: the plan now has replicas: 2, so verify launches two processes
 ```
 
-Reconcile needs **3 consecutive 5-minute windows** of the same signal before it
-scales up (5 windows for scale-down, 15 minutes cooldown between actions), so
-"timely" here means ~15 minutes of sustained violation by design — the
-anti-flapping confirmation is deliberate, not a detection delay bug. A
-single `verify` burst shorter than 5 minutes therefore produces one window and
+By default reconcile needs **3 consecutive windows** (default 300s each) of the
+same signal before it scales up (5 windows for scale-down; 3 windows cooldown
+between actions), subject to the documented early paths (predictive, averaged
+GPU headroom, severe fast path). The cadence is configurable with
+`--window-seconds` / `--cooldown-windows` (the benchmark uses 15s / 1), so the
+default "timely" behavior here is ~15 minutes of sustained violation by design
+— the anti-flapping confirmation is deliberate, not a detection delay bug. A
+single `verify` burst shorter than one window therefore produces one row and
 no action; the `scenario_4` SLO (`p95_itl_ms: 60`) is calibrated so the real
 local measurements separate cleanly: one replica under concurrency 32 measures
 p95 ITL ~70–95ms (violates), while low load measures ~17ms.

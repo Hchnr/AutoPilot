@@ -48,7 +48,7 @@ Each telemetry record represents a 5-minute observation window:
 
 > **Criticality looks at the current window; "high" looks at the long-term average.** KV criticality exists to "prevent OOM", so it should judge the current occupancy: when KV climbs from 55% to 98%, the whole-run average is only 64%, so comparing the average to 95% yields "no adjustment needed: current deployment is within acceptable range" — while the same report prints `KV cache utilization: avg=64%, max=98%` on the same screen. The next window could OOM, and the reader would conclude the system missed it. Therefore the criticality criterion uses the KV utilization of the **latest window**, with the reason citing `98% in the latest window`; it does not use `max` either, otherwise a chance spike to 96% hours ago would trigger a permanent alarm. "KV high" (average > 90%) is preventive optimization (switching to fp8) that addresses long-term occupancy rather than transient spikes, so it is still judged by the average.
 
-> **"Consecutive windows" counts windows, not rows.** Each telemetry row represents a 5-minute window:
+> **"Consecutive windows" counts windows, not rows.** Each telemetry row represents one observation window (default 5 minutes; configurable via `--window-seconds`):
 >
 > - Multiple rows within the same window (export retries / duplicate collection) keep only the **latest** row; the merged count is written to `analysis_summary.duplicate_windows_merged` and explicitly surfaced in the CLI and `decision_log.md`. Otherwise a single observation could fill "3 consecutive windows", bypassing anti-oscillation confirmation.
 > - Only window indices that are **adjacent** (step 1) count toward the consecutive streak. Missing windows in between (collection gaps, dropped rows) break the streak, preventing records hours apart from being stitched into "sustained violation for 15 minutes".
@@ -147,12 +147,12 @@ This asymmetry is deliberate — the cost of insufficient resources (SLO violati
 
 ### Cooldown
 
-After any action executes, a mandatory cooldown of 3 windows (15 minutes) applies. No new action is allowed during cooldown, regardless of signal strength. The purpose:
+After any action executes, a mandatory cooldown applies (3 windows / 15 minutes by default; configurable via `--cooldown-windows`). No new action is allowed during cooldown, regardless of signal strength. The purpose:
 - Give the previous action time to take effect
 - Prevent stacked changes
 - Allow the system to stabilize
 
-Cooldown state is persisted in `reconcile_state.json` in the output directory (recording the 5-minute window index of the last action). This way, even though `reconcile` is a stateless single invocation, cross-cycle cooldown still works: `reconcile_workflow` reads the file back each time and fills `last_action_window` into the `SafeguardEngine`.
+Cooldown state is persisted in `reconcile_state.json` in the output directory (recording the telemetry window index of the last action). This way, even though `reconcile` is a stateless single invocation, cross-cycle cooldown still works: `reconcile_workflow` reads the file back each time and fills `last_action_window` into the `SafeguardEngine`.
 
 > **The cooldown anchor is the telemetry window index, not wall-clock time.** Therefore, re-running reconcile on the same telemetry snapshot makes `last_action_window` equal the current window and cooldown necessarily triggers — the output faithfully says "adjustment signals detected, but within cooldown" rather than issuing another suggestion. To reproduce the first-round suggestion for demos or debugging, delete `reconcile_state.json` in the output directory (or use telemetry containing newer windows) to reset; the same applies in production when collection stalls or an old snapshot is reused long-term — this is correct behavior: with no new windows, there is no way to judge whether the last action took effect.
 
@@ -201,7 +201,7 @@ Window 9: TTFT=600ms (healthy)      → system stable, no action needed (3 full 
 
 ## Limitations
 
-- Fixed 5-minute window granularity (does not adapt to traffic patterns)
+- Window granularity and cooldown are configurable (`--window-seconds` / `--cooldown-windows`), but defaults remain 300s / 3 windows for backward compatibility; there is no automatic cadence adaptation to traffic patterns
 - SLO thresholds come from `slo.yaml` / the plan snapshot first; only when both are missing do they fall back to the built-in defaults 800/45 (in that case the CLI/report explicitly warns that the threshold source is the default, for manual review)
-- No predictive scale-up (reactive only)
+- Predictive scaling uses current TTFT/queue/request-rate trends and averaged GPU headroom (plus the severe slow-path bypass); there is no learned seasonality forecast
 - No rollback mechanism (if an action makes things worse, rely on the next reconcile cycle)
