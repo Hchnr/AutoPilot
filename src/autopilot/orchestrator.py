@@ -346,6 +346,7 @@ def reconcile_workflow(
     slo_path: str | None = None,
     window_seconds: int = WINDOW_SECONDS,
     cooldown_windows: int = 3,
+    cost_mode: str = "balanced",
 ) -> ReconcileResult:
     """Run the full reconcile workflow.
 
@@ -358,6 +359,7 @@ def reconcile_workflow(
             the telemetry is emitted on a shorter cadence).
         cooldown_windows: number of windows after an action during which further
             actions are suppressed (default 3).
+        cost_mode: policy cost profile (``balanced`` or ``cost_saver``).
     """
     if window_seconds <= 0:
         raise ValueError(f"window_seconds must be positive, got {window_seconds}")
@@ -427,6 +429,7 @@ def reconcile_workflow(
     analysis["control_cadence"] = {
         "window_seconds": window_seconds,
         "cooldown_windows": cooldown_windows,
+        "cost_mode": cost_mode,
     }
     # Record the threshold source: with neither an explicit --slo nor a plan
     # snapshot, the built-in defaults (800/45ms) are used silently. If the real
@@ -518,6 +521,7 @@ def reconcile_workflow(
         constraints=constraints,
         safeguard=safeguard,
         window_seconds=window_seconds,
+        cost_mode=cost_mode,
     )
     # A trigger signal was present but suppressed by cooldown: this differs
     # from "all is well" and must be distinguished in the output, otherwise a

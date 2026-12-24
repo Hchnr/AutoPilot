@@ -3058,6 +3058,38 @@ class TestPredictiveScaleUp:
         assert actions[0].confidence == 0.60
         assert "protect headroom" in actions[0].reason
 
+    def test_cost_saver_headroom_threshold_is_more_conservative(
+        self, current_plan
+    ):
+        """cost_saver waits for a higher sustained GPU average than balanced;
+        the same 73% average triggers balanced but not cost_saver."""
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                request_rate=10.0,
+                queue_depth=2,
+                p95_ttft_ms=300,
+                p95_itl_ms=30,
+                gpu_utilization=gpu,
+                kv_cache_utilization=0.5,
+                error_rate=0.001,
+            )
+            for i, gpu in enumerate([0.72, 0.72, 0.76])  # avg 0.733, latest 0.76
+        ]
+        analysis = analyze_telemetry(telemetry)
+        balanced = decide_actions(current_plan, telemetry, analysis)
+        assert any("protect headroom" in a.reason for a in balanced)
+        cost_saver = decide_actions(
+            current_plan, telemetry, analysis, cost_mode="cost_saver"
+        )
+        assert not any("protect headroom" in a.reason for a in cost_saver)
+
+    def test_unknown_cost_mode_is_rejected(self, current_plan):
+        telemetry = _make_telemetry(count=3)
+        analysis = analyze_telemetry(telemetry)
+        with pytest.raises(ValueError, match="unknown cost_mode"):
+            decide_actions(current_plan, telemetry, analysis, cost_mode="cheapskate")
+
     def test_high_gpu_headroom_requires_average_above_threshold(
         self, current_plan
     ):

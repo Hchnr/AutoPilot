@@ -176,6 +176,7 @@ class TraceSpec:
     # documented poll intervals).
     autopilot_window_seconds: int = 15
     autopilot_cooldown_windows: int = 1
+    autopilot_cost_mode: str = "balanced"
 
     def config_dict(self) -> dict[str, Any]:
         return {
@@ -192,6 +193,7 @@ class TraceSpec:
             "tick_s": self.dt,
             "autopilot_window_seconds": self.autopilot_window_seconds,
             "autopilot_cooldown_windows": self.autopilot_cooldown_windows,
+            "autopilot_cost_mode": self.autopilot_cost_mode,
         }
 
 
@@ -603,6 +605,7 @@ class AutoPilotPolicy:
             self.constraints,
             safeguard,
             window_seconds=self.window_seconds,
+            cost_mode=self.spec.autopilot_cost_mode,
         )
         for action in actions:
             self.actions.append(
@@ -1168,6 +1171,11 @@ def build_parser() -> argparse.ArgumentParser:
     sim.add_argument("--slo-ttft-ms", type=float)
     sim.add_argument("--autopilot-window-seconds", type=int)
     sim.add_argument("--autopilot-cooldown-windows", type=int)
+    sim.add_argument(
+        "--autopilot-cost-mode",
+        choices=["balanced", "cost_saver"],
+        help="Cost profile for the autopilot arm (default: preset balanced)",
+    )
     sim.add_argument("--out", help="directory for results.json and report.md")
     sim.add_argument(
         "--note",
@@ -1200,6 +1208,7 @@ def main(argv: list[str] | None = None) -> int:
             "slo_ttft_ms": args.slo_ttft_ms,
             "autopilot_window_seconds": args.autopilot_window_seconds,
             "autopilot_cooldown_windows": args.autopilot_cooldown_windows,
+            "autopilot_cost_mode": args.autopilot_cost_mode,
         }
         started = time.monotonic()
         rows, metadata = run_simulation(

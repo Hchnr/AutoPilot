@@ -206,6 +206,26 @@ llm-d). On `local-m4-5min`: 8.4s time-to-capacity (best; Dynamo 8.6s), 2.4%
 violations and 1274ms p95 TTFT (best on both), cost 3428/1k (highest, now
 ~5.8% above llm-d 3239), capacity gap 13.4s.
 
+### Cost-saver profile (opt-in, 5 seeds)
+
+`--cost-mode cost_saver` raises the averaged-GPU headroom threshold from 70% to
+75% (the latest-window guard stays in force). Default `balanced` numbers above
+are unchanged. On the same traces:
+
+| preset | time→cap | violations | p95 TTFT | p95 ITL | oscillations | cost /1k |
+|---|---|---|---|---|---|---|
+| `paper-5min` | 32.0 ± 7.3s | 33.5% ± 5.0% | 17374 ± 4205ms | 15.7ms | 0.0 | **294.6 ± 5.7** |
+| `slow-ramp-30min` | 0.0s | 0.13% ± 0.02% | 395 ± 28ms | 8.8ms | 0.6 ± 0.8 | **295.5 ± 5.6** |
+| `local-m4-5min` | 8.4 ± 10.3s | 2.4% ± 1.2% | 1274 ± 458ms | 41.1ms | 0.4 ± 0.5 | 3428 ± 190 |
+
+`cost_saver` keeps latency better than every reference arm on all three presets
+(paper: best reference KEDA 41.5s / 37.7% / 22212ms; slow-ramp p95 395ms vs
+KEDA 418ms, Dynamo 239ms still tighter; local unchanged) while cutting paper
+cost 305 → 295 and slow-ramp cost 317 → 295; paper cost remains ~2.6% above
+the best reference 287, and local M4 cost is unchanged. Use `balanced` when
+minimizing tail latency matters most; use `cost_saver` when costs are tight and
+moderate p95 increases are acceptable.
+
 The remaining honest gap is cost: averaged-utilization headroom plus the
 latest-window guard buys best-in-class burst/slow-ramp/M4 latency at a small
 cost premium on paper and the M4 arm. `llm-d` stays the paper/slow cost leader

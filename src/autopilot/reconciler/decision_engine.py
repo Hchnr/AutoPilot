@@ -93,8 +93,14 @@ FAST_PATH_SCALE_UP_CONFIDENCE = 0.80
 # requires the latest window itself high to avoid stale-average over-scaling.
 # The cap/cooldown still bounds overreaction.
 GPU_UTIL_HEADROOM_THRESHOLD = 0.70
+# Cost-saver profile: trade a little latency headroom for lower steady-state
+# capacity by waiting for a slightly higher sustained GPU utilization before
+# pre-scaling. Deliberately mild: raising it to 80% regressed burst latency
+# back to reference-arm levels in 5-seed benchmarks.
+GPU_UTIL_COST_SAVER_HEADROOM_THRESHOLD = 0.75
 HEADROOM_SCALE_UP_CONFIDENCE = 0.60
 HEADROOM_WINDOWS = 3
+COST_MODES = frozenset({"balanced", "cost_saver"})
 
 # Proportional scaling bounds: one cycle can grow capacity to match the observed
 # pressure ratio (e.g. TTFT p95 / SLO), capped so a single pathological reading
@@ -307,6 +313,7 @@ def decide_actions(
     constraints: SloConstraints | None = None,
     safeguard: SafeguardEngine | None = None,
     window_seconds: int = WINDOW_SECONDS,
+    cost_mode: str = "balanced",
 ) -> list[ReconcileAction]:
     """Decide actions from the telemetry analysis results.
 
@@ -368,6 +375,16 @@ def decide_actions(
     # screen; readers would only conclude the system missed an impending OOM
     # window. The preventive "sustained high -> switch to fp8" still uses the
     # mean, because that one cares about long-term occupancy, not this instant.
+    if cost_mode not in COST_MODES:
+        raise ValueError(
+            f"unknown cost_mode {cost_mode!r}; expected one of {sorted(COST_MODES)}"
+        )
+    headroom_threshold = (
+        GPU_UTIL_COST_SAVER_HEADROOM_THRESHOLD
+        if cost_mode == "cost_saver"
+        else GPU_UTIL_HEADROOM_THRESHOLD
+    )
+
     gpu_utils = [r.gpu_utilization for r in telemetry]
     consecutive_low = _trailing_streak(
         windows, gpu_utils, lambda v: _below_ratio_threshold(v, GPU_UTIL_LOW_THRESHOLD)
@@ -1062,7 +1079,7 @@ def decide_actions(
         and len(telemetry) >= HEADROOM_WINDOWS
         and _above_ratio_threshold(
             sum(gpu_utils[-HEADROOM_WINDOWS:]) / HEADROOM_WINDOWS,
-            GPU_UTIL_HEADROOM_THRESHOLD,
+            headroom_threshold,
         )
         # When already beyond the first replica, require the newest window
         # itself above threshold before chaining another headroom step;
@@ -1072,7 +1089,7 @@ def decide_actions(
         # scale-up is not postponed by a single noisy dip.
         and (
             plan.replicas == 1
-            or _above_ratio_threshold(gpu_utils[-1], GPU_UTIL_HEADROOM_THRESHOLD)
+            or _above_ratio_threshold(gpu_utils[-1], headroom_threshold)
         )
         and not _exceeds_latency_slo(latest_ttft, ttft_slo)
         and itl_violations == 0
@@ -1086,7 +1103,7 @@ def decide_actions(
                     from_value=plan.replicas,
                     to_value=plan.replicas + 1,
                     reason=(
-                        f"GPU utilization averaging above {_format_percent(GPU_UTIL_HEADROOM_THRESHOLD)} "
+                        f"GPU utilization averaging above {_format_percent(headroom_threshold)} "
                         f"over {HEADROOM_WINDOWS} windows "
                         f"(latest {_format_percent(gpu_utils[-1])}) with "
                         "latency below SLO — scaling up early to protect headroom"
