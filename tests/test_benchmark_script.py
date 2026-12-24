@@ -202,29 +202,36 @@ def test_autopilot_arm_scales_under_sustained_overload() -> None:
 
 
 def test_autopilot_arm_uses_predictive_and_proportional_steps_on_burst() -> None:
-    # Paper burst with the 15s cadence: the first action is a pre-breach
-    # predictive scale-up in the 80-100% TTFT band; once the SLO is breached,
-    # the severe-overload fast path fires immediately (confidence 0.80) and
-    # uses the growing backlog (capped 2x) to jump 2->4 in one proportional
-    # step without waiting for 3-window confirmation.
+    # Paper burst with the 15s cadence: the first action comes from the
+    # averaged-GPU headroom branch (3-window average >=70%, confidence 0.60)
+    # scaling 1->2; the pre-breach predictive branch then moves 2->3 in the
+    # 80-100% TTFT band (confidence 0.65); once the SLO is breached, the
+    # severe-overload fast path fires immediately (confidence 0.80) for 3->4.
     result = bench.simulate(
         "autopilot", bench.PAPER_GPU_PROFILE, bench.TraceSpec(seed=0)
     )
     actions = result["autopilot_actions"]
+    scale_actions = [a for a in actions if a["action"] == "scale_replicas"]
+    assert scale_actions[0]["from"] == 1
+    assert scale_actions[0]["to"] == 2
+    assert scale_actions[0]["confidence"] == 0.60
+    assert "averaging above" in scale_actions[0]["reason"]
+
     predictive = [a for a in actions if a["reason"].startswith("Predictive:")]
     assert len(predictive) >= 1
     assert predictive[0]["action"] == "scale_replicas"
-    assert predictive[0]["from"] == 1
-    assert predictive[0]["to"] == 2
+    assert predictive[0]["from"] == 2
+    assert predictive[0]["to"] == 3
+    assert predictive[0]["confidence"] == 0.65
+
     fast_path = [
         a
         for a in actions
         if a["action"] == "scale_replicas" and "fast-path" in a["reason"]
     ]
-    assert [(a["from"], a["to"]) for a in fast_path[:1]] == [(2, 4)]
+    assert [(a["from"], a["to"]) for a in fast_path[:1]] == [(3, 4)]
     assert all(a["confidence"] == 0.8 for a in fast_path)
-    assert "queue" in fast_path[0]["reason"]
-    assert result["metrics"]["time_to_capacity_s"] == 41.0
+    assert result["metrics"]["time_to_capacity_s"] == 26.0
 
 
 def test_autopilot_arm_does_not_act_within_first_window() -> None:
