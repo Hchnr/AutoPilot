@@ -146,6 +146,7 @@ def main() -> None:
                             offset_s=m.offset_s + shift,
                             queue_depth=m.queue_depth,
                             kv_cache_usage=m.kv_cache_usage,
+                            requests_processing=m.requests_processing,
                         )
                     )
                 s = summarize(res)
@@ -179,7 +180,12 @@ def main() -> None:
         samples=samples, wall_seconds=wall, metrics_samples=metrics_samples
     )
     written = write_telemetry(
-        result, None, out / "telemetry.jsonl", window_seconds=window, start_time=epoch0
+        result,
+        None,
+        out / "telemetry.jsonl",
+        window_seconds=window,
+        start_time=epoch0,
+        total_slots=plan.max_num_seqs * plan.replicas,
     )
     (out / "run_log.json").write_text(
         json.dumps(

@@ -136,6 +136,7 @@ def run_verification(
     )
 
     telemetry_note = ""
+    total_slots = plan.max_num_seqs * plan.replicas
     if emit_telemetry:
         telemetry_path = output_dir / "telemetry.jsonl"
         windows_written = write_telemetry(
@@ -144,14 +145,16 @@ def run_verification(
             telemetry_path,
             window_seconds=telemetry_window_seconds,
             start_time=run_started,
+            total_slots=total_slots,
         )
         telemetry_note = (
             f"\nTelemetry windows: {telemetry_path} ({windows_written} window(s) of"
             f" {telemetry_window_seconds:.0f}s; queue_depth from /metrics"
-            " requests_deferred; gpu_utilization is a placeholder 0.0 —"
-            " llama.cpp does not expose a GPU utilization ratio, so do not read"
-            " low-utilization decisions as measured; a window shorter than reconcile's"
-            " 300s window will be merged into one record by reconcile)"
+            " requests_deferred; gpu_utilization is the busy-slot ratio"
+            " requests_processing / total parallel slots — llama.cpp exposes no GPU"
+            " utilization ratio, so treat 0.0 from an unsampled window as unknown;"
+            " a window shorter than reconcile's 300s window will be merged into one"
+            " record by reconcile)"
         )
 
     itls_all = [v for s in result.successful for v in s.itl_ms]
@@ -162,6 +165,20 @@ def run_verification(
             f" across replicas; {len(result.metrics_samples)} /metrics samples —"
             " llama.cpp's requests_deferred)"
         )
+    processing_samples = [
+        m.requests_processing
+        for m in result.metrics_samples
+        if m.requests_processing is not None
+    ]
+    if processing_samples and total_slots > 0:
+        busy = sum(processing_samples) / len(processing_samples) / total_slots
+        utilization_line = (
+            f"{min(1.0, max(0.0, busy)):.0%} (mean requests_processing / {total_slots}"
+            " parallel slots — busy-slot proxy; llama.cpp exposes no GPU utilization"
+            " ratio)"
+        )
+    else:
+        utilization_line = "n/a (no /metrics requests_processing samples)"
     lines = [
         "# Local Verification Report",
         "",
@@ -185,6 +202,7 @@ def run_verification(
         f"- KV cache usage at end of run:"
         f" {'n/a (metric unavailable)' if kv_usage is None else f'{kv_usage:.0%}'}",
         f"- Queue depth: {queue_line}",
+        f"- Utilization (busy slots): {utilization_line}",
         "",
     ]
     if verdict_notes:

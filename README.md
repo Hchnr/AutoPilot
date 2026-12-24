@@ -133,9 +133,16 @@ Scope and disclosures:
   windows and act. `queue_depth` is sampled from llama.cpp's `/metrics`
   (`requests_deferred`, summed over replicas, averaged per window), which is
   what makes reconcile's predictive scale-up signal (queue rising while TTFT
-  is still inside the budget) observable. `gpu_utilization` remains a
-  placeholder `0.0` (llama.cpp exposes no GPU utilization ratio); the report
-  says so next to the emitted path.
+  is still inside the budget) observable. `gpu_utilization` is measured too:
+  it is the window's mean `/metrics` `requests_processing` (summed over
+  replicas) divided by the deployed parallel slots (`replicas ×
+  max_num_seqs`) — a busy-slot utilization proxy, since llama.cpp exposes no
+  GPU utilization ratio. That keeps the scale-down check (sustained `< 0.25`)
+  reading a real occupancy signal on the local backend instead of an
+  always-idle constant; it is `0.0` only when a window has no
+  `requests_processing` sample or the slot count is unknown, and both the
+  report (`Utilization (busy slots):`) and the telemetry note say which case
+  applied.
 
 #### Dynamic closed loop on a local host
 
