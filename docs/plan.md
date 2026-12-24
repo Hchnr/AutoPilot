@@ -251,7 +251,7 @@ class SafeguardEngine:
     LOW_RISK_ACTIONS   = {scale_replicas, adjust_max_num_seqs}
 ```
 
-> Note: the current implementation expresses cooldown and confirmation in "windows" rather than "minutes" (fixed 5-minute window granularity); `min_sample_count`, `recovery_observation_windows`, etc. are not yet implemented and do not take effect in code for now.
+> Note: the current implementation expresses cooldown and confirmation in "windows" whose length is configurable (`--window-seconds`, default 300s); cooldown is configurable via `--cooldown-windows` (default 3). `min_sample_count`, `recovery_observation_windows`, etc. are not yet implemented and do not take effect in code for now.
 
 ### 4.8 Report Generation (`src/autopilot/reporter/`)
 
