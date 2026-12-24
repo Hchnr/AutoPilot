@@ -101,6 +101,8 @@ GPU_UTIL_COST_SAVER_HEADROOM_THRESHOLD = 0.75
 HEADROOM_SCALE_UP_CONFIDENCE = 0.60
 HEADROOM_WINDOWS = 3
 COST_MODES = frozenset({"balanced", "cost_saver"})
+HEADROOM_THRESHOLD_MIN = 0.65
+HEADROOM_THRESHOLD_MAX = 0.85
 
 # Proportional scaling bounds: one cycle can grow capacity to match the observed
 # pressure ratio (e.g. TTFT p95 / SLO), capped so a single pathological reading
@@ -314,6 +316,7 @@ def decide_actions(
     safeguard: SafeguardEngine | None = None,
     window_seconds: int = WINDOW_SECONDS,
     cost_mode: str = "balanced",
+    headroom_threshold: float | None = None,
 ) -> list[ReconcileAction]:
     """Decide actions from the telemetry analysis results.
 
@@ -379,11 +382,23 @@ def decide_actions(
         raise ValueError(
             f"unknown cost_mode {cost_mode!r}; expected one of {sorted(COST_MODES)}"
         )
-    headroom_threshold = (
-        GPU_UTIL_COST_SAVER_HEADROOM_THRESHOLD
-        if cost_mode == "cost_saver"
-        else GPU_UTIL_HEADROOM_THRESHOLD
-    )
+    if headroom_threshold is not None:
+        if not math.isfinite(headroom_threshold) or not (
+            HEADROOM_THRESHOLD_MIN <= headroom_threshold <= HEADROOM_THRESHOLD_MAX
+        ):
+            raise ValueError(
+                "headroom_threshold must be between "
+                f"{HEADROOM_THRESHOLD_MIN} and {HEADROOM_THRESHOLD_MAX}, "
+                f"got {headroom_threshold!r}"
+            )
+        effective_headroom_threshold = headroom_threshold
+    else:
+        effective_headroom_threshold = (
+            GPU_UTIL_COST_SAVER_HEADROOM_THRESHOLD
+            if cost_mode == "cost_saver"
+            else GPU_UTIL_HEADROOM_THRESHOLD
+        )
+    headroom_threshold = effective_headroom_threshold
 
     gpu_utils = [r.gpu_utilization for r in telemetry]
     consecutive_low = _trailing_streak(

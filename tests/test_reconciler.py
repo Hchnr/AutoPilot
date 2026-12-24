@@ -3084,6 +3084,52 @@ class TestPredictiveScaleUp:
         )
         assert not any("protect headroom" in a.reason for a in cost_saver)
 
+    def test_explicit_headroom_threshold_overrides_cost_mode(self, current_plan):
+        telemetry = [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{i * 5:02d}:00Z",
+                request_rate=10.0,
+                queue_depth=2,
+                p95_ttft_ms=300,
+                p95_itl_ms=30,
+                gpu_utilization=gpu,
+                kv_cache_utilization=0.5,
+                error_rate=0.001,
+            )
+            for i, gpu in enumerate([0.72, 0.72, 0.73])  # avg 0.723
+        ]
+        analysis = analyze_telemetry(telemetry)
+        default = decide_actions(current_plan, telemetry, analysis)
+        assert any("protect headroom" in a.reason for a in default)
+        stricter = decide_actions(
+            current_plan,
+            telemetry,
+            analysis,
+            headroom_threshold=0.78,
+        )
+        assert not any("protect headroom" in a.reason for a in stricter)
+        looser = decide_actions(
+            current_plan,
+            telemetry,
+            analysis,
+            cost_mode="cost_saver",
+            headroom_threshold=0.72,
+        )
+        assert any("protect headroom" in a.reason for a in looser)
+        assert "72%" in next(
+            a.reason for a in looser if "protect headroom" in a.reason
+        )
+
+    def test_invalid_headroom_threshold_is_rejected(self, current_plan):
+        telemetry = _make_telemetry(count=3)
+        analysis = analyze_telemetry(telemetry)
+        with pytest.raises(ValueError, match="headroom_threshold"):
+            decide_actions(current_plan, telemetry, analysis, headroom_threshold=0.5)
+        with pytest.raises(ValueError, match="headroom_threshold"):
+            decide_actions(
+                current_plan, telemetry, analysis, headroom_threshold=float("nan")
+            )
+
     def test_unknown_cost_mode_is_rejected(self, current_plan):
         telemetry = _make_telemetry(count=3)
         analysis = analyze_telemetry(telemetry)

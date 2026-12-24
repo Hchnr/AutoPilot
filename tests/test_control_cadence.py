@@ -127,6 +127,7 @@ def test_reconcile_short_windows_trigger_action_where_300s_does_not(
         "window_seconds": 60,
         "cooldown_windows": 1,
         "cost_mode": "balanced",
+        "headroom_threshold": None,
     }
     assert short.actions, "5 minutes of SLO violations in 60s windows must trigger an action"
 

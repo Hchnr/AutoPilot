@@ -206,9 +206,10 @@ GPU headroom, severe fast path). The cadence is configurable with
 `--window-seconds` / `--cooldown-windows` (the benchmark uses 15s / 1), and
 `--cost-mode balanced|cost_saver` selects the GPU-headroom pre-scaling
 threshold (70% vs 75%); `cost_saver` trims cost at the price of later
-pre-scaling (see `docs/benchmark.md`), so the default "timely" behavior here
-is ~15 minutes of sustained violation by design — the anti-flapping
-confirmation is deliberate, not a detection delay bug. A
+pre-scaling (see `docs/benchmark.md`). An explicit `--headroom-threshold`
+(0.65–0.85) overrides the profile for workload-specific Pareto tuning, so the
+default "timely" behavior here is ~15 minutes of sustained violation by design
+— the anti-flapping confirmation is deliberate, not a detection delay bug. A
 single `verify` burst shorter than one window therefore produces one row and
 no action; the `scenario_4` SLO (`p95_itl_ms: 60`) is calibrated so the real
 local measurements separate cleanly: one replica under concurrency 32 measures
@@ -445,7 +446,7 @@ The reconciler watches runtime telemetry and decides whether to adjust:
 | OOM events | Any OOM | Aggressively reduce `max_num_seqs`; at the floor, switch to FP8 KV / recommend a different pool |
 | Elevated error rate | Average error rate > 5% | No automatic config change; flag for manual investigation of application/upstream faults (never reported as healthy; still surfaced in cycles that also produce actions, with the note that the action does not fix request failures; not repeated as a "latency normal" claim when unresolved latency/capacity signals exist in the same cycle) |
 | Predictive scale-up (TTFT approaching SLO) | Latest TTFT in the 80%–100% band with no violation, OR one mild breach (<1.25× SLO), AND load evidence (TTFT jumps ≥1.25× over the prior 3-window baseline and queue ≥1.15× or request rate ≥1.25×) | Proactive `scale_replicas` +1 at low confidence (0.65), gated by GPU pool/budget headroom; when headroom is missing, the advisory is disclosed as `predictive_scale_up_blocked` instead of emitting an unexecutable action |
-| Sustained GPU headroom | Latest 3-window average ≥70% GPU utilization (`cost_saver` mode: ≥75%) while TTFT/ITL remain inside SLO (TPOT/ITL predictive headroom not yet covered); when already beyond one replica, the newest window also has to clear the threshold | Proactive `scale_replicas` +1 at confidence 0.60, gated by GPU pool/budget headroom (discloses `predictive_scale_up_blocked` when no spare GPU); does not fire on active latency violations |
+| Sustained GPU headroom | Latest 3-window average ≥70% GPU utilization (`cost_saver` mode: ≥75%; explicit `--headroom-threshold` overrides both) while TTFT/ITL remain inside SLO (TPOT/ITL predictive headroom not yet covered); when already beyond one replica, the newest window also has to clear the threshold | Proactive `scale_replicas` +1 at confidence 0.60, gated by GPU pool/budget headroom (discloses `predictive_scale_up_blocked` when no spare GPU); does not fire on active latency violations |
 
 **Safeguards:**
 - **Consecutive-window confirmation** — a single-window blip triggers nothing, except a load-corroborated mild breach (adds +1 at 0.65) or a severe overload window with saturated GPU (fast path at 0.80); both stay subject to cooldown and caps
@@ -521,7 +522,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1213 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1215 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):
