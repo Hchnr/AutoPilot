@@ -252,6 +252,43 @@ autopilot reconcile \
   --output /tmp/predictive/reconcile/
 ```
 
+### Autoscaler Benchmark vs KEDA, llm-d and Dynamo
+
+[`scripts/autoscaler_benchmark.py`](scripts/autoscaler_benchmark.py) compares
+four autoscalers on one shared, deterministic workload (default: 5 → 15 → 5 QPS
+over 5 minutes, Pareto 256–4096 input / 256 output tokens, 60s cold start, 1–4
+replicas, 2000ms TTFT SLO). The `keda`, `llm-d` and `dynamo` arms are reference
+reimplementations of their published control logic; the `autopilot` arm drives
+the real `analyze_telemetry` + `decide_actions` + `SafeguardEngine` over
+simulated 300s telemetry windows. Same metrics for every arm: time-to-capacity,
+TTFT violation rate, p95 TTFT/ITL, replica oscillations, and replica-seconds
+per 1k requests. `analyze` imports externally measured JSON files into the same
+table for live-cluster comparisons.
+
+5-seed results on `paper-5min`:
+
+| policy | time→cap (s) | TTFT viol. % | p95 TTFT (ms) | oscillations | replica-s / 1k req |
+|---|---|---|---|---|---|
+| keda | 41.5 ± 0.0 | 37.7% ± 13.1% | 22212 ± 9650 | 0.0 ± 0.0 | 287 ± 10 |
+| llm-d | 47.5 ± 7.3 | 45.5% ± 5.1% | 26771 ± 4553 | 0.4 ± 0.5 | 278 ± 4 |
+| dynamo | 44.5 ± 11.2 | 37.8% ± 15.8% | 19455 ± 10745 | 0.0 ± 0.0 | 285 ± 13 |
+| autopilot | n/a | 86.5% ± 0.5% | 209118 ± 3780 | 0.0 ± 0.0 | 92 ± 1 |
+
+**Honest verdict:** AutoPilot does not meet the acceptance bar today. The
+as-shipped controller's fixed 300s window plus 3-window confirmation/cooldown
+cannot react inside these traces, so it loses on time-to-capacity and TTFT
+violations and saves capacity only by under-provisioning. The benchmark makes
+that gap reproducible and points at control cadence (not thresholds) as the
+thing to fix. Reproduce:
+
+```bash
+python scripts/autoscaler_benchmark.py simulate \
+  --preset paper-5min --seeds 0,1,2,3,4 --out /tmp/bench_paper
+```
+
+See [docs/benchmark.md](docs/benchmark.md) for the full method, the
+`slow-ramp-30min` / `local-m4-5min` presets and the live-results JSON schema.
+
 ### Cost Tiers and Scale-to-Zero
 
 - **Spot/preemptible pools**: declare `pricing_model: spot` on a `cluster.yaml` pool and its (lower) price flows into cost scoring. Because spot capacity is reclaimable, the disaggregation advisory keeps the long-running decode pool on on-demand capacity unless a spot discount exceeds 10%, and the plan report warns when the recommended plan runs on a spot pool (naming the on-demand fallback pools, or that none exist).
@@ -416,12 +453,13 @@ See [docs/extending.md](docs/extending.md).
 
 - [Scenario analysis](docs/scenario-analysis.md) — input differences per scenario, plan selection logic, reconcile behavior interpretation
 - [Key design considerations](docs/key-considerations.md) — 12 core design decisions, their implementation, and verification
+- [Autoscaler benchmark](docs/benchmark.md) — minimal acceptance comparison against KEDA, llm-d and Dynamo
 
 ## Testing
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1141 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1163 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):

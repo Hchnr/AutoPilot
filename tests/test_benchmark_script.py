@@ -1,0 +1,463 @@
+"""Tests for the offline autoscaler comparison script.
+
+The script lives under ``scripts/`` (not an importable package), so it is
+loaded by path. Tests pin determinism, shared-workload semantics, metric
+definitions, policy integration with the real reconcile engine, aggregation
+and the live-results JSON contract.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import random
+import sys
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_PATH = ROOT / "scripts" / "autoscaler_benchmark.py"
+
+
+def _load() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("autoscaler_benchmark", SCRIPT_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+bench = _load()
+
+
+def _spec(**overrides):
+    base = {
+        "shape": "paper",
+        "duration": 60.0,
+        "qps_low": 0.4,
+        "qps_high": 1.2,
+        "startup_delay": 5.0,
+        "max_replicas": 4,
+        "slo_ttft_ms": 2000.0,
+        "input_tokens_min": 64,
+        "input_tokens_max": 256,
+        "output_tokens": 16,
+        "seed": 0,
+    }
+    base.update(overrides)
+    return bench.TraceSpec(**base)
+
+
+# ---------------------------------------------------------------------------
+# Workload and capacity model
+# ---------------------------------------------------------------------------
+
+
+def test_policy_factories_cover_all_declared_policies() -> None:
+    assert tuple(bench.POLICY_FACTORIES) == bench.POLICIES
+    for name in bench.POLICIES:
+        assert bench.POLICY_FACTORIES[name].name == name
+
+
+def test_offered_qps_paper_shape_and_zero_after_trace() -> None:
+    spec = bench.TraceSpec()
+    assert bench.offered_qps(spec, -1.0) == 0.0
+    assert bench.offered_qps(spec, 0.0) == 5.0
+    assert bench.offered_qps(spec, 60.0) == 5.0
+    assert bench.offered_qps(spec, 90.0) == pytest.approx(10.0)
+    assert bench.offered_qps(spec, 120.0) == 15.0
+    assert bench.offered_qps(spec, 240.0) == 15.0
+    assert bench.offered_qps(spec, 270.0) == pytest.approx(10.0)
+    assert bench.offered_qps(spec, 299.999) == pytest.approx(5.0, abs=0.01)
+    assert bench.offered_qps(spec, 300.0) == 0.0
+
+
+def test_offered_qps_slow_ramp_has_longer_ramp() -> None:
+    spec = bench.TraceSpec(shape="slow-ramp", duration=1800.0)
+    assert bench.offered_qps(spec, 180.0) == 5.0
+    assert bench.offered_qps(spec, 630.0) == pytest.approx(10.0)
+    assert bench.offered_qps(spec, 1080.0) == 15.0
+    assert bench.offered_qps(spec, 1530.0) == 15.0
+    with pytest.raises(ValueError, match="unknown trace shape"):
+        bench.offered_qps(bench.TraceSpec(shape="nope"), 1.0)
+
+
+def test_required_replicas_matches_serial_work_and_clamps_to_one() -> None:
+    spec = bench.TraceSpec()
+    profile = bench.PAPER_GPU_PROFILE
+    work = bench.request_work_seconds(profile, spec)
+    assert work == pytest.approx(1024 / 15000 + 256 / 3000)
+    assert bench.required_replicas(0.0, profile, spec) == 1
+    assert bench.required_replicas(5.0, profile, spec) == 1
+    assert bench.required_replicas(15.0, profile, spec) == 3
+
+
+def test_local_m4_profile_reads_measured_values() -> None:
+    profile = bench.load_local_m4_profile()
+    assert profile.name == "local-m4"
+    assert profile.prefill_tps == pytest.approx(3682.0)
+    assert profile.decode_tps == pytest.approx(180.0, abs=2.0)
+    assert profile.slots == 16
+
+
+def test_metric_helpers_handle_empty_and_ordering() -> None:
+    assert bench._nearest_rank_p95([]) == 0.0
+    assert bench._nearest_rank_p95([float(i) for i in range(1, 101)]) == 95.0
+    assert bench._weighted_p95([]) == 0.0
+    assert bench._weighted_p95([(100.0, 90), (900.0, 10)]) == 900.0
+    rng = random.Random(7)
+    spec = _spec()
+    samples = [bench._sample_input_tokens(rng, spec) for _ in range(50)]
+    assert all(64 <= value <= 256 for value in samples)
+
+
+# ---------------------------------------------------------------------------
+# Simulation contract
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("policy", bench.POLICIES)
+def test_every_policy_produces_finite_metrics(policy: str) -> None:
+    result = bench.simulate(policy, bench.PAPER_GPU_PROFILE, _spec())
+    metrics = result["metrics"]
+    for key in bench.REQUIRED_METRICS:
+        assert key in metrics
+    assert metrics["requests"] > 0
+    assert 0.0 <= metrics["ttft_violation_rate"] <= 1.0
+    assert metrics["p95_ttft_ms"] >= 0.0
+    assert metrics["p95_itl_ms"] >= 0.0
+    assert metrics["replica_oscillations"] >= 0
+    assert metrics["replica_seconds"] > 0.0
+    if metrics["time_to_capacity_s"] is not None:
+        assert metrics["time_to_capacity_s"] >= 0.0
+    assert result["seed"] == 0
+
+
+def test_simulation_is_deterministic_per_seed() -> None:
+    spec = _spec()
+    first = bench.simulate("keda", bench.PAPER_GPU_PROFILE, spec)
+    second = bench.simulate("keda", bench.PAPER_GPU_PROFILE, spec)
+    assert first == second
+    other_seed = bench.simulate(
+        "keda", bench.PAPER_GPU_PROFILE, _spec(seed=1)
+    )
+    assert other_seed["metrics"]["requests"] != first["metrics"]["requests"]
+
+
+def test_autopilot_arm_drives_real_reconcile_engine_over_300s_windows() -> None:
+    result = bench.simulate("autopilot", bench.PAPER_GPU_PROFILE, _spec(duration=700.0))
+    telemetry = result["autopilot_telemetry"]
+    assert len(telemetry) >= 2
+    stamps = [entry["timestamp"] for entry in telemetry]
+    assert len(set(stamps)) == len(stamps)
+    assert "autopilot_actions" in result
+    for action in result["autopilot_actions"]:
+        assert action["action"] in {"scale_replicas", "adjust_max_num_seqs"}
+        assert action["reason"]
+
+
+def test_autopilot_arm_scales_under_sustained_overload() -> None:
+    # The 5->15->5 QPS slow ramp overloads one replica for many consecutive
+    # 300s windows; the as-shipped engine must eventually react and record it.
+    result = bench.simulate(
+        "autopilot",
+        bench.PAPER_GPU_PROFILE,
+        bench.TraceSpec(
+            shape="slow-ramp", duration=1200.0, startup_delay=10.0, max_replicas=4
+        ),
+    )
+    assert result["metrics"]["first_scale_up_s"] is not None
+    assert result["autopilot_actions"]
+    first = result["autopilot_actions"][0]
+    assert first["action"] == "scale_replicas"
+    assert first["to"] >= 2
+    assert result["metrics"]["ttft_violation_rate"] > 0.0
+
+
+def test_autopilot_arm_does_not_act_within_first_window() -> None:
+    result = bench.simulate("autopilot", bench.PAPER_GPU_PROFILE, _spec(duration=120.0))
+    assert result["autopilot_actions"] == []
+    assert result["metrics"]["first_scale_up_s"] is None
+    assert result["scale_events"] == []
+
+
+def test_keda_scales_when_queue_exceeds_target() -> None:
+    spec = _spec()
+    profile = bench.CapacityProfile(
+        "tiny", prefill_tps=200.0, decode_tps=20.0, slots=4, base_ttft_ms=10, base_itl_ms=1
+    )
+    result = bench.simulate("keda", profile, spec)
+    assert result["metrics"]["first_scale_up_s"] is not None
+    assert result["metrics"]["scale_up_events"] >= 1
+    assert result["metrics"]["peak_required_replicas"] > 1
+
+
+def test_startup_delay_is_reflected_in_time_to_capacity() -> None:
+    slow_start = bench.simulate(
+        "keda",
+        bench.PAPER_GPU_PROFILE,
+        bench.TraceSpec(
+            duration=120.0, qps_low=15.0, qps_high=15.0, startup_delay=20.0
+        ),
+    )
+    no_start = bench.simulate(
+        "keda",
+        bench.PAPER_GPU_PROFILE,
+        bench.TraceSpec(
+            duration=120.0, qps_low=15.0, qps_high=15.0, startup_delay=0.0
+        ),
+    )
+    fast = no_start["metrics"]["time_to_capacity_s"]
+    slow = slow_start["metrics"]["time_to_capacity_s"]
+    assert fast is not None and slow is not None
+    assert 15.0 <= fast <= 15.5
+    assert 35.0 <= slow <= 35.5
+    assert slow - fast >= 19.0
+
+
+# ---------------------------------------------------------------------------
+# Aggregation, rendering and live-run import
+# ---------------------------------------------------------------------------
+
+
+def test_aggregate_runs_means_stds_and_na_handling() -> None:
+    runs = [
+        {
+            "policy": "keda",
+            "metrics": {
+                "time_to_capacity_s": 10.0,
+                "ttft_violation_rate": 0.2,
+                "p95_ttft_ms": 100.0,
+                "p95_itl_ms": 10.0,
+                "replica_oscillations": 0,
+                "replica_seconds": 100.0,
+                "requests": 10,
+                "cost_per_1k_requests": 1000.0,
+                "scale_up_events": 1,
+                "scale_down_events": 0,
+                "capacity_gap_seconds": 3.0,
+            },
+        },
+        {
+            "policy": "keda",
+            "metrics": {
+                "time_to_capacity_s": 20.0,
+                "ttft_violation_rate": 0.4,
+                "p95_ttft_ms": 300.0,
+                "p95_itl_ms": 30.0,
+                "replica_oscillations": 2,
+                "replica_seconds": 300.0,
+                "requests": 30,
+                "cost_per_1k_requests": 3000.0,
+                "scale_up_events": 3,
+                "scale_down_events": 2,
+                "capacity_gap_seconds": 9.0,
+            },
+        },
+        {
+            "policy": "autopilot",
+            "metrics": {
+                "time_to_capacity_s": None,
+                "ttft_violation_rate": 0.5,
+                "p95_ttft_ms": 500.0,
+                "p95_itl_ms": 20.0,
+                "replica_oscillations": 0,
+                "replica_seconds": 200.0,
+                "requests": 10,
+                "cost_per_1k_requests": 2000.0,
+                "scale_up_events": 0,
+                "scale_down_events": 0,
+                "capacity_gap_seconds": 5.0,
+            },
+        },
+    ]
+    rows = bench.aggregate_runs(runs)
+    assert [row["policy"] for row in rows] == ["keda", "autopilot"]
+    keda = rows[0]
+    assert keda["seeds"] == 2
+    assert keda["p95_ttft_ms_mean"] == pytest.approx(200.0)
+    assert keda["p95_ttft_ms_std"] == pytest.approx(100.0)
+    assert keda["scale_up_events_mean"] == pytest.approx(2.0)
+    assert keda["scale_down_events_mean"] == pytest.approx(1.0)
+    assert keda["capacity_gap_seconds_mean"] == pytest.approx(6.0)
+    autopilot = rows[1]
+    assert autopilot["time_to_capacity_s_mean"] is None
+    assert autopilot["time_to_capacity_s_std"] == 0.0
+
+
+def test_render_markdown_single_vs_multi_seed_and_none() -> None:
+    row_single = bench.aggregate_runs(
+        [
+            {
+                "policy": "keda",
+                "metrics": {
+                    "time_to_capacity_s": None,
+                    "ttft_violation_rate": 0.25,
+                    "p95_ttft_ms": 1234.0,
+                    "p95_itl_ms": 20.0,
+                    "replica_oscillations": 1,
+                    "replica_seconds": 100.0,
+                    "requests": 10,
+                    "cost_per_1k_requests": 250.0,
+                },
+            }
+        ]
+    )
+    text = bench.render_markdown(row_single, "# header")
+    assert "| policy | time→cap (s) |" in text
+    assert "| keda | n/a | 25.0% | 1234 | 20 | 1.0 | 250 |" in text
+    assert " ± " not in text.split("Metrics:")[0]
+    assert "Metrics: mean ± population std" in text
+
+    row_multi = bench.aggregate_runs(
+        [
+            {
+                "policy": "keda",
+                "metrics": {
+                    "time_to_capacity_s": 10.0,
+                    "ttft_violation_rate": 0.2,
+                    "p95_ttft_ms": 100.0,
+                    "p95_itl_ms": 10.0,
+                    "replica_oscillations": 0,
+                    "replica_seconds": 100.0,
+                    "requests": 10,
+                    "cost_per_1k_requests": 100.0,
+                },
+            },
+            {
+                "policy": "keda",
+                "metrics": {
+                    "time_to_capacity_s": 20.0,
+                    "ttft_violation_rate": 0.4,
+                    "p95_ttft_ms": 300.0,
+                    "p95_itl_ms": 30.0,
+                    "replica_oscillations": 2,
+                    "replica_seconds": 300.0,
+                    "requests": 30,
+                    "cost_per_1k_requests": 300.0,
+                },
+            },
+        ]
+    )
+    multi = bench.render_markdown(row_multi, "# header")
+    assert "15.0 ± 5.0" in multi
+    assert "30.0% ± 10.0%" in multi
+    assert "200 ± 100" in multi
+
+
+def test_analyze_live_validates_and_renders(tmp_path: Path) -> None:
+    metrics = {
+        "time_to_capacity_s": 12.0,
+        "ttft_violation_rate": 0.1,
+        "p95_ttft_ms": 900.0,
+        "p95_itl_ms": 25.0,
+        "replica_oscillations": 1,
+        "replica_seconds": 500.0,
+        "requests": 1000,
+    }
+    path_a = tmp_path / "keda.json"
+    path_b = tmp_path / "llm-d.json"
+    path_a.write_text(
+        json.dumps({"policy": "keda", "metrics": metrics}), encoding="utf-8"
+    )
+    path_b.write_text(
+        json.dumps({"policy": "llm-d", "seed": 3, "metrics": metrics}),
+        encoding="utf-8",
+    )
+    loaded = bench.load_live_run(path_a)
+    assert loaded["seed"] == 0
+    report = bench.analyze_live([path_a, path_b])
+    assert "Live-cluster results" in report
+    assert "Schema per arm:" in report
+    assert "| keda | 12.0 | 10.0% | 900 | 25 | 1.0 | 500 |" in report
+    assert "| llm-d | 12.0 | 10.0% | 900 | 25 | 1.0 | 500 |" in report
+
+
+def test_load_live_run_rejects_bad_schema(tmp_path: Path) -> None:
+    missing_top = tmp_path / "bad_top.json"
+    missing_top.write_text(json.dumps({"policy": "keda"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="expected keys 'policy' and 'metrics'"):
+        bench.load_live_run(missing_top)
+
+    missing_metric = tmp_path / "bad_metric.json"
+    missing_metric.write_text(
+        json.dumps({"policy": "keda", "metrics": {"requests": 1}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="metrics missing keys"):
+        bench.load_live_run(missing_metric)
+
+
+def test_cli_simulate_and_analyze_write_reports(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "sim"
+    code = bench.main(
+        [
+            "simulate",
+            "--preset",
+            "paper-5min",
+            "--seeds",
+            "0",
+            "--policies",
+            "keda,autopilot",
+            "--duration",
+            "40",
+            "--startup-delay",
+            "2",
+            "--out",
+            str(out),
+        ]
+    )
+    assert code == 0
+    assert (out / "report.md").exists()
+    payload = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    assert [row["policy"] for row in payload["aggregate"]] == ["keda", "autopilot"]
+    assert payload["metadata"]["trace"]["seeds"] == [0]
+    assert payload["metadata"]["elapsed_s"] >= 0.0
+    assert "Autoscaler benchmark — paper-5min" in (out / "report.md").read_text()
+
+    live_dir = tmp_path / "live"
+    live_dir.mkdir()
+    for policy in ("keda", "dynamo"):
+        (live_dir / f"{policy}.json").write_text(
+            json.dumps(
+                {
+                    "policy": policy,
+                    "metrics": {
+                        "time_to_capacity_s": 1.0,
+                        "ttft_violation_rate": 0.0,
+                        "p95_ttft_ms": 100.0,
+                        "p95_itl_ms": 10.0,
+                        "replica_oscillations": 0,
+                        "replica_seconds": 10.0,
+                        "requests": 10,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+    out_live = tmp_path / "live_out"
+    assert (
+        bench.main(
+            [
+                "analyze",
+                "--inputs",
+                str(live_dir / "keda.json"),
+                str(live_dir / "dynamo.json"),
+                "--out",
+                str(out_live),
+            ]
+        )
+        == 0
+    )
+    assert "Live-cluster results" in (out_live / "report.md").read_text()
+    assert "Autoscaler benchmark" in capsys.readouterr().out
+
+
+def test_cli_rejects_unknown_policy() -> None:
+    with pytest.raises(SystemExit):
+        bench.main(["simulate", "--policies", "not-a-policy"])
