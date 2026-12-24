@@ -44,6 +44,7 @@ port = int(args[args.index("--port") + 1])
 mode = os.environ.get("FAKE_LLAMA_MODE", "ok")
 deferred = int(os.environ.get("FAKE_LLAMA_DEFERRED", "0"))
 processing = int(os.environ.get("FAKE_LLAMA_PROCESSING", "1"))
+metrics_style = os.environ.get("FAKE_METRICS_STYLE", "llama")
 if os.environ.get("FAKE_LLAMA_NOISY"):
     # More than a 64KB pipe buffer: a PIPE-backed parent that never drains it
     # would block this process forever before it even listens.
@@ -59,13 +60,24 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(b'{"status":"ok"}')
         elif self.path == "/metrics":
             self.send_response(200); self.end_headers()
-            self.wfile.write((
-                "# TYPE llama_kv_cache_usage gauge\\nllama_kv_cache_usage 0.25\\n"
-                "# TYPE llamacpp:requests_processing gauge\\n"
-                "llamacpp:requests_processing %d\\n"
-                "# TYPE llamacpp:requests_deferred gauge\\n"
-                "llamacpp:requests_deferred %d\\n" % (processing, deferred)
-            ).encode())
+            if metrics_style == "vllm":
+                body = (
+                    "# TYPE vllm:num_requests_waiting gauge\\n"
+                    "vllm:num_requests_waiting %d\\n"
+                    "# TYPE vllm:num_requests_running gauge\\n"
+                    "vllm:num_requests_running %d\\n"
+                    "# TYPE vllm:gpu_cache_usage_perc gauge\\n"
+                    "vllm:gpu_cache_usage_perc 0.5\\n" % (deferred, processing)
+                )
+            else:
+                body = (
+                    "# TYPE llama_kv_cache_usage gauge\\nllama_kv_cache_usage 0.25\\n"
+                    "# TYPE llamacpp:requests_processing gauge\\n"
+                    "llamacpp:requests_processing %d\\n"
+                    "# TYPE llamacpp:requests_deferred gauge\\n"
+                    "llamacpp:requests_deferred %d\\n" % (processing, deferred)
+                )
+            self.wfile.write(body.encode())
         else:
             self.send_response(404); self.end_headers()
     def do_POST(self):
@@ -422,6 +434,24 @@ class TestBench:
         assert metrics["kv_cache_usage"] == 0.25
         assert scrape_metrics("http://127.0.0.1:1") is None
 
+    def test_scrape_metrics_recognizes_vllm_names(self, fake_binary, monkeypatch):
+        monkeypatch.setenv("FAKE_METRICS_STYLE", "vllm")
+        monkeypatch.setenv("FAKE_LLAMA_DEFERRED", "7")
+        monkeypatch.setenv("FAKE_LLAMA_PROCESSING", "2")
+        server = ServerHandle(str(fake_binary), ["--port", "18919"], ready_timeout=10)
+        server.start()
+        try:
+            server.wait_ready()
+            metrics = scrape_metrics(server.base_url)
+            kv = scrape_kv_usage(server.base_url)
+        finally:
+            server.stop()
+        assert metrics is not None
+        assert metrics["requests_deferred"] == 7.0
+        assert metrics["requests_processing"] == 2.0
+        assert metrics["kv_cache_usage"] == 0.5
+        assert kv == 0.5
+
     def test_run_benchmark_samples_queue_depth_across_replicas(
         self, fake_binary, monkeypatch
     ):
@@ -706,8 +736,8 @@ slo_snapshot:
 
     def test_unsupported_plan_rejected_before_launch(self, tmp_path):
         plan = tmp_path / "plan.yaml"
-        plan.write_text(self._PLAN_YAML.replace("backend: llama.cpp", "backend: vllm"), encoding="utf-8")
-        with pytest.raises(VerifyError, match="only supports llama.cpp"):
+        plan.write_text(self._PLAN_YAML.replace("backend: llama.cpp", "backend: sglang"), encoding="utf-8")
+        with pytest.raises(VerifyError, match="does not support backend 'sglang' yet"):
             run_verification(
                 plan,
                 tmp_path / "m.gguf",
@@ -720,6 +750,39 @@ slo_snapshot:
                 prompt="hi",
                 output_dir=tmp_path / "out",
             )
+
+    def test_vllm_plan_launches_with_mapped_argv(self, tmp_path, fake_binary, monkeypatch):
+        monkeypatch.setenv("FAKE_METRICS_STYLE", "vllm")
+        plan = tmp_path / "plan.yaml"
+        plan.write_text(
+            self._PLAN_YAML.replace("backend: llama.cpp", "backend: vllm")
+            .replace("precision: int4", "precision: bf16")
+            .replace("kv_cache_dtype: int4", "kv_cache_dtype: fp8")
+            .replace("tensor_parallel: 1", "tensor_parallel: 2")
+            .replace("pipeline_parallel: 1", "pipeline_parallel: 2"),
+            encoding="utf-8",
+        )
+        out = tmp_path / "out"
+        passed, report = run_verification(
+            plan,
+            tmp_path / "m.gguf",
+            binary=str(fake_binary),
+            port=18907,
+            ngl=0,
+            requests=1,
+            concurrency=1,
+            max_tokens=4,
+            prompt="hi",
+            output_dir=out,
+            ready_timeout=10,
+        )
+        assert passed is True
+        assert "backend `vllm`" in report
+        assert "Replicas launched: 1 vllm process(es)" in report
+        metrics = json.loads((out / "verify_metrics.json").read_text(encoding="utf-8"))
+        assert metrics["kv_cache_usage_ratio"] == 0.5
+        unmapped = {f["field"] for f in metrics["unmapped_plan_fields"]}
+        assert {"prefill_chunk_size", "gpu_memory_utilization / gpu_pool"} <= unmapped
 
     def test_multi_replica_plan_launches_every_process(self, tmp_path, fake_binary):
         plan = tmp_path / "plan.yaml"

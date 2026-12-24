@@ -90,13 +90,14 @@ Behavior:
 - Only executable field mutations (`replicas`, `max_num_seqs`, `tensor_parallel`, `kv_cache_dtype`, `gpu_pool`) are accepted; unknown actions or field mismatches are rejected rather than applied on trust.
 - With `--canary-steps N > 1` the replica change is staged (KServe-style canary rollout): each intermediate stage is validated and written before the next, and the log records every stage.
 
-### Verify — Run the Plan Locally on llama.cpp
+### Verify — Run the Plan Locally on llama.cpp or vLLM
 
 AutoPilot never runs inference itself: latency estimates come from
 `runtime_profiles.yaml`, which you calibrate. `verify` closes that loop
-on a local machine: it starts a real `llama.cpp` server from the plan's
-parameters (replicas, batch sizes, KV dtype), drives concurrent streaming
-requests through it, and measures actual TTFT/ITL against the SLO.
+on a local machine: it starts a real inference server from the plan's
+parameters (replicas, batch sizes, KV dtype) through a backend adapter,
+drives concurrent streaming requests through it, and measures actual
+TTFT/ITL against the SLO.
 
 ```bash
 # Prereqs: a llama-server binary (e.g. `brew install llama.cpp`) and a GGUF model
@@ -109,19 +110,42 @@ autopilot verify \
   --emit-telemetry   # optional: also write reconcile-compatible telemetry.jsonl
 ```
 
+```bash
+# vLLM backend: model is an HF checkpoint directory/id and --binary defaults to `vllm`
+autopilot verify \
+  --plan outputs/scenario_1/plan/deployment_plan.yaml \
+  --model /path/to/hf-checkpoint \
+  --slo examples/scenario_1_customer_service/slo.yaml \
+  --output outputs/scenario_1/verify/
+```
+
 Outputs `verify_report.md` and `verify_metrics.json` in `--output`, with
 a PASS/FAIL verdict against the SLO (or measurements only when no SLO is
 passed). Non-zero exit code on FAIL.
 
 Scope and disclosures:
-- Only plans with `backend: llama.cpp` are verifiable. Plans for vLLM/SGLang
-  are backend-agnostic on the planning side, but `verify` launches
-  `llama-server`, so a non-llama.cpp plan is rejected up front.
-- Everything the plan asks for that llama.cpp cannot express is listed in the
-  report's **Unverified Assumptions** section (precision comes from the GGUF
-  you pass, fp8 KV falls back to f16, pool placement/gpu_memory_utilization
-  don't exist, prompt chunking cannot be disabled). `tp/pp != 1` plans are
-  rejected up front (llama.cpp has no tensor/pipeline parallelism).
+- Supported backend adapters live in `autopilot.verifier.backend_adapter`:
+  `llama.cpp` (fully exercised local path) and `vllm` (`vllm serve` launch
+  mapping, OpenAI-compatible streaming requests, and `/metrics` aliases for
+  `num_requests_waiting`, `num_requests_running`, `gpu_cache_usage_perc` /
+  `kv_cache_usage_perc`). SGLang plans are still rejected up front until its
+  adapter is added; `--binary` defaults to `llama-server` or `vllm` based on
+  the plan backend.
+- Everything the plan asks for that the runtime cannot express is listed in
+  the report's **Unverified Assumptions** section. For llama.cpp: precision
+  comes from the GGUF you pass, fp8 KV falls back to f16, pool placement /
+  gpu_memory_utilization don't exist, prompt chunking cannot be disabled, and
+  `tp/pp != 1` plans are rejected (`llama.cpp` has no tensor/pipeline
+  parallelism). For vLLM: `bf16`/`fp16` map to `--dtype`, `fp8` maps to
+  `--quantization fp8` with `--dtype auto`, `kv_cache_dtype` maps `auto`/`fp8`
+  (other dtypes fall back to `auto`), `tp`/`pp`/`max_num_seqs`/
+  `max_num_batched_tokens`/`max-model-len` and positive prefix-cache /
+  chunked-prefill flags map directly; `prefill_chunk_size`, generic
+  `int8`/`int4` precision flags, disable-feature switches and local GPU pool
+  placement are disclosed as unverified assumptions. Multi-replica vLLM runs
+  launch N separate `vllm serve` processes on the same host.
+- The adapter tests use a stub server; a real vLLM GPU end-to-end run is not
+  part of CI.
 - **Multi-replica plans are verified as written**: `replicas: N` launches N
   `llama-server` processes on `--port .. --port+N-1` and spreads requests
   round-robin across them. The disclosure notes that all replicas share this
@@ -130,14 +154,15 @@ Scope and disclosures:
 - `--emit-telemetry` writes one record per real window (default 300s, matching
   reconcile's 5-minute window index) with that window's own p95 TTFT/ITL,
   request rate and error rate — so reconcile can count consecutive violating
-  windows and act. `queue_depth` is sampled from llama.cpp's `/metrics`
-  (`requests_deferred`, summed over replicas, averaged per window), which is
+  windows and act. `queue_depth` is sampled from the backend's `/metrics`
+  (`requests_deferred` for llama.cpp, `num_requests_waiting` for vLLM; summed
+  over replicas and averaged per window), which is
   what makes reconcile's predictive scale-up signal (queue rising while TTFT
   is still inside the budget) observable. `gpu_utilization` is measured too:
   it is the window's mean `/metrics` `requests_processing` (summed over
   replicas) divided by the deployed parallel slots (`replicas ×
-  max_num_seqs`) — a busy-slot utilization proxy, since llama.cpp exposes no
-  GPU utilization ratio. That keeps the scale-down check (sustained `< 0.25`)
+  max_num_seqs`) — a busy-slot utilization proxy, since the local harness does
+  not read a GPU compute utilization ratio. That keeps the scale-down check (sustained `< 0.25`)
   reading a real occupancy signal on the local backend instead of an
   always-idle constant; it is `0.0` only when a window has no
   `requests_processing` sample or the slot count is unknown, and both the
@@ -466,7 +491,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1175 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1188 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):

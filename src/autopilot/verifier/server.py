@@ -1,4 +1,4 @@
-"""Launch and health-check a llama-server process for verification."""
+"""Launch and health-check an inference server process for verification."""
 
 import subprocess
 import tempfile
@@ -11,12 +11,20 @@ from autopilot.verifier.plan_mapper import VerifyError
 
 
 class ServerHandle:
-    """A started llama-server process with a readiness gate."""
+    """A started inference server process with a readiness gate."""
 
-    def __init__(self, binary: str, args: list[str], *, ready_timeout: float = 120.0) -> None:
+    def __init__(
+        self,
+        binary: str,
+        args: list[str],
+        *,
+        ready_timeout: float = 120.0,
+        label: str = "llama-server",
+    ) -> None:
         self._binary = binary
         self._args = args
         self._ready_timeout = ready_timeout
+        self._label = label
         self._proc: subprocess.Popen[bytes] | None = None
         self._port: int | None = None
         # stderr goes to a temp file, never a pipe: nothing drains a pipe
@@ -45,9 +53,9 @@ class ServerHandle:
             self._stderr.close()
             self._stderr = None
             raise VerifyError(
-                f"llama-server binary not found: {self._binary!r}. Install llama.cpp"
-                " (e.g. `brew install llama.cpp` or build from source) and pass its"
-                " path via --binary"
+                f"{self._label} binary not found: {self._binary!r}. Install the"
+                " backend (e.g. `brew install llama.cpp` or `pip install vllm`) or"
+                " pass its path via --binary"
             ) from e
 
     def _stderr_tail(self, limit: int = 2000) -> str:
@@ -71,7 +79,7 @@ class ServerHandle:
             if self._proc.poll() is not None:
                 stderr = self._stderr_tail()
                 raise VerifyError(
-                    f"llama-server exited during startup (code {self._proc.returncode})."
+                    f"{self._label} exited during startup (code {self._proc.returncode})."
                     f" Last stderr:\n{stderr}"
                 )
             try:
@@ -85,7 +93,7 @@ class ServerHandle:
             time.sleep(0.25)
         self.stop()
         raise VerifyError(
-            f"llama-server did not become healthy within {self._ready_timeout:.0f}s"
+            f"{self._label} did not become healthy within {self._ready_timeout:.0f}s"
             " (model load too slow or stuck)"
         )
 
@@ -103,7 +111,7 @@ class ServerHandle:
 
 
 class ServerPool:
-    """A group of llama-server replicas, one process each, started together.
+    """A group of inference server replicas, one process each, started together.
 
     Start/readiness failures tear down every process already launched so a
     partially started plan never leaves stray servers behind.
