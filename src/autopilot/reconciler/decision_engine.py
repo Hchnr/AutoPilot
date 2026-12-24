@@ -68,12 +68,16 @@ LOAD_BEYOND_PLAN_FACTOR = 2.0
 PREDICTIVE_SCALE_UP_TRIGGER_RATIO = 0.8
 
 # Severe-overload fast path: when a single window breaches TTFT by at least
-# this much AND the queue is growing AND the GPU is saturated, waiting for the
-# full 3-window confirmation (plus a long cold start) leaves the service in
-# overload for another 30s+ with no additional evidence that the stress is
-# transient. Requiring all three signals at once keeps this from firing on a
-# one-off latency outlier: an isolated spike does not grow the queue or pin the
-# GPU. Confidence is deliberately lower than the confirmed path.
+# this much AND the GPU is saturated, waiting for the full 3-window
+# confirmation (plus a long cold start) leaves the service in overload for
+# another 30s+ with no additional evidence that the stress is transient.
+# Requiring both latency severity and GPU saturation keeps this from firing on
+# a one-off latency outlier (an isolated spike does not pin the GPU). Queue
+# growth is deliberately NOT required: a fast ramp can push p95 TTFT past the
+# SLO while the exported queue depth is still 0 (observed on the local-m4
+# trace), and waiting a window for the backlog metric delayed scale-up until
+# the next severe window. Confidence is deliberately lower than the confirmed
+# path.
 SEVERE_TTFT_FAST_PATH_RATIO = 1.25
 FAST_PATH_SCALE_UP_CONFIDENCE = 0.80
 
@@ -541,7 +545,6 @@ def decide_actions(
     severe_fast_path = (
         0 < ttft_violations < CONSECUTIVE_WINDOWS_SCALE_UP
         and _above_ratio_threshold(ttft_ratio, SEVERE_TTFT_FAST_PATH_RATIO)
-        and queue_growing
         and _above_ratio_threshold(gpu_utils[-1], GPU_UTIL_HIGH_THRESHOLD)
     )
     if ttft_violations >= CONSECUTIVE_WINDOWS_SCALE_UP or severe_fast_path:
@@ -571,8 +574,8 @@ def decide_actions(
                 else ""
             )
             fast_path_note = (
-                f" (fast-path: p95 {ttft_ratio:.2f}x SLO with growing queue and"
-                " saturated GPU; bypassing 3-window confirmation)"
+                f" (fast-path: p95 {ttft_ratio:.2f}x SLO with saturated GPU; "
+                "bypassing 3-window confirmation)"
                 if severe_fast_path
                 else ""
             )
@@ -894,12 +897,28 @@ def decide_actions(
     queue_recent_rising = _recent_jump(
         [float(r.queue_depth) for r in telemetry], ratio=1.15
     )
-    # The half-vs-half trend needs several windows and dilutes a sudden step;
-    # also accept a recent jump in both TTFT and queue so the predictor fires
-    # on the first window that enters the 80-100% band during a ramp.
-    predictive_evidence = queue_trend == "increasing" or (
-        ttft_recent_rising and queue_recent_rising
+    request_rate_recent_rising = _recent_jump(
+        [r.request_rate for r in telemetry], ratio=1.25
     )
+    # The half-vs-half trend needs several windows and dilutes a sudden step;
+    # also accept a recent TTFT jump corroborated by queue growth or a request
+    # rate jump, so the predictor fires on the first window that enters the
+    # 80-100% band during a ramp. Request rate is needed because a fast
+    # ramp can raise p95 TTFT to the SLO edge before any queue backlog is
+    # exported (observed on the local-m4 trace: TTFT 97% of budget, request
+    # rate 1.8x baseline, queue still 0 -- waiting for queue growth delayed
+    # the first scale-up by a full window and the next window was already a
+    # severe violation).
+    predictive_evidence = queue_trend == "increasing" or (
+        ttft_recent_rising
+        and (queue_recent_rising or request_rate_recent_rising)
+    )
+    if queue_trend == "increasing":
+        predictive_basis = "increasing queue depth"
+    elif queue_recent_rising:
+        predictive_basis = "rising queue depth"
+    else:
+        predictive_basis = "rising request rate"
     if (
         ttft_violations == 0
         and itl_violations == 0
@@ -921,7 +940,7 @@ def decide_actions(
                     to_value=predictive_target,
                     reason=(
                         f"Predictive: TTFT p95 {_format_percent(latest_ttft / ttft_slo)} of "
-                        f"the {ttft_slo:.0f}ms budget with increasing queue depth — "
+                        f"the {ttft_slo:.0f}ms budget with {predictive_basis} — "
                         "scaling up before the SLO is breached"
                     ),
                     confidence=0.65,
@@ -940,6 +959,7 @@ def decide_actions(
                 "latest_ttft_ms": latest_ttft,
                 "ttft_slo_ms": ttft_slo,
                 "queue_trend": queue_trend,
+                "request_rate_rising": request_rate_recent_rising,
                 "replicas": plan.replicas,
                 "gpus_per_replica": gpus_per_replica,
                 "next_total_gpus": (plan.replicas + 1) * gpus_per_replica,
