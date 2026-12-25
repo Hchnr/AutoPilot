@@ -4342,7 +4342,10 @@ class TestUnaddressedLatencyDisclosure:
 
 class TestSeasonalForecastSizing:
     def _seasonal_telemetry(self):
-        rates = [8.0, 8.0, 16.0, 8.0, 8.0, 16.0]
+        # Two full cycles plus the start of a third so the forecasted next
+        # window (8.0) is a rise over the latest observation (6.0), satisfying
+        # the anti-oscillation rise guard.
+        rates = [6.0, 8.0, 10.0, 6.0, 8.0, 10.0, 6.0]
         return [
             TelemetryRecord(
                 timestamp=f"2026-06-20T10:{index * 5:02d}:00Z",
@@ -4388,6 +4391,7 @@ class TestSeasonalForecastSizing:
         assert info["period_windows"] == 3
         assert info["capacity_per_replica_rps"] == pytest.approx(4.0)
         assert info["desired_replicas"] == 3
+        assert info["rising"] is True
 
     def test_insufficient_cycles_uses_fallback_without_action(self, current_plan):
         analysis = {"status": "ok"}
@@ -4426,3 +4430,54 @@ class TestSeasonalForecastSizing:
                 analysis={"status": "ok"},
                 forecast_period_windows=1,
             )
+
+    def test_no_forecast_scale_up_when_prediction_is_not_rising(self, current_plan):
+        rates = [8.0, 8.0, 16.0, 8.0, 8.0, 16.0]
+        telemetry = [
+            record.model_copy(update={"request_rate": rate})
+            for record, rate in zip(
+                self._seasonal_telemetry(), rates, strict=False
+            )
+        ]
+        analysis = {"status": "ok"}
+        actions = decide_actions(
+            plan=current_plan,
+            telemetry=telemetry,
+            analysis=analysis,
+            forecast_period_windows=3,
+        )
+        assert [a for a in actions if a.action == "scale_replicas"] == []
+        info = analysis["forecast_sizing"]
+        assert info["rising"] is False
+        assert "suppressed_reason" in info
+
+    def test_low_util_scale_down_deferred_for_rising_forecast(self, current_plan):
+        plan = current_plan.model_copy(update={"replicas": 4})
+        rates = [6.0, 8.0, 10.0, 6.0, 8.0, 10.0, 6.0]
+        base = self._seasonal_telemetry()[0]
+        # Low GPU for 5 windows (scale-down trigger) while the forecast predicts
+        # the next window is rising. The forecast target is already at the cap,
+        # so no scale-up is emitted; the reclaim must still be deferred instead
+        # of flipping the replica count down for one window.
+        telemetry = [
+            base.model_copy(
+                update={
+                    "timestamp": f"2026-06-20T10:{index * 5:02d}:00Z",
+                    "request_rate": rate,
+                    "gpu_utilization": 0.1,
+                }
+            )
+            for index, rate in enumerate(rates)
+        ]
+        analysis = {"status": "ok"}
+        actions = decide_actions(
+            plan=plan,
+            telemetry=telemetry,
+            analysis=analysis,
+            constraints=SloConstraints(maximum_gpu_count=16),
+            forecast_period_windows=3,
+        )
+        assert actions == []
+        assert analysis["forecast_scale_up_blocked"]["max_replicas"] == 4
+        assert analysis["low_util_deferred_for_forecast"]["predicted_rps"] == 8.0
+        assert analysis["low_util_deferred_for_forecast"]["latest_rps"] == 6.0

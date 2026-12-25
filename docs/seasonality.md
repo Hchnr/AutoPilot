@@ -83,11 +83,17 @@ behavior and artifacts unchanged. The current limitation is that all historical
 telemetry windows are assumed to correspond to the plan's current replica
 count (disclosed as `assumed_replicas` in the summary).
 
-The offline periodic-trace validation (`periodic-40min` in
+The opt-in branch uses two anti-oscillation guards: it only proposes a
+scale-up when the predicted next window rises at least 10% above the latest
+observed request rate and reaches 50% of the seasonal baseline, and it is
+evaluated before the low-utilization branch so a rising forecast defers
+reclaiming replicas (disclosed as `low_util_deferred_for_forecast`). The
+offline periodic-trace validation (`periodic-40min` in
 `scripts/autoscaler_benchmark.py`, 5 seeds) shows the opt-in branch reducing
-TTFT violations 27.6% → 18.8% and p95 TTFT 24878 → 20105ms while raising cost
-410 → 438 replica-s/1k and oscillations 6 → 29; it stays opt-in. The trace
-also exposes two limitations: stable windows require empty queues (a busy low
-phase leaves capacity unknown and the branch inactive), and with a one-window
-forecast horizon against a 60s cold start the lead time is limited. Results
-and reproduction commands are in `docs/benchmark.md`.
+TTFT violations 27.6% → 19.6% and p95 TTFT 24878 → 20108ms with oscillations
+back at the default 6.0 (from 29.2 without guards), at a cost premium of 410 →
+424 replica-s/1k; it stays opt-in. The trace also exposes two limitations:
+stable windows require empty queues (a busy low phase leaves capacity unknown
+and the branch inactive), and with a one-window forecast horizon against a 60s
+cold start the lead time is limited. Results and reproduction commands are in
+`docs/benchmark.md`.
