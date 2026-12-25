@@ -874,17 +874,43 @@ def decide_actions(
         resolved_horizon = resolve_forecast_horizon_windows(
             forecast_horizon_windows
         )
+        if resolved_horizon is not None:
+            horizon_source = "explicit"
+            inferred_horizon: int | None = resolved_horizon
+        elif plan.startup_delay_seconds is not None and window_seconds > 0:
+            # Cold-start-aware lookahead: cover the observed startup delay;
+            # when it spans multiple windows add one action-window alignment
+            # buffer so the pre-scale is ready before the ramp, not mid-ramp.
+            # Clamped to the seasonal period below.
+            horizon_source = "startup_delay"
+            cold_start_windows = math.ceil(
+                plan.startup_delay_seconds / float(window_seconds)
+            )
+            inferred_horizon = (
+                cold_start_windows + 1 if cold_start_windows > 1 else 1
+            )
+        else:
+            horizon_source = "default"
+            inferred_horizon = None
         horizon_windows = (
             1
-            if resolved_horizon is None
-            else min(resolved_horizon, forecast_period_windows)
+            if inferred_horizon is None
+            else min(max(1, inferred_horizon), forecast_period_windows)
         )
-        forecast = forecast_next_rps_from_rates(
-            [r.request_rate for r in telemetry],
-            period_windows=forecast_period_windows,
-            window_seconds=float(window_seconds),
-            horizon_windows=horizon_windows,
-        )
+        rates = [r.request_rate for r in telemetry]
+        forecasts = [
+            forecast_next_rps_from_rates(
+                rates,
+                period_windows=forecast_period_windows,
+                window_seconds=float(window_seconds),
+                horizon_windows=lookahead,
+            )
+            for lookahead in range(1, horizon_windows + 1)
+        ]
+        # Size for the peak expected during the cold-start window, not only
+        # the load at the exact horizon slot, so one pre-scale reaches the
+        # right replica count instead of stepping up reactively mid-ramp.
+        forecast = max(forecasts, key=lambda candidate: candidate.predicted_rps)
         observed_replica_windows = sum(
             1 for r in telemetry if r.replicas is not None
         )
@@ -941,6 +967,7 @@ def decide_actions(
         forecast_info: dict[str, object] = {
             "period_windows": forecast_period_windows,
             "horizon_windows": horizon_windows,
+            "horizon_source": horizon_source,
             "has_seasonality": forecast.has_seasonality,
             "strength": round(forecast.strength, 4),
             "cycles_observed": forecast.cycles_observed,
@@ -1008,7 +1035,8 @@ def decide_actions(
                         to_value=target,
                         reason=(
                             "Forecast sizing: seasonal profile predicts "
-                            f"{forecast.predicted_rps:.1f} rps next window "
+                            f"{forecast.predicted_rps:.1f} rps "
+                            f"{'within the forecast horizon' if horizon_windows > 1 else 'next window'} "
                             f"(baseline {forecast.baseline_rps:.1f}, strength "
                             f"{forecast.strength:.2f}, {forecast.cycles_observed} cycles) "
                             f"with {capacity.per_replica_rps:.1f} rps/replica "

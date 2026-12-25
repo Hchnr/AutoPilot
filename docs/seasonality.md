@@ -68,13 +68,18 @@ per-request records.
 
 ## Opt-in reconcile integration
 
-Pass `--forecast-period-windows N` (N >= 2) and optionally
-`--forecast-horizon-windows H` (H >= 1, e.g. `ceil(cold_start / window_seconds)`)
-to `autopilot reconcile` or
-`reconcile_workflow`. When enabled and at least two complete cycles of
-telemetry exist:
+Pass `--forecast-period-windows N` (N >= 2) to `autopilot reconcile` or
+`reconcile_workflow`. The lookahead is auto-inferred from an optional
+input-only plan field `startup_delay_seconds` as
+`ceil(startup_delay / window_seconds)` plus one alignment buffer when it
+spans multiple windows (clamped to the period), or can be set explicitly with
+`--forecast-horizon-windows H` (H >= 1). The hint is excluded from serialized
+plan outputs, so legacy plans and golden outputs are unchanged; without either
+source the lookahead stays at one window. When enabled and at least two
+complete cycles of telemetry exist:
 
-1. A seasonal profile is fitted and its next-window RPS forecast is computed.
+1. A seasonal profile is fitted and the peak predicted RPS across the
+   lookahead window is computed (one slot for the default horizon).
 2. Per-replica capacity is estimated from stable windows (empty queue, TTFT
    under 90% of SLO) using each window's recorded `replicas` when present (and
    `gpu_utilization` normalization when positive), falling back to the current
@@ -102,10 +107,12 @@ deferral uses the direction-only rise (disclosed as `direction_rising`) so the
 low-utilization branch never scales down into any upward forecast edge. The
 offline periodic-trace validation (`periodic-40min` in
 `scripts/autoscaler_benchmark.py`, 5 seeds) shows the opt-in branch reducing
-TTFT violations 27.6% → 14.3%, p95 TTFT 24878 → 20082ms, and capacity gap
-302 → 171s with oscillations back at the default 6.0 (from 29.2 without
-guards), at a cost premium of 410 → 425 replica-s/1k (+3.6%). The trace also
-exposes remaining limitations: stable windows require empty queues (a busy low
-phase leaves capacity unknown and the branch inactive), and the horizon only
-extends when the operator passes `--forecast-horizon-windows` (the default
-stays at one window). Results and reproduction commands are in `docs/benchmark.md`.
+TTFT violations 27.6% → 13.8%, p95 TTFT 24878 → 20082ms, and capacity gap
+302 → 151s with oscillations unchanged at the default 6.0 (from 29.2 without
+guards), while cost drops 410 → 404 replica-s/1k (−1.5%) because peak sizing
+avoids a reactive 4-replica bump. The trace also exposes remaining
+limitations: stable windows require empty queues (a busy low phase leaves
+capacity unknown and the branch inactive), and automatic horizon inference
+needs the plan's input-only `startup_delay_seconds` hint or an explicit
+`--forecast-horizon-windows` (the default stays at one window). Results and
+reproduction commands are in `docs/benchmark.md`.
