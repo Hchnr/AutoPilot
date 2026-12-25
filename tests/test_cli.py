@@ -897,6 +897,49 @@ class TestCli:
         assert result.exit_code == 0, result.output
         assert (recon_out / "actions.json").exists()
 
+    def test_reconcile_accepts_cost_mode_and_headroom_threshold(self, tmp_path):
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        recon_out = tmp_path / "recon"
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(EYAMPLES / "telemetry.jsonl"),
+                "--output",
+                str(recon_out),
+                "--cost-mode",
+                "cost_saver",
+                "--headroom-threshold",
+                "0.73",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert (recon_out / "actions.json").exists()
+
+    def test_reconcile_rejects_out_of_range_headroom_threshold(self, tmp_path):
+        plan_out = tmp_path / "plan"
+        CliRunner().invoke(main, _plan_args(str(plan_out)))
+        result = CliRunner().invoke(
+            main,
+            [
+                "reconcile",
+                "--plan",
+                str(plan_out / "deployment_plan.yaml"),
+                "--telemetry",
+                str(EYAMPLES / "telemetry.jsonl"),
+                "--output",
+                str(tmp_path / "recon"),
+                "--headroom-threshold",
+                "0.99",
+            ],
+        )
+        assert result.exit_code != 0
+        assert "Invalid value for '--headroom-threshold'" in result.output
+
     def test_verbose_flag_accepted(self, tmp_path):
         out = tmp_path / "plan"
         result = CliRunner().invoke(main, ["-vv"] + _plan_args(str(out)))
