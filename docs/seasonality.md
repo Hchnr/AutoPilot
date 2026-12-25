@@ -82,3 +82,12 @@ attempts also set `forecast_scale_up_blocked`. Omitting the flag keeps existing
 behavior and artifacts unchanged. The current limitation is that all historical
 telemetry windows are assumed to correspond to the plan's current replica
 count (disclosed as `assumed_replicas` in the summary).
+
+The offline periodic-trace validation (`periodic-40min` in
+`scripts/autoscaler_benchmark.py`, 5 seeds) shows the opt-in branch reducing
+TTFT violations 27.6% → 18.8% and p95 TTFT 24878 → 20105ms while raising cost
+410 → 438 replica-s/1k and oscillations 6 → 29; it stays opt-in. The trace
+also exposes two limitations: stable windows require empty queues (a busy low
+phase leaves capacity unknown and the branch inactive), and with a one-window
+forecast horizon against a 60s cold start the lead time is limited. Results
+and reproduction commands are in `docs/benchmark.md`.

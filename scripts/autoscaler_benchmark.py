@@ -62,6 +62,8 @@ Usage
 
     python scripts/autoscaler_benchmark.py simulate --preset paper-5min --seeds 0,1,2,3,4
     python scripts/autoscaler_benchmark.py simulate --preset slow-ramp-30min --seeds 0,1
+    python scripts/autoscaler_benchmark.py simulate --preset periodic-40min \\
+        --autopilot-forecast-period-windows 40 --seeds 0,1
     python scripts/autoscaler_benchmark.py simulate --preset local-m4-5min --seeds 0
     python scripts/autoscaler_benchmark.py analyze --inputs keda.json llm-d.json \\
         dynamo.json autopilot.json
@@ -178,6 +180,9 @@ class TraceSpec:
     autopilot_cooldown_windows: int = 1
     autopilot_cost_mode: str = "balanced"
     autopilot_headroom_threshold: float | None = None
+    autopilot_forecast_period_windows: int | None = None
+    #: Period of the ``periodic`` trace shape in seconds (required for that shape).
+    period_seconds: float = 0.0
 
     def config_dict(self) -> dict[str, Any]:
         return {
@@ -196,6 +201,10 @@ class TraceSpec:
             "autopilot_cooldown_windows": self.autopilot_cooldown_windows,
             "autopilot_cost_mode": self.autopilot_cost_mode,
             "autopilot_headroom_threshold": self.autopilot_headroom_threshold,
+            "autopilot_forecast_period_windows": (
+                self.autopilot_forecast_period_windows
+            ),
+            "period_seconds": self.period_seconds,
         }
 
 
@@ -203,15 +212,24 @@ def offered_qps(spec: TraceSpec, t: float) -> float:
     """Piecewise-linear offered load (QPS) at time ``t``; 0 after the trace."""
     if t < 0 or t >= spec.duration:
         return 0.0
-    if spec.shape == "paper":
+    if spec.shape == "periodic":
+        if spec.period_seconds <= 0:
+            raise ValueError("periodic trace requires period_seconds > 0")
+        cycle = spec.period_seconds
+        u = (t % cycle) / cycle
+        # Same low/ramp/high/ramp shape inside each cycle so repeated peaks
+        # stay phase-aligned with the controller's fixed observation windows.
+        f1, f2, f3 = 0.35, 0.45, 0.85
+    elif spec.shape == "paper":
         # 0-20% low, 20-40% ramp up, 40-80% high, 80-100% ramp down.
         f1, f2, f3 = 0.20, 0.40, 0.80
+        u = t / spec.duration
     elif spec.shape == "slow-ramp":
         # Longer ramp so 300s controllers get several decision windows.
         f1, f2, f3 = 0.10, 0.60, 0.85
+        u = t / spec.duration
     else:
         raise ValueError(f"unknown trace shape: {spec.shape}")
-    u = t / spec.duration
     if u < f1:
         return spec.qps_low
     if u < f2:
@@ -609,6 +627,7 @@ class AutoPilotPolicy:
             window_seconds=self.window_seconds,
             cost_mode=self.spec.autopilot_cost_mode,
             headroom_threshold=self.spec.autopilot_headroom_threshold,
+            forecast_period_windows=self.spec.autopilot_forecast_period_windows,
         )
         for action in actions:
             self.actions.append(
@@ -974,6 +993,19 @@ PRESETS: dict[str, dict[str, Any]] = {
         "startup_delay": 60.0,
         "max_replicas": 4,
     },
+    "periodic-40min": {
+        "description": (
+            "1->12->1 QPS repeated 4x (10 min cycle) over 40 min, 60s cold start"
+        ),
+        "capacity_profile": "paper-gpu",
+        "shape": "periodic",
+        "duration": 2400.0,
+        "qps_low": 1.0,
+        "qps_high": 12.0,
+        "startup_delay": 60.0,
+        "max_replicas": 4,
+        "period_seconds": 600.0,
+    },
     "local-m4-5min": {
         "description": "M4 profile, 0.4->1.2->0.4 QPS, 20s cold start",
         "capacity_profile": "local-m4",
@@ -1157,6 +1189,15 @@ def analyze_live(inputs: list[Path]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _forecast_period_windows(value: str) -> int:
+    parsed = int(value)
+    if parsed < 2:
+        raise argparse.ArgumentTypeError(
+            f"forecast period windows must be >= 2, got {parsed}"
+        )
+    return parsed
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1183,6 +1224,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--autopilot-headroom-threshold",
         type=float,
         help="Explicit headroom threshold in [0.65, 0.85] overriding --autopilot-cost-mode",
+    )
+    sim.add_argument(
+        "--autopilot-forecast-period-windows",
+        type=_forecast_period_windows,
+        help=(
+            "Opt-in seasonal feed-forward period in control windows (>=2); "
+            "omit to disable forecast sizing"
+        ),
     )
     sim.add_argument("--out", help="directory for results.json and report.md")
     sim.add_argument(
@@ -1218,6 +1267,9 @@ def main(argv: list[str] | None = None) -> int:
             "autopilot_cooldown_windows": args.autopilot_cooldown_windows,
             "autopilot_cost_mode": args.autopilot_cost_mode,
             "autopilot_headroom_threshold": args.autopilot_headroom_threshold,
+            "autopilot_forecast_period_windows": (
+                args.autopilot_forecast_period_windows
+            ),
         }
         started = time.monotonic()
         rows, metadata = run_simulation(

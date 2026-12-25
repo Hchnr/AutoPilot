@@ -6,7 +6,7 @@ This document explains how the tests cover the system's key decision logic, and 
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1248 tests, E2E coverage of the main path, coverage 99% (only the CLI `__main__` entry guard is uncovered)
+# 1251 tests, E2E coverage of the main path, coverage 99% (only the CLI `__main__` entry guard is uncovered)
 
 ruff check .    # lint gate
 python -m mypy  # type-check gate
@@ -491,6 +491,6 @@ Previously a no-solution result reported only "please check the constraints", le
 | `tests/test_backend_adapter.py` (backend adapter contract + vLLM mapping) | Defines the `BackendAdapter` contract (`build_launch_spec`, `supports_feature`, default binary/label, health/metrics paths) and registry (`get_backend_adapter`, `supported_backends`) for llama.cpp and vLLM. Pins the `vllm serve` argv mapping: positional model + `--host/--port`, `--tensor-parallel-size`, `--pipeline-parallel-size`, `--max-num-seqs`, `--max-num-batched-tokens`, `--max-model-len`, `--dtype bfloat16/float16`, `--quantization fp8 + --dtype auto` for fp8 precision, `--kv-cache-dtype auto/fp8`, positive `--enable-prefix-caching` / `--enable-chunked-prefill` flags, `args_for_port`; rejects zero replicas and port-range overrun; discloses the honest gaps (prefill_chunk_size, gpu pool, unsupported KV dtype fallback, int8/int4 precision without generic flag, disabled feature switches, ignored `--ngl`, same-host replicas). Also verifies the `verify` integration accepts vLLM plans with adapter-provided binary/report labels and parses vLLM `/metrics` aliases (`num_requests_waiting`, `num_requests_running`, `gpu_cache_usage_perc`) |
 | `tests/test_vllm_integration.py` (opt-in real vLLM integration) | Gated by `AUTOPILOT_VLLM_BINARY` / `AUTOPILOT_VLLM_MODEL`; default suite collects 4 skipped tests. Base test launches a real vLLM server through `verify`, checks streaming completion, labeled `/metrics` parsing, report PASS and telemetry emission (executed locally on Apple Silicon with vLLM Metal 0.35.0 + Qwen3-0.6B). FP8 / TP=2 / TP=2+PP=2 tests gate on `AUTOPILOT_VLLM_FP8` and `AUTOPILOT_VLLM_GPUS`, and run on demand via `.github/workflows/vllm-gpu.yml` on a self-hosted CUDA GPU runner; vllm-metal on M4 rejects online FP8 and TP>1, so those three skip locally |
 
-### Seasonal forecasting
+### Seasonal forecasting and periodic-trace validation
 
-`tests/test_seasonality.py` covers seasonal profile detection, fallback disclosure, partial-cycle handling, parameter validation and phase-aligned peak forecasts.
+`tests/test_seasonality.py` covers seasonal profile detection, fallback disclosure, partial-cycle handling, parameter validation and phase-aligned peak forecasts. `tests/test_benchmark_script.py` adds the `periodic` trace shape (phase-aligned repeated cycles and `period_seconds` validation), verifies that `--autopilot-forecast-period-windows` is opt-in (no forecast actions when omitted, `Forecast sizing` scale-up actions once enabled with two complete cycles), records the flag and period in `results.json` metadata, and rejects periods below 2 at CLI parsing. `docs/benchmark.md` records the 5-seed periodic results and the honest cost/oscillation regression.
