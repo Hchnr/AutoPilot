@@ -217,7 +217,7 @@ low-utilization scale-down when the forecast expects a rise (disclosed as
 | llm-d (reference) | 74.5 ± 0.0 | 28.5% ± 0.7% | 25376 ± 753 | 7.2 ± 0.4 | 307.0 | 355 ± 6 |
 | dynamo (reference) | 59.5 ± 0.0 | 18.4% ± 0.4% | 15184 ± 489 | 6.2 ± 0.4 | 235.0 | 426 ± 8 |
 | autopilot default (off) | 74.0 ± 0.0 | 27.6% ± 1.0% | 24878 ± 732 | 6.0 ± 0.0 | 302.0 | 410 ± 2 |
-| autopilot forecast (on) | 74.0 ± 0.0 | **25.1% ± 0.8%** | **20899 ± 527** | **6.0 ± 0.0** | **260.0** | 417 ± 3 |
+| autopilot forecast (on) | 74.0 ± 0.0 | **14.3% ± 0.8%** | **20082 ± 960** | **6.0 ± 0.0** | **171.0** | 425 ± 10 |
 
 What the validation shows:
 
