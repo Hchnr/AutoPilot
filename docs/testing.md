@@ -6,7 +6,7 @@ This document explains how the tests cover the system's key decision logic, and 
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1251 tests, E2E coverage of the main path, coverage 99% (only the CLI `__main__` entry guard is uncovered)
+# 1253 tests, E2E coverage of the main path, coverage 99% (only the CLI `__main__` entry guard is uncovered)
 
 ruff check .    # lint gate
 python -m mypy  # type-check gate
@@ -493,4 +493,4 @@ Previously a no-solution result reported only "please check the constraints", le
 
 ### Seasonal forecasting and periodic-trace validation
 
-`tests/test_seasonality.py` covers seasonal profile detection, fallback disclosure, partial-cycle handling, parameter validation and phase-aligned peak forecasts. `tests/test_benchmark_script.py` adds the `periodic` trace shape (phase-aligned repeated cycles and `period_seconds` validation), verifies that `--autopilot-forecast-period-windows` is opt-in (no forecast actions when omitted, `Forecast sizing` scale-up actions once enabled with two complete cycles), records the flag and period in `results.json` metadata, and rejects periods below 2 at CLI parsing. `docs/benchmark.md` records the 5-seed periodic results and the honest cost/oscillation regression.
+`tests/test_seasonality.py` covers seasonal profile detection, fallback disclosure, partial-cycle handling, parameter validation and phase-aligned peak forecasts. `tests/test_benchmark_script.py` adds the `periodic` trace shape (phase-aligned repeated cycles and `period_seconds` validation), verifies that `--autopilot-forecast-period-windows` is opt-in (no forecast actions when omitted, `Forecast sizing` scale-up actions once enabled with two complete cycles), records the flag and period in `results.json` metadata, and rejects periods below 2 at CLI parsing. `docs/benchmark.md` records the 5-seed periodic results and the oscillation guards. `TestSeasonalForecastSizing` covers the anti-oscillation rise guard (declining/non-rising forecast emits no scale-up and sets `suppressed_reason`) and deferral of low-utilization scale-down when a rising forecast is active (`low_util_deferred_for_forecast`).

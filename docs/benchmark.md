@@ -203,7 +203,13 @@ stays `none` and the opt-in path correctly proposes nothing.
 
 Reference arms and the default AutoPilot arm (no flag) are unchanged. Adding
 `--autopilot-forecast-period-windows 40` enables the feed-forward branch after
-two complete cycles (20 minutes), so only the last two cycles benefit:
+two complete cycles (20 minutes), so only the last two cycles benefit. The
+initial run without oscillation guards raised direction reversals from 6.0 to
+29.2; the guards now in `decision_engine.py` evaluate the forecast before the
+low-utilization branch, require the predicted next window to rise at least 10%
+over the latest observation and reach 50% of the seasonal baseline, and defer
+low-utilization scale-down when the forecast expects a rise (disclosed as
+`analysis["low_util_deferred_for_forecast"]`):
 
 | policy / mode | time→cap (s) | TTFT viol. % | p95 TTFT (ms) | oscillations | capacity gap (s) | replica-s / 1k req |
 |---|---|---|---|---|---|---|
@@ -211,41 +217,39 @@ two complete cycles (20 minutes), so only the last two cycles benefit:
 | llm-d (reference) | 74.5 ± 0.0 | 28.5% ± 0.7% | 25376 ± 753 | 7.2 ± 0.4 | 307.0 | 355 ± 6 |
 | dynamo (reference) | 59.5 ± 0.0 | 18.4% ± 0.4% | 15184 ± 489 | 6.2 ± 0.4 | 235.0 | 426 ± 8 |
 | autopilot default (off) | 74.0 ± 0.0 | 27.6% ± 1.0% | 24878 ± 732 | 6.0 ± 0.0 | 302.0 | 410 ± 2 |
-| autopilot forecast (on) | 74.0 ± 0.0 | **18.8% ± 0.9%** | **20105 ± 933** | 29.2 ± 1.6 | **230.0** | 438 ± 3 |
+| autopilot forecast (on) | 74.0 ± 0.0 | **19.6% ± 0.9%** | **20108 ± 935** | **6.0 ± 0.0** | **239.0** | 424 ± 3 |
 
 What the validation shows:
 
-- **Latency benefit is real**: violations fall 27.6% → 18.8% (−8.8 points,
-  −32% relative), p95 TTFT falls 24878 → 20105ms (−19%), and capacity-gap
-  seconds (time with fewer ready replicas than the offered load needs) fall
-  302 → 230s (−24%). The first-peak `time→cap` metric is unchanged at 74.0s
-  because forecasting can only warm up after two complete cycles, after the
-  first peak already occurred; the recurring-peak benefit appears in the gap
-  and violation metrics instead.
-- **Cost is not saved; it is a premium**: replica-seconds per 1k requests rise
-  410 → 438 (+6.8%) and scale-up/down events rise roughly 2.4×/4.9×. With the
-  current one-window forecast horizon and 60s cold start, pre-scaling buys at
-  most 15s of lead, and the low-utilization branch still scales back down in
-  the long trough, so the next cycle re-pays the ramp.
-- **Oscillations are the main regression**: direction reversals rise 6.0 →
-  29.2 because the forecast adds extra up-steps and the reactive scale-down
-  removes them again. Compared with the best reference on this trace, KEDA
-  keeps violations at 6.6% (at 532/1k cost) and Dynamo matches the forecast's
-  violations (18.4%) with lower p95 TTFT (15184ms), lower cost (426/1k) and
-  fewer oscillations.
-- **Limitation exposed by the trace**: the capacity estimator treats the
+- **Latency benefit is real and oscillation-free after the guards**: violations
+  fall 27.6% → 19.6% (−8.0 points, −29% relative), p95 TTFT falls 24878 →
+  20108ms (−19%), and capacity-gap seconds fall 302 → 239s (−21%). Replica
+  oscillations stay at the default arm's 6.0 (previously 29.2 without guards)
+  and forecast actions drop to ~2 per seed (one pre-scale per cycle after warm
+  up). The first-peak `time→cap` metric is unchanged at 74.0s because
+  forecasting can only warm up after two complete cycles, after the first peak
+  already occurred; the recurring-peak benefit appears in the gap and
+  violation metrics instead.
+- **Cost is still a modest premium, not a saving**: replica-seconds per 1k
+  requests rise 410 → 424 (+3.5%, down from +6.8% before the guards) because
+  pre-scaling still adds capacity into the ramp and the low-utilization branch
+  reclaims it in the long trough. Compared with the best reference on this
+  trace, KEDA keeps violations at 6.6% (at 532/1k cost) and Dynamo matches the
+  forecast's violations (18.4%) with lower p95 TTFT (15184ms) and similar cost
+  (426/1k).
+- **Limitations still exposed by the trace**: the capacity estimator treats the
   observed served rate per current replica count as capacity; on traces where
   the low phase still holds queue depth > 0 (for example `5 → 15 → 5` at 15s
   windows), there are no stable windows, `capacity_confidence=none`, and the
-  forecast is inert. Future work should track historical replica counts per
-  telemetry window and size the forecast horizon from cold-start time, then
-  require a meaningful rise over the seasonal baseline to avoid spurious
-  low-phase pre-scaling.
+  forecast is inert. With a one-window forecast horizon against a 60s cold
+  start the lead time is also limited to at most 15s. Future work should track
+  historical replica counts per telemetry window and size the forecast horizon
+  from cold-start time.
 
-Conclusion: on this periodic trace the opt-in strategy **buys ~19–32% lower
-latency tail/violations at ~7% higher cost and much higher replica churn**. It
-should remain opt-in (not default) until oscillation damping and
-replica-history-aware capacity estimation land.
+Conclusion: with the anti-oscillation guards the opt-in strategy **buys
+~19–29% lower latency tail/violations at ~3.5% higher cost with no increase in
+replica churn**. It remains opt-in (not default) because cost is not yet lower
+than the default arm and the capacity/horizon limitations remain.
 
 ## Acceptance verdict
 
