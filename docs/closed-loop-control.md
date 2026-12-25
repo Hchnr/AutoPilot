@@ -145,6 +145,18 @@ Scale-down is harder to trigger than scale-up:
 
 This asymmetry is deliberate — the cost of insufficient resources (SLO violations) exceeds the cost of slight over-provisioning (wasted GPUs).
 
+### Post-Scale-Up Cooling for Scale-Down
+
+When telemetry carries per-window `replicas`, a scale-down must be confirmed by
+low-utilization windows observed **after** the latest observed replica increase.
+Newly added replicas often cool GPU utilization further, so a streak that
+accumulated before the scale-up could otherwise trigger an immediate
+scale-down and flap `up -> down -> up`. The decision engine resets the
+low/quiet streak at the last observed scale-up and discloses the suppressed
+early scale-down as `analysis_summary.low_util_cooling_after_scale_up`
+(including `windows_since_scale_up`, `raw_windows`, `required_windows` and
+`replicas`). Telemetry without `replicas` keeps the previous behavior unchanged.
+
 ### Cooldown
 
 After any action executes, a mandatory cooldown applies (3 windows / 15 minutes by default; configurable via `--cooldown-windows`). No new action is allowed during cooldown, regardless of signal strength. The purpose:

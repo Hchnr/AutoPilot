@@ -173,6 +173,43 @@ class TestReconciler:
         ]
         assert len(scale_downs) > 0
 
+    def test_low_util_scale_down_cools_after_recent_scale_up(self, current_plan):
+        """A low-utilization streak from before a scale-up must not immediately
+        undo the scale-up; fresh post-scale-up windows are required."""
+        plan = current_plan.model_copy(update={"replicas": 4})
+        telemetry = _make_telemetry(count=5, gpu_util=0.15)
+        for index in range(4):
+            telemetry[index] = telemetry[index].model_copy(update={"replicas": 2})
+        telemetry[4] = telemetry[4].model_copy(update={"replicas": 4})
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        assert not [
+            action
+            for action in actions
+            if action.action == "scale_replicas" and action.to_value < 4
+        ]
+        cooling = analysis["low_util_cooling_after_scale_up"]
+        assert cooling["required_windows"] == 5
+        assert cooling["windows_since_scale_up"] == 1
+        assert cooling["raw_windows"] == 5
+        assert cooling["replicas"] == 4
+
+        # Four more low windows observed after the scale-up complete the
+        # five-window confirmation and allow the scale-down again.
+        for index in range(5, 9):
+            telemetry.append(
+                telemetry[4].model_copy(
+                    update={"timestamp": f"2026-06-20T10:{index * 5:02d}:00Z"}
+                )
+            )
+        confirmed_analysis = analyze_telemetry(telemetry)
+        confirmed_actions = decide_actions(plan, telemetry, confirmed_analysis)
+        assert any(
+            action.action == "scale_replicas" and action.to_value < 4
+            for action in confirmed_actions
+        )
+        assert "low_util_cooling_after_scale_up" not in confirmed_analysis
+
     def test_quiet_gpu_with_empty_queue_scales_down(self, current_plan):
         """5 quiet windows (GPU <40%, empty queue) reclaim idle capacity even
         though GPU utilization never crossed the stricter 25% threshold."""

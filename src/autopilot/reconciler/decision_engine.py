@@ -455,7 +455,7 @@ def decide_actions(
     forecast_period_windows = resolve_forecast_period_windows(forecast_period_windows)
 
     gpu_utils = [r.gpu_utilization for r in telemetry]
-    consecutive_low = _trailing_streak(
+    raw_consecutive_low = _trailing_streak(
         windows, gpu_utils, lambda v: _below_ratio_threshold(v, GPU_UTIL_LOW_THRESHOLD)
     )
     quiet_flags = [
@@ -464,9 +464,46 @@ def decide_actions(
         else 0.0
         for r, u in zip(telemetry, gpu_utils, strict=True)
     ]
-    consecutive_quiet = _trailing_streak(
+    raw_consecutive_quiet = _trailing_streak(
         windows, quiet_flags, lambda v: v > 0.0
     )
+    # A scale-up can leave GPU utilization low while newly added replicas cool
+    # down. If the low-utilization streak accumulated before that scale-up is
+    # allowed to trigger a scale-down immediately, the controller flaps
+    # up->down->up. Only low-utilization windows observed since the latest
+    # observed replica increase count toward the scale-down confirmation.
+    last_scale_up_index = _last_scale_up_index(telemetry)
+    streak_start = last_scale_up_index if last_scale_up_index is not None else 0
+    if streak_start:
+        consecutive_low = _trailing_streak(
+            windows[streak_start:],
+            gpu_utils[streak_start:],
+            lambda v: _below_ratio_threshold(v, GPU_UTIL_LOW_THRESHOLD),
+        )
+        consecutive_quiet = _trailing_streak(
+            windows[streak_start:],
+            quiet_flags[streak_start:],
+            lambda v: v > 0.0,
+        )
+    else:
+        consecutive_low = raw_consecutive_low
+        consecutive_quiet = raw_consecutive_quiet
+    if last_scale_up_index is not None and (
+        (
+            raw_consecutive_low >= CONSECUTIVE_WINDOWS_SCALE_DOWN
+            and consecutive_low < CONSECUTIVE_WINDOWS_SCALE_DOWN
+        )
+        or (
+            raw_consecutive_quiet >= CONSECUTIVE_WINDOWS_SCALE_DOWN
+            and consecutive_quiet < CONSECUTIVE_WINDOWS_SCALE_DOWN
+        )
+    ):
+        analysis["low_util_cooling_after_scale_up"] = {
+            "windows_since_scale_up": consecutive_low,
+            "raw_windows": raw_consecutive_low,
+            "required_windows": CONSECUTIVE_WINDOWS_SCALE_DOWN,
+            "replicas": telemetry[last_scale_up_index].replicas,
+        }
     total_oom = sum(r.oom_count for r in telemetry)
     # OOM is a transient event: only OOMs within the recent windows justify
     # changing config now. Cumulative totals would let a single OOM from over a
@@ -1587,6 +1624,16 @@ def dedupe_same_window(
     if not merged:
         return telemetry, 0
     return list(by_window.values()), merged
+
+
+def _last_scale_up_index(telemetry: list[TelemetryRecord]) -> int | None:
+    """Index of the latest observed replica increase in telemetry history."""
+    for index in range(len(telemetry) - 1, 0, -1):
+        current = telemetry[index].replicas
+        previous = telemetry[index - 1].replicas
+        if current is not None and previous is not None and current > previous:
+            return index
+    return None
 
 
 def _trailing_window_span(windows: list[int]) -> int:
