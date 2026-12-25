@@ -182,6 +182,8 @@ class TraceSpec:
     autopilot_headroom_threshold: float | None = None
     autopilot_forecast_period_windows: int | None = None
     autopilot_forecast_horizon_windows: int | None = None
+    autopilot_scale_down_damping_factor: float | None = None
+    autopilot_forecast_damping_factor: float | None = None
     #: Period of the ``periodic`` trace shape in seconds (required for that shape).
     period_seconds: float = 0.0
 
@@ -207,6 +209,12 @@ class TraceSpec:
             ),
             "autopilot_forecast_horizon_windows": (
                 self.autopilot_forecast_horizon_windows
+            ),
+            "autopilot_scale_down_damping_factor": (
+                self.autopilot_scale_down_damping_factor
+            ),
+            "autopilot_forecast_damping_factor": (
+                self.autopilot_forecast_damping_factor
             ),
             "period_seconds": self.period_seconds,
         }
@@ -636,6 +644,12 @@ class AutoPilotPolicy:
             forecast_period_windows=self.spec.autopilot_forecast_period_windows,
             forecast_horizon_windows=(
                 self.spec.autopilot_forecast_horizon_windows
+            ),
+            scale_down_damping_factor=(
+                self.spec.autopilot_scale_down_damping_factor
+            ),
+            forecast_damping_factor=(
+                self.spec.autopilot_forecast_damping_factor
             ),
         )
         for action in actions:
@@ -1216,6 +1230,20 @@ def _forecast_period_windows(value: str) -> int:
     return parsed
 
 
+def _damping_factor(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"damping factor must be a number in [0, 1], got {value!r}"
+        ) from exc
+    if not math.isfinite(parsed) or not 0.0 <= parsed <= 1.0:
+        raise argparse.ArgumentTypeError(
+            f"damping factor must be a number in [0, 1], got {value!r}"
+        )
+    return parsed
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1259,6 +1287,22 @@ def build_parser() -> argparse.ArgumentParser:
             "periodic-40min preset uses 4 for its 60s cold start at 15s windows"
         ),
     )
+    sim.add_argument(
+        "--autopilot-scale-down-damping-factor",
+        type=_damping_factor,
+        help=(
+            "Scale-down damping factor in [0, 1] (default 0.5): step is "
+            "max(1, ceil(gap * factor)); 1 disables damping"
+        ),
+    )
+    sim.add_argument(
+        "--autopilot-forecast-damping-factor",
+        type=_damping_factor,
+        help=(
+            "Forecast scale-up damping factor in [0, 1] (default 0.5); "
+            "safety-driven reactive scale-ups are never damped"
+        ),
+    )
     sim.add_argument("--out", help="directory for results.json and report.md")
     sim.add_argument(
         "--note",
@@ -1298,6 +1342,12 @@ def main(argv: list[str] | None = None) -> int:
             ),
             "autopilot_forecast_horizon_windows": (
                 args.autopilot_forecast_horizon_windows
+            ),
+            "autopilot_scale_down_damping_factor": (
+                args.autopilot_scale_down_damping_factor
+            ),
+            "autopilot_forecast_damping_factor": (
+                args.autopilot_forecast_damping_factor
             ),
         }
         started = time.monotonic()

@@ -232,6 +232,59 @@ class TestReconciler:
         assert damped["target_replicas"] == 2
         assert damped["damping_factor"] == 0.5
 
+    def test_scale_down_damping_factor_is_configurable(self, current_plan):
+        plan = current_plan.model_copy(update={"replicas": 4})
+        telemetry = _make_telemetry(count=5, gpu_util=0.05)
+        for record in telemetry:
+            record.queue_depth = 5
+
+        tight_analysis = analyze_telemetry(telemetry)
+        tight_actions = decide_actions(
+            plan,
+            telemetry,
+            tight_analysis,
+            scale_down_damping_factor=0.25,
+        )
+        tight = [
+            a
+            for a in tight_actions
+            if a.action == "scale_replicas" and a.to_value < 4
+        ]
+        # ceil(3 * 0.25) = 1 -> 4 -> 3
+        assert [a.to_value for a in tight] == [3]
+        assert tight_analysis["scale_down_damped"]["damping_factor"] == 0.25
+
+        undamped_analysis = analyze_telemetry(telemetry)
+        undamped_actions = decide_actions(
+            plan,
+            telemetry,
+            undamped_analysis,
+            scale_down_damping_factor=1.0,
+        )
+        undamped = [
+            a
+            for a in undamped_actions
+            if a.action == "scale_replicas" and a.to_value < 4
+        ]
+        # factor 1.0 disables damping -> full proportional step 4 -> 1
+        assert [a.to_value for a in undamped] == [1]
+        assert "scale_down_damped" not in undamped_analysis
+
+        with pytest.raises(ValueError, match="scale_down_damping_factor"):
+            decide_actions(
+                plan,
+                telemetry,
+                analyze_telemetry(telemetry),
+                scale_down_damping_factor=1.5,
+            )
+        with pytest.raises(ValueError, match="forecast_damping_factor"):
+            decide_actions(
+                plan,
+                telemetry,
+                analyze_telemetry(telemetry),
+                forecast_damping_factor=-0.1,
+            )
+
     def test_quiet_gpu_with_empty_queue_scales_down(self, current_plan):
         """5 quiet windows (GPU <40%, empty queue) reclaim idle capacity even
         though GPU utilization never crossed the stricter 25% threshold."""
@@ -4638,6 +4691,24 @@ class TestSeasonalForecastSizing:
         scale = [a for a in actions if a.action == "scale_replicas"]
         assert [a.to_value for a in scale] == [2]
         assert "damped from 3" in scale[0].reason
+
+        undamped_analysis = {"status": "ok"}
+        undamped_actions = decide_actions(
+            plan=plan,
+            telemetry=telemetry,
+            analysis=undamped_analysis,
+            forecast_period_windows=3,
+            forecast_damping_factor=1.0,
+        )
+        undamped_info = undamped_analysis["forecast_sizing"]
+        assert undamped_info["target_replicas"] == 3
+        assert undamped_info["raw_target_replicas"] == 3
+        assert undamped_info["damping_factor"] == 1.0
+        assert [
+            a.to_value
+            for a in undamped_actions
+            if a.action == "scale_replicas"
+        ] == [3]
 
     def test_low_util_scale_down_deferred_for_rising_forecast(self, current_plan):
         plan = current_plan.model_copy(update={"replicas": 4})

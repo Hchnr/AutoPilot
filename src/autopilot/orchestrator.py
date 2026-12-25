@@ -34,9 +34,12 @@ from autopilot.planner.placement import assess_multi_pool_placement
 from autopilot.planner.scorer import score_and_rank
 from autopilot.reconciler.analyzer import analyze_telemetry
 from autopilot.reconciler.decision_engine import (
+    FORECAST_DAMPING_FACTOR,
+    SCALE_DOWN_DAMPING_FACTOR,
     decide_actions,
     dedupe_same_window,
     is_error_rate_elevated,
+    resolve_damping_factor,
     resolve_forecast_horizon_windows,
     resolve_forecast_period_windows,
     resolve_headroom_threshold,
@@ -353,6 +356,8 @@ def reconcile_workflow(
     headroom_threshold: float | None = None,
     forecast_period_windows: int | None = None,
     forecast_horizon_windows: int | None = None,
+    scale_down_damping_factor: float | None = None,
+    forecast_damping_factor: float | None = None,
 ) -> ReconcileResult:
     """Run the full reconcile workflow.
 
@@ -373,6 +378,12 @@ def reconcile_workflow(
         forecast_horizon_windows: optional forecast lookahead in windows
             (>= 1); point this at ceil(cold_start / window_seconds), omitted
             keeps the one-window lookahead.
+        scale_down_damping_factor: fraction in [0, 1] limiting scale-down
+            steps to max(1, ceil(gap * factor)); 1 disables damping, 0 caps
+            each scale-down at one replica (default 0.5).
+        forecast_damping_factor: fraction in [0, 1] limiting forecast
+            scale-up steps the same way (default 0.5); safety-driven reactive
+            scale-ups are never damped.
     """
     if window_seconds <= 0:
         raise ValueError(f"window_seconds must be positive, got {window_seconds}")
@@ -385,6 +396,16 @@ def reconcile_workflow(
     forecast_period_windows = resolve_forecast_period_windows(forecast_period_windows)
     forecast_horizon_windows = resolve_forecast_horizon_windows(
         forecast_horizon_windows
+    )
+    resolved_scale_down_damping = resolve_damping_factor(
+        scale_down_damping_factor,
+        name="scale_down_damping_factor",
+        default=SCALE_DOWN_DAMPING_FACTOR,
+    )
+    resolved_forecast_damping = resolve_damping_factor(
+        forecast_damping_factor,
+        name="forecast_damping_factor",
+        default=FORECAST_DAMPING_FACTOR,
     )
     # 1. Load inputs
     current_plan = load_deployment_plan(plan_path)
@@ -452,6 +473,8 @@ def reconcile_workflow(
         "headroom_threshold": headroom_threshold,
         "forecast_period_windows": forecast_period_windows,
         "forecast_horizon_windows": forecast_horizon_windows,
+        "scale_down_damping_factor": resolved_scale_down_damping,
+        "forecast_damping_factor": resolved_forecast_damping,
     }
     # Record the threshold source: with neither an explicit --slo nor a plan
     # snapshot, the built-in defaults (800/45ms) are used silently. If the real
@@ -547,6 +570,8 @@ def reconcile_workflow(
         headroom_threshold=headroom_threshold,
         forecast_period_windows=forecast_period_windows,
         forecast_horizon_windows=forecast_horizon_windows,
+        scale_down_damping_factor=resolved_scale_down_damping,
+        forecast_damping_factor=resolved_forecast_damping,
     )
     # A trigger signal was present but suppressed by cooldown: this differs
     # from "all is well" and must be distinguished in the output, otherwise a

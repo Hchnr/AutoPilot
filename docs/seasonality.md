@@ -97,8 +97,8 @@ historical windows assume the plan's current replica count (disclosed via
 `assumed_replicas`, `replica_history_windows`, `telemetry_windows`, and
 `capacity_used_utilization` in the summary). Forecast scale-ups are also
 asymmetrically damped: the step from the current replica count is limited to
-`max(1, ceil(gap × FORECAST_DAMPING_FACTOR))` with
-`FORECAST_DAMPING_FACTOR = 0.5`, and `forecast_sizing` records
+`max(1, ceil(gap × factor))` with configurable `--forecast-damping-factor`
+(default `0.5`, `1` disables damping), and `forecast_sizing` records
 `raw_target_replicas` and `damping_factor` alongside the damped
 `target_replicas`. Safety-driven reactive scale-ups are not damped.
 

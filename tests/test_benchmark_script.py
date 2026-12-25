@@ -185,6 +185,10 @@ def test_cli_forecast_period_flag_is_opt_in_and_validated(
                 "2",
                 "--autopilot-forecast-period-windows",
                 "40",
+                "--autopilot-scale-down-damping-factor",
+                "0.25",
+                "--autopilot-forecast-damping-factor",
+                "0.75",
                 "--out",
                 str(out),
             ]
@@ -195,6 +199,8 @@ def test_cli_forecast_period_flag_is_opt_in_and_validated(
     trace = payload["metadata"]["trace"]
     assert trace["autopilot_forecast_period_windows"] == 40
     assert trace.get("autopilot_forecast_horizon_windows") is None
+    assert trace["autopilot_scale_down_damping_factor"] == 0.25
+    assert trace["autopilot_forecast_damping_factor"] == 0.75
     assert trace["period_seconds"] == 600.0
     with pytest.raises(SystemExit):
         bench.main(
@@ -208,6 +214,34 @@ def test_cli_forecast_period_flag_is_opt_in_and_validated(
                 "autopilot",
                 "--autopilot-forecast-period-windows",
                 "1",
+            ]
+        )
+    with pytest.raises(SystemExit):
+        bench.main(
+            [
+                "simulate",
+                "--preset",
+                "periodic-40min",
+                "--seeds",
+                "0",
+                "--policies",
+                "autopilot",
+                "--autopilot-scale-down-damping-factor",
+                "1.5",
+            ]
+        )
+    with pytest.raises(SystemExit):
+        bench.main(
+            [
+                "simulate",
+                "--preset",
+                "periodic-40min",
+                "--seeds",
+                "0",
+                "--policies",
+                "autopilot",
+                "--autopilot-forecast-damping-factor",
+                "-0.1",
             ]
         )
 
