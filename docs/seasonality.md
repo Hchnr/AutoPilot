@@ -95,7 +95,12 @@ attempts also set `forecast_scale_up_blocked`. Omitting the flag keeps existing
 behavior and artifacts unchanged. Telemetry records may carry an optional `replicas` field; when omitted,
 historical windows assume the plan's current replica count (disclosed via
 `assumed_replicas`, `replica_history_windows`, `telemetry_windows`, and
-`capacity_used_utilization` in the summary).
+`capacity_used_utilization` in the summary). Forecast scale-ups are also
+asymmetrically damped: the step from the current replica count is limited to
+`max(1, ceil(gap × FORECAST_DAMPING_FACTOR))` with
+`FORECAST_DAMPING_FACTOR = 0.5`, and `forecast_sizing` records
+`raw_target_replicas` and `damping_factor` alongside the damped
+`target_replicas`. Safety-driven reactive scale-ups are not damped.
 
 The opt-in branch uses two anti-oscillation guards: it only proposes a
 scale-up when the predicted next window rises at least 10% above the latest
