@@ -128,6 +128,13 @@ FORECAST_HEADROOM_FRACTION = 0.10
 # extra replicas, which the low-utilization branch then immediately removes.
 FORECAST_MIN_RISE_RATIO = 1.10
 FORECAST_MIN_BASELINE_RATIO = 0.50
+# Asymmetric damping: safety-driven reactive scale-ups are never damped, while
+# cost-saving scale-downs and low-confidence forecast moves are limited to a
+# fraction of the requested gap per action (at least one replica). This gives
+# the controller an observation window between steps without delaying SLO
+# recovery.
+SCALE_DOWN_DAMPING_FACTOR = 0.5
+FORECAST_DAMPING_FACTOR = 0.5
 
 
 def _above_ratio_threshold(value: float, threshold: float) -> bool:
@@ -1043,8 +1050,15 @@ def decide_actions(
             and not forecast.used_fallback
             and forecast_rising
         ):
-            target = min(desired, max_replicas)
+            raw_target = min(desired, max_replicas)
+            requested_step = raw_target - plan.replicas
+            damped_step = max(
+                1, math.ceil(requested_step * FORECAST_DAMPING_FACTOR)
+            )
+            target = min(raw_target, plan.replicas + damped_step)
             forecast_info["target_replicas"] = target
+            forecast_info["raw_target_replicas"] = raw_target
+            forecast_info["damping_factor"] = FORECAST_DAMPING_FACTOR
             if target <= plan.replicas:
                 forecast_info["blocked_reason"] = (
                     "GPU pool/budget cap reached before forecast target"
@@ -1079,6 +1093,11 @@ def decide_actions(
                             f"with {capacity.per_replica_rps:.1f} rps/replica "
                             f"capacity ({capacity.confidence} confidence); "
                             f"target {target} replica(s)"
+                            + (
+                                f" (damped from {raw_target})"
+                                if target != raw_target
+                                else ""
+                            )
                         ),
                         confidence=FORECAST_SIZING_CONFIDENCE,
                     )
@@ -1134,10 +1153,24 @@ def decide_actions(
                 else 1.0
             )
             proportional_target = math.ceil(plan.replicas * util_ratio)
-            target_replicas = max(
+            raw_target_replicas = max(
                 minimum_replicas,
                 min(plan.replicas - 1, proportional_target),
             )
+            requested_step = plan.replicas - raw_target_replicas
+            damped_step = max(
+                1, math.ceil(requested_step * SCALE_DOWN_DAMPING_FACTOR)
+            )
+            target_replicas = max(
+                raw_target_replicas, plan.replicas - damped_step
+            )
+            if target_replicas != raw_target_replicas:
+                analysis["scale_down_damped"] = {
+                    "requested_target_replicas": raw_target_replicas,
+                    "target_replicas": target_replicas,
+                    "damping_factor": SCALE_DOWN_DAMPING_FACTOR,
+                    "replicas": plan.replicas,
+                }
             scale_to_zero = target_replicas == 0
             if reclaim_quiet:
                 reason = (
@@ -1149,6 +1182,10 @@ def decide_actions(
                 reason = (
                     f"GPU utilization below {_format_percent(GPU_UTIL_LOW_THRESHOLD)} for "
                     f"{consecutive_low} consecutive windows, scaling down"
+                )
+            if target_replicas != raw_target_replicas:
+                reason += (
+                    f" (damped step toward {raw_target_replicas} replicas)"
                 )
             if scale_to_zero:
                 # Dropping the last replica stops serving entirely: traffic

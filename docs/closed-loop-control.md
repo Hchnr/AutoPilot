@@ -137,6 +137,29 @@ Only one action executes per reconcile cycle. The code first collects all trigge
 
 No action is taken on a single fluctuation, except for two explicitly guarded early paths: a single mild TTFT breach (<1.25× SLO) that is corroborated by a recent TTFT jump plus queue or request-rate growth is handled by the confidence-0.65 predictor (+1 replica), and a severe TTFT breach (≥1.25× SLO) with GPU ≥90% takes the confidence-0.80 fast path. Otherwise scale-up requires 3 consecutive windows and scale-down requires 5. This prevents (and the cooldown/caps bound) overreaction to transient load spikes and oscillation between scale-up and scale-down.
 
+### Asymmetric Damping
+
+Safety-driven reactive scale-up (TTFT/ITL violations, severe fast path,
+headroom protection) is never damped: delaying it increases user-visible SLO
+violations. Cost-saving scale-down and low-confidence forecast actions are
+damped to at most half the requested gap per action (rounded up, at least one
+replica, so a single-replica step is unchanged):
+
+- scale-down raw target comes from the proportional low-utilization rule, then
+  the step is limited by `SCALE_DOWN_DAMPING_FACTOR = 0.5`; multi-replica
+  reclaims become progressive and disclose
+  `analysis_summary.scale_down_damped` (requested target, actual target,
+  factor, replicas) plus a "(damped step toward N replicas)" reason suffix.
+- forecast sizing keeps its rise/direction guards and peak lookahead, then
+  limits the step from the current count by `FORECAST_DAMPING_FACTOR = 0.5`;
+  `forecast_sizing` discloses `raw_target_replicas` and `damping_factor`, and
+  the action reason notes "(damped from N)" when the step is reduced.
+
+This gives the controller one observation window between large steps without
+touching emergency scale-up. On `periodic-40min` it leaves latency, gap and
+oscillation counts unchanged and adds ~1% cost versus undamped steps
+(413 vs 410 replica-s/1k for the default arm, 408 vs 404 for forecast-on).
+
 ### Asymmetric Thresholds
 
 Scale-down is harder to trigger than scale-up:

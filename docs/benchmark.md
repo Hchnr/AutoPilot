@@ -216,8 +216,8 @@ low-utilization scale-down when the forecast expects a rise (disclosed as
 | keda (reference) | 80.5 ± 7.3 | 6.6% ± 0.5% | 7767 ± 2162 | 2.0 ± 1.3 | 80.5 | 532 ± 9 |
 | llm-d (reference) | 74.5 ± 0.0 | 28.5% ± 0.7% | 25376 ± 753 | 7.2 ± 0.4 | 307.0 | 355 ± 6 |
 | dynamo (reference) | 59.5 ± 0.0 | 18.4% ± 0.4% | 15184 ± 489 | 6.2 ± 0.4 | 235.0 | 426 ± 8 |
-| autopilot default (off) | 74.0 ± 0.0 | 27.6% ± 1.0% | 24878 ± 732 | 6.0 ± 0.0 | 302.0 | 410 ± 2 |
-| autopilot forecast (on) | 74.0 ± 0.0 | **13.8% ± 0.6%** | **20082 ± 960** | **6.0 ± 0.0** | **151.0** | **404 ± 14** |
+| autopilot default (off) | 74.0 ± 0.0 | 27.6% ± 1.0% | 24878 ± 732 | 6.0 ± 0.0 | 302.0 | 413 ± 2 |
+| autopilot forecast (on) | 74.0 ± 0.0 | **13.8% ± 0.6%** | **20082 ± 960** | **6.0 ± 0.0** | **151.0** | **408 ± 11** |
 
 What the validation shows:
 
@@ -230,9 +230,12 @@ What the validation shows:
   pre-scale to 3 replicas, avoids the reactive bump to 4 replicas, and cuts
   violations 27.6% → 13.8% (−50% relative), p95 TTFT 24878 → 20082ms (−19%),
   and capacity gap 302 → 151s (−50%) with oscillations unchanged at 6.0
-  (versus 29.2 without guards). Cost falls 410 → 404 replica-s/1k (−1.5%):
+  (versus 29.2 without guards). Cost falls 413 → 408 replica-s/1k (−1.2%):
   avoiding the 4-replica overshoot in later cycles more than pays for the
-  early 3-replica pre-scale. The first-peak `time→cap` metric stays 74.0s
+  early 3-replica pre-scale. Asymmetric damping of scale-down/forecast steps
+  adds about 1% one-time cost versus the undamped run (410/404 → 413/408) in
+  exchange for bounded step changes and less reversal flapping, while leaving
+  safety-driven scale-ups untouched. The first-peak `time→cap` metric stays 74.0s
   because forecasting can only activate after two complete cycles.
 - **Historical replica counts and utilization-normalized capacity narrow the
   premium**: telemetry records `replicas` per window and the capacity
@@ -245,7 +248,7 @@ What the validation shows:
 - **Reference comparison on this trace**: KEDA keeps violations lowest
   (6.6% at 532/1k, oscillations 2.0); Dynamo reaches 18.4% at 426/1k;
   llm-d is cheapest (355/1k) at 28.5%. The opt-in autopilot forecast arm beats
-  all reference arms on cost-among-low-violation trade-off (13.8% / 404) and
+  all reference arms on cost-among-low-violation trade-off (13.8% / 408) and
   beats Dynamo on violations, capacity gap and cost.
 - **Limitations still exposed by the trace**: stable windows still require
   empty queues (busy low phases leave capacity unknown and the branch
@@ -263,7 +266,7 @@ What the validation shows:
 Conclusion: with the anti-oscillation guards, the improved capacity model,
 peak-over-lookahead sizing and auto-inferred cold-start horizon, the opt-in
 strategy **cuts violation rate and tail latency by about half while also
-reducing cost by ~1.5% on the periodic trace, with no increase in replica
+reducing cost by ~1.2% on the periodic trace, with no increase in replica
 churn**. It remains opt-in because it needs the periodic-forecast period flag
 and a cold-start hint, and because queue-observation gaps remain.
 

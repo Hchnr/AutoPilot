@@ -357,8 +357,10 @@ cold-start-derived lookahead (60s cold start / 15s windows auto-infers
 cuts TTFT violations
 27.6% → 13.8% and p95 TTFT 24878 → 20082ms (capacity gap 302 → 151s) while
 keeping oscillations at 6.0 (instead of 29.2 without guards), and lowers cost
-to 404 replica-s/1k versus the default arm's 410 (-1.5%) by pre-scaling
-directly to the needed 3 replicas instead of reacting to 4. The feature remains
+to 408 replica-s/1k versus the default arm's 413 (-1.2%) by pre-scaling
+directly to the needed 3 replicas instead of reacting to 4; scale-down and
+forecast actions also apply asymmetric damping (half the requested step, minimum
+one replica) while safety-driven scale-ups stay undamped. The feature remains
 opt-in until queue-observation limitations are addressed and the startup hint
 is available.
 
@@ -537,7 +539,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1261 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1263 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):

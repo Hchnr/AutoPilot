@@ -210,6 +210,28 @@ class TestReconciler:
         )
         assert "low_util_cooling_after_scale_up" not in confirmed_analysis
 
+    def test_large_scale_down_is_damped_to_half_the_gap(self, current_plan):
+        """Scale-down damping caps a multi-replica reclaim to part of the gap
+        while single-replica steps remain unchanged."""
+        plan = current_plan.model_copy(update={"replicas": 4})
+        telemetry = _make_telemetry(count=5, gpu_util=0.05)
+        for record in telemetry:
+            record.queue_depth = 5
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(plan, telemetry, analysis)
+        scale_downs = [
+            a
+            for a in actions
+            if a.action == "scale_replicas" and a.to_value < 4
+        ]
+        assert len(scale_downs) == 1
+        assert scale_downs[0].to_value == 2
+        assert "damped step toward 1 replicas" in scale_downs[0].reason
+        damped = analysis["scale_down_damped"]
+        assert damped["requested_target_replicas"] == 1
+        assert damped["target_replicas"] == 2
+        assert damped["damping_factor"] == 0.5
+
     def test_quiet_gpu_with_empty_queue_scales_down(self, current_plan):
         """5 quiet windows (GPU <40%, empty queue) reclaim idle capacity even
         though GPU utilization never crossed the stricter 25% threshold."""
@@ -2848,8 +2870,9 @@ class TestProportionalScaling:
         actions = decide_actions(plan, telemetry, analysis)
         assert len(actions) == 1
         assert actions[0].action == "scale_replicas"
-        # util/SLO_floor = 0.05/0.25 = 0.2 -> ceil(4 * 0.2) = 1 replica.
-        assert actions[0].to_value == 1
+        # util/SLO_floor = 0.05/0.25 = 0.2 -> ceil(4 * 0.2) = 1 raw target;
+        # scale-down damping limits the step to ceil(3 * 0.5) = 2 -> 2 replicas.
+        assert actions[0].to_value == 2
 
 
 class TestSevereOverloadFastPath:
@@ -4591,6 +4614,30 @@ class TestSeasonalForecastSizing:
         assert info["telemetry_windows"] == len(telemetry)
         assert info["desired_replicas"] == 3
         assert [a.to_value for a in actions if a.action == "scale_replicas"] == [3]
+
+    def test_forecast_scale_up_is_damped_to_part_of_the_gap(self, current_plan):
+        plan = current_plan.model_copy(update={"replicas": 1})
+        telemetry = [
+            record.model_copy(
+                update={"replicas": 1, "gpu_utilization": 0.0}
+            )
+            for record in self._seasonal_telemetry()
+        ]
+        analysis = {"status": "ok"}
+        actions = decide_actions(
+            plan=plan,
+            telemetry=telemetry,
+            analysis=analysis,
+            forecast_period_windows=3,
+        )
+        info = analysis["forecast_sizing"]
+        assert info["desired_replicas"] == 3
+        assert info["raw_target_replicas"] == 3
+        assert info["target_replicas"] == 2
+        assert info["damping_factor"] == 0.5
+        scale = [a for a in actions if a.action == "scale_replicas"]
+        assert [a.to_value for a in scale] == [2]
+        assert "damped from 3" in scale[0].reason
 
     def test_low_util_scale_down_deferred_for_rising_forecast(self, current_plan):
         plan = current_plan.model_copy(update={"replicas": 4})
