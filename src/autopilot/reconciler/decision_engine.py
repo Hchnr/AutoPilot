@@ -855,6 +855,7 @@ def decide_actions(
     # Every attempt (including fallback/blocked/suppressed) is disclosed in
     # analysis["forecast_sizing"].
     forecast_rising = False
+    forecast_direction_rising = False
     forecast_predicted_rps: float | None = None
     forecast_latest_rps: float | None = None
     if forecast_period_windows is not None:
@@ -903,11 +904,14 @@ def decide_actions(
             headroom_fraction=FORECAST_HEADROOM_FRACTION,
         )
         latest_request_rate = telemetry[-1].request_rate
-        forecast_rising = (
+        forecast_direction_rising = (
             not forecast.used_fallback
             and forecast.predicted_rps > 0
             and forecast.predicted_rps
             >= latest_request_rate * FORECAST_MIN_RISE_RATIO
+        )
+        forecast_rising = (
+            forecast_direction_rising
             and forecast.predicted_rps
             >= forecast.baseline_rps * FORECAST_MIN_BASELINE_RATIO
         )
@@ -922,6 +926,7 @@ def decide_actions(
             "baseline_rps": round(forecast.baseline_rps, 3),
             "latest_rps": round(latest_request_rate, 3),
             "rising": forecast_rising,
+            "direction_rising": forecast_direction_rising,
             "used_fallback": forecast.used_fallback,
             "capacity_per_replica_rps": (
                 round(capacity.per_replica_rps, 3)
@@ -1033,7 +1038,7 @@ def decide_actions(
             plan.replicas > minimum_replicas
             and kv_has_headroom
             and not scaling_up
-            and not forecast_rising
+            and not forecast_direction_rising
         ):
             latest_util = max(0.0, gpu_utils[-1])
             util_ratio = (
@@ -1116,7 +1121,11 @@ def decide_actions(
                         "projected_headroom": projected_headroom,
                         "minimum_headroom": minimum_headroom,
                     }
-        elif plan.replicas > minimum_replicas and not scaling_up and forecast_rising:
+        elif (
+            plan.replicas > minimum_replicas
+            and not scaling_up
+            and forecast_direction_rising
+        ):
             # The seasonal forecast expects load to rise next window; scaling
             # down now would only have to be undone after paying another cold
             # start (the main source of periodic-trace churn). Defer the

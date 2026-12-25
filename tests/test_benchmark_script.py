@@ -141,6 +141,30 @@ def test_periodic_preset_drives_opt_in_forecast_sizing() -> None:
     )
 
 
+def test_periodic_forecast_does_not_increase_oscillations() -> None:
+    kwargs = {
+        "shape": "periodic",
+        "duration": 720.0,
+        "period_seconds": 240.0,
+        "qps_low": 1.0,
+        "qps_high": 12.0,
+        "startup_delay": 5.0,
+    }
+    off = bench.simulate(
+        "autopilot", bench.PAPER_GPU_PROFILE, bench.TraceSpec(**kwargs)
+    )
+    on = bench.simulate(
+        "autopilot",
+        bench.PAPER_GPU_PROFILE,
+        bench.TraceSpec(**kwargs, autopilot_forecast_period_windows=16),
+    )
+    on_metrics = on["metrics"]
+    off_metrics = off["metrics"]
+    assert on_metrics["replica_oscillations"] <= off_metrics["replica_oscillations"]
+    assert on_metrics["capacity_gap_seconds"] <= off_metrics["capacity_gap_seconds"]
+    assert on_metrics["p95_ttft_ms"] <= off_metrics["p95_ttft_ms"]
+
+
 def test_cli_forecast_period_flag_is_opt_in_and_validated(
     tmp_path: Path,
 ) -> None:
