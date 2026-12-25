@@ -109,7 +109,7 @@ offline periodic-trace validation (`periodic-40min` in
 `scripts/autoscaler_benchmark.py`, 5 seeds) shows the opt-in branch reducing
 TTFT violations 27.6% → 13.8%, p95 TTFT 24878 → 20082ms, and capacity gap
 302 → 151s with oscillations unchanged at the default 6.0 (from 29.2 without
-guards), while cost drops 410 → 404 replica-s/1k (−1.5%) because peak sizing
+guards), while cost drops 413 → 408 replica-s/1k (−1.2%) because peak sizing
 avoids a reactive 4-replica bump. The trace also exposes remaining
 limitations: stable windows require empty queues (a busy low phase leaves
 capacity unknown and the branch inactive), and automatic horizon inference
