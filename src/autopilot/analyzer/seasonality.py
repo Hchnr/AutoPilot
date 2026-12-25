@@ -239,3 +239,126 @@ def forecast_seasonal_rps(
         cycles_observed=analysis.cycles_observed,
         used_fallback=False,
     )
+
+
+@dataclass(frozen=True)
+class SeasonalRateForecast:
+    """Next-bucket forecast from raw per-window rate observations."""
+
+    target_bucket_index: int
+    phase_slot: int
+    predicted_rps: float
+    baseline_rps: float
+    strength: float
+    has_seasonality: bool
+    cycles_observed: int
+    used_fallback: bool
+
+
+def forecast_next_rps_from_rates(
+    rates: Sequence[float],
+    *,
+    period_windows: int,
+    window_seconds: float,
+    min_cycles: int = MIN_SEASONAL_CYCLES,
+    horizon_windows: int = 1,
+) -> SeasonalRateForecast:
+    """Forecast a future bucket from pre-bucketed per-window request rates.
+
+    This is the reconcile-friendly companion to :func:`forecast_seasonal_rps`:
+    telemetry already provides one aggregate rate per window, so there is no
+    need to synthesize per-request records. Missing/invalid parameters raise
+    ``ValueError``; non-seasonal or short series fall back to the mean rate
+    with ``used_fallback=True``.
+    """
+    if period_windows < 2:
+        raise ValueError(
+            f"period_windows must be at least 2, got {period_windows}"
+        )
+    if window_seconds <= 0:
+        raise ValueError(
+            f"window_seconds must be positive, got {window_seconds}"
+        )
+    if min_cycles < 2:
+        raise ValueError(f"min_cycles must be at least 2, got {min_cycles}")
+    if horizon_windows < 1:
+        raise ValueError(
+            f"horizon_windows must be at least 1, got {horizon_windows}"
+        )
+    if not rates:
+        return SeasonalRateForecast(
+            target_bucket_index=0,
+            phase_slot=0,
+            predicted_rps=0.0,
+            baseline_rps=0.0,
+            strength=0.0,
+            has_seasonality=False,
+            cycles_observed=0,
+            used_fallback=True,
+        )
+
+    values = [max(0.0, float(rate)) for rate in rates]
+    baseline = math.fsum(values) / len(values)
+    complete_cycles = len(values) // period_windows
+    target_index = len(values) + horizon_windows - 1
+    phase_slot = target_index % period_windows
+    if complete_cycles < min_cycles:
+        return SeasonalRateForecast(
+            target_bucket_index=target_index,
+            phase_slot=phase_slot,
+            predicted_rps=baseline,
+            baseline_rps=baseline,
+            strength=0.0,
+            has_seasonality=False,
+            cycles_observed=complete_cycles,
+            used_fallback=True,
+        )
+
+    used = values[: complete_cycles * period_windows]
+    overall = math.fsum(used) / len(used)
+    slot_means = [
+        math.fsum(
+            used[cycle * period_windows + slot] for cycle in range(complete_cycles)
+        )
+        / complete_cycles
+        for slot in range(period_windows)
+    ]
+    total_var = math.fsum((value - overall) ** 2 for value in used) / len(used)
+    strength = 0.0
+    significant = False
+    if total_var > 1e-12:
+        residual_var = (
+            math.fsum(
+                (value - slot_means[index % period_windows]) ** 2
+                for index, value in enumerate(used)
+            )
+            / len(used)
+        )
+        strength = max(0.0, min(1.0, 1.0 - residual_var / total_var))
+        spread = max(slot_means) - min(slot_means)
+        quantization_floor = 1.0 / window_seconds
+        significant = (
+            strength >= MIN_SEASONAL_STRENGTH
+            and spread > max(overall * MIN_SEASONAL_SPREAD_RATIO, quantization_floor)
+        )
+    if not significant:
+        return SeasonalRateForecast(
+            target_bucket_index=target_index,
+            phase_slot=phase_slot,
+            predicted_rps=overall,
+            baseline_rps=overall,
+            strength=0.0,
+            has_seasonality=False,
+            cycles_observed=complete_cycles,
+            used_fallback=True,
+        )
+    return SeasonalRateForecast(
+        target_bucket_index=target_index,
+        phase_slot=phase_slot,
+        predicted_rps=slot_means[phase_slot],
+        baseline_rps=overall,
+        strength=strength,
+        has_seasonality=True,
+        cycles_observed=complete_cycles,
+        used_fallback=False,
+    )

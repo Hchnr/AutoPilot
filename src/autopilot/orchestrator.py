@@ -37,6 +37,7 @@ from autopilot.reconciler.decision_engine import (
     decide_actions,
     dedupe_same_window,
     is_error_rate_elevated,
+    resolve_forecast_period_windows,
     resolve_headroom_threshold,
 )
 from autopilot.reconciler.safeguards import SafeguardEngine
@@ -349,6 +350,7 @@ def reconcile_workflow(
     cooldown_windows: int = 3,
     cost_mode: str = "balanced",
     headroom_threshold: float | None = None,
+    forecast_period_windows: int | None = None,
 ) -> ReconcileResult:
     """Run the full reconcile workflow.
 
@@ -364,6 +366,8 @@ def reconcile_workflow(
         cost_mode: policy cost profile (``balanced`` or ``cost_saver``).
         headroom_threshold: optional explicit GPU-utilization threshold
             (0.65-0.85) overriding the profile's default for headroom scaling.
+        forecast_period_windows: opt-in seasonal feed-forward period in
+            windows (>= 2); omitted/None disables forecast sizing.
     """
     if window_seconds <= 0:
         raise ValueError(f"window_seconds must be positive, got {window_seconds}")
@@ -373,6 +377,7 @@ def reconcile_workflow(
         )
     # Fail fast on invalid cost controls before reading plan/telemetry/state files.
     resolve_headroom_threshold(cost_mode, headroom_threshold)
+    forecast_period_windows = resolve_forecast_period_windows(forecast_period_windows)
     # 1. Load inputs
     current_plan = load_deployment_plan(plan_path)
     telemetry = load_telemetry(telemetry_path)
@@ -437,6 +442,7 @@ def reconcile_workflow(
         "cooldown_windows": cooldown_windows,
         "cost_mode": cost_mode,
         "headroom_threshold": headroom_threshold,
+        "forecast_period_windows": forecast_period_windows,
     }
     # Record the threshold source: with neither an explicit --slo nor a plan
     # snapshot, the built-in defaults (800/45ms) are used silently. If the real
@@ -530,6 +536,7 @@ def reconcile_workflow(
         window_seconds=window_seconds,
         cost_mode=cost_mode,
         headroom_threshold=headroom_threshold,
+        forecast_period_windows=forecast_period_windows,
     )
     # A trigger signal was present but suppressed by cooldown: this differs
     # from "all is well" and must be distinguished in the output, otherwise a

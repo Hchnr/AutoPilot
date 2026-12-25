@@ -4338,3 +4338,91 @@ class TestUnaddressedLatencyDisclosure:
         actions = decide_actions(plan, telemetry, analysis)
         assert [a.action for a in actions] == ["scale_replicas"]
         assert "unaddressed_ttft_violations" not in analysis
+
+
+class TestSeasonalForecastSizing:
+    def _seasonal_telemetry(self):
+        rates = [8.0, 8.0, 16.0, 8.0, 8.0, 16.0]
+        return [
+            TelemetryRecord(
+                timestamp=f"2026-06-20T10:{index * 5:02d}:00Z",
+                request_rate=rate,
+                queue_depth=0,
+                p95_ttft_ms=450,
+                p95_itl_ms=20,
+                gpu_utilization=0.5,
+                kv_cache_utilization=0.4,
+                oom_count=0,
+                error_rate=0.001,
+            )
+            for index, rate in enumerate(rates)
+        ]
+
+    def test_disabled_by_default(self, current_plan):
+        analysis = {"status": "ok"}
+        actions = decide_actions(
+            plan=current_plan,
+            telemetry=self._seasonal_telemetry(),
+            analysis=analysis,
+        )
+        assert actions == []
+        assert "forecast_sizing" not in analysis
+
+    def test_opt_in_emits_forecast_scale_up(self, current_plan):
+        analysis = {"status": "ok"}
+        actions = decide_actions(
+            plan=current_plan,
+            telemetry=self._seasonal_telemetry(),
+            analysis=analysis,
+            forecast_period_windows=3,
+        )
+        scale = [a for a in actions if a.action == "scale_replicas"]
+        assert len(scale) == 1
+        assert scale[0].from_value == 2
+        assert scale[0].to_value == 3
+        assert scale[0].confidence == pytest.approx(0.60)
+        assert "Forecast sizing" in scale[0].reason
+        info = analysis["forecast_sizing"]
+        assert info["has_seasonality"] is True
+        assert info["used_fallback"] is False
+        assert info["period_windows"] == 3
+        assert info["capacity_per_replica_rps"] == pytest.approx(4.0)
+        assert info["desired_replicas"] == 3
+
+    def test_insufficient_cycles_uses_fallback_without_action(self, current_plan):
+        analysis = {"status": "ok"}
+        actions = decide_actions(
+            plan=current_plan,
+            telemetry=self._seasonal_telemetry()[:3],
+            analysis=analysis,
+            forecast_period_windows=3,
+        )
+        assert actions == []
+        info = analysis["forecast_sizing"]
+        assert info["used_fallback"] is True
+        assert info["has_seasonality"] is False
+
+    def test_gpu_pool_cap_blocks_forecast_and_discloses(self, current_plan):
+        analysis = {"status": "ok"}
+        constraints = SloConstraints(maximum_gpu_count=8)
+        actions = decide_actions(
+            plan=current_plan,
+            telemetry=self._seasonal_telemetry(),
+            analysis=analysis,
+            constraints=constraints,
+            forecast_period_windows=3,
+        )
+        assert [a for a in actions if a.action == "scale_replicas"] == []
+        blocked = analysis["forecast_scale_up_blocked"]
+        assert blocked["trigger"] == "seasonal_forecast"
+        assert blocked["max_replicas"] == 2
+        assert blocked["desired_replicas"] == 3
+
+    def test_invalid_period_rejected(self, current_plan):
+        with pytest.raises(ValueError, match="forecast_period_windows"):
+            decide_actions(
+                plan=current_plan,
+                telemetry=self._seasonal_telemetry(),
+                analysis={"status": "ok"},
+                forecast_period_windows=1,
+            )

@@ -491,6 +491,12 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
     default=None,
     help="Explicit averaged-GPU headroom threshold in [0.65, 0.85]; overrides --cost-mode when set",
 )
+@click.option(
+    "--forecast-period-windows",
+    type=click.IntRange(min=2),
+    default=None,
+    help="Opt-in seasonal feed-forward sizing period in windows (>= 2); requires at least two complete cycles of telemetry",
+)
 def reconcile(
     plan_path,
     telemetry,
@@ -500,6 +506,7 @@ def reconcile(
     cooldown_windows,
     cost_mode,
     headroom_threshold,
+    forecast_period_windows,
 ):
     """Closed-loop adjustment based on production metrics."""
     try:
@@ -512,6 +519,7 @@ def reconcile(
             cooldown_windows=cooldown_windows,
             cost_mode=cost_mode,
             headroom_threshold=headroom_threshold,
+            forecast_period_windows=forecast_period_windows,
         )
     except (RuntimeError, ValueError) as e:
         # Clear error for invalid input (e.g. missing/out-of-range plan fields)
