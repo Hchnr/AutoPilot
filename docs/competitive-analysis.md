@@ -1,10 +1,10 @@
 # Competitive Analysis & Capability Gap Review
 
-> Research date: 2026-12. Competitor conclusions are based on their public docs and papers; AutoPilot capabilities are based on the codebase as of the survey snapshot (round 1091, 980 tests). The gap matrix below predates the gap-closing work — see the "Implementation status" section for what has since landed.
+> Research date: 2026-12. Competitor conclusions are based on their public docs and papers; AutoPilot capabilities are based on the codebase as of the latest cost-tuning work (1218 tests). The original gap ranking is kept for history; see the "Implementation status" section for what has since landed and "Benchmark cost gap status" for measured differences against the reference arms.
 
 ## 1. Positioning
 
-AutoPilot is an **offline "plan + reconcile advisory" tool**: the plan stage exhaustively searches the model/cluster/traffic/profile/SLO configuration space and produces a recommendation with a full decision chain; the reconcile stage turns telemetry into human-executable adjustment recommendations (risk-tiered, cooldown-damped, with signal disclosure) — but does not execute them.
+AutoPilot is an **offline "plan + reconcile advisory" tool**: the plan stage exhaustively searches the model/cluster/traffic/profile/SLO configuration space and produces a recommendation with a full decision chain; the reconcile stage turns telemetry into human-executable adjustment recommendations (risk-tiered, cooldown-damped, with signal disclosure). A guarded file-level `apply`/`rollback` CLI provides atomic writes, backups and dry-run, but the reconcile loop does not yet auto-execute or auto-rollback actions.
 
 Competitors are generally **online control planes**: they directly drive Kubernetes scaling or gateway routing.
 
@@ -14,16 +14,17 @@ Competitors are generally **online control planes**: they directly drive Kuberne
 |---|---|---|---|---|---|
 | Config search (TP/PP/precision/batch/cache) | ✅ exhaustive + pruning + alternative ranking + no-solution diagnostics | ✅ profiler-driven | ⚠️ scaling-focused | ⚠️ routing-focused | ⚠️ placement-focused |
 | Closed-loop adjustment advice (signals + safeguards + disclosure) | ✅ 8 signal types + cooldown + hysteresis + risk tiers | ✅ | ✅ | ✅ | ✅ |
-| Automatic execution of adjustments | ❌ advisory only | ✅ drives K8s directly | ✅ HPA/KEDA adapters | ✅ at the gateway | ✅ multi-cluster recovery |
+| Automatic execution of adjustments | ⚠️ advisory loop + guarded file `apply`/`rollback`; no auto-execution | ✅ drives K8s directly | ✅ HPA/KEDA adapters | ✅ at the gateway | ✅ multi-cluster recovery |
 | Prefill/Decode disaggregation planning | ❌ | ✅ core capability | ✅ | ✅ core capability | ❌ |
 | Per-request SLO routing / admission (e.g. `x-slo-ttft-ms`) | ❌ | ⚠️ partial | ⚠️ | ✅ header-level, rejects admission over budget | ❌ |
-| Predictive autoscaling | ❌ reactive only (trailing-streak confirmation) | ✅ predictive + profiles | ✅ | ✅ | ⚠️ |
-| Prometheus / Grafana integration | ❌ JSON/Markdown artifacts only | ✅ official dashboards | ✅ | ✅ | ✅ |
+| Predictive autoscaling | ⚠️ heuristic predictive (TTFT band, load evidence, severe fast path, GPU headroom, configurable cost modes); no learned forecasting | ✅ predictive + profiles | ✅ | ✅ | ⚠️ |
+| Prometheus / Grafana integration | ⚠️ OpenMetrics `metrics.txt` exporter; no bundled Grafana dashboards | ✅ official dashboards | ✅ | ✅ | ✅ |
 | Multi-cluster / multi-region placement & recovery | ❌ | ⚠️ single K8s plane | ⚠️ | ❌ | ✅ core capability (cross-cluster scaling + recovery) |
 | KV cache offload / transfer awareness | ❌ | ✅ | ✅ NIXL | ✅ | ❌ |
 | Decision transparency / audit artifacts | ✅ strongest (full decision_report/log chains) | ⚠️ | ⚠️ | ⚠️ | ⚠️ |
 | Stale-input detection (load beyond plan) | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Explicit state-corruption disclosure (no silent fallback) | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Cost/latency tuning profiles | ✅ `balanced` / `cost_saver` + explicit `--headroom-threshold` (0.65–0.85), benchmarked 5-seed | ⚠️ | ⚠️ | ✅ | ⚠️ |
 
 ## 3. Gap Ranking (implementation priority)
 
@@ -33,7 +34,7 @@ Competitors are generally **online control planes**: they directly drive Kuberne
 4. **Prefill/Decode disaggregation planning**. For long-generation workloads (scenario_2_long_generation), P/D disaggregation is now mainstream; the planner only covers TP/PP within a single replica and lacks a disaggregated topology dimension.
 5. **Multi-cluster placement**. SkyPilot-style "one YAML declaration + cross-cluster scheduling + failure recovery"; lower priority for the self-hosted private-cloud use case.
 
-### Implementation status (all five landed)
+### Implementation status (original five gaps landed)
 
 | # | Gap | Implementation | Evidence |
 |---|-----|----------------|----------|
@@ -42,6 +43,11 @@ Competitors are generally **online control planes**: they directly drive Kuberne
 | 3 | Apply + rollback | `reconciler/executor.py` + `autopilot apply/rollback`: validate-before-write atomic apply, byte-exact backup, apply_log.json, double-rollback rejection; dry-run writes nothing | PR #1 (`a2489e3`) |
 | 4 | P/D disaggregation advisory | `planner/disaggregation.py`: phase-dominated workloads on >= 2-pool clusters get a two-pool split advisory that states the unmodeled KV transfer overhead and never changes the recommended plan | PR #2 (`a800765`) |
 | 5 | Multi-pool placement | `planner/placement.py`: when a pool is at capacity, overflow replicas are placed cheapest-same-GPU-type-pool first; partial absorption discloses an explicit shortfall and the unmodeled cross-pool routing cost | PR #3 (`8f93260`) |
+| 6 | Cost/latency tuning (follow-up) | `decision_engine.resolve_headroom_threshold`: `balanced` (70%) / `cost_saver` (75%) headroom profiles plus explicit in-range threshold override; quiet idle reclaim and latest-window chaining guard; config validated before I/O and exposed via CLI/benchmark flags | PRs #27, #32, #34, #35, #36 |
+
+### Benchmark cost gap status (5 seeds)
+
+Latest measured results (`docs/benchmark.md`): default `balanced` leads all reference arms on time-to-capacity and TTFT violation rate for all three presets (`paper-5min` 20.0s / 24.1% / 8705ms / 305; `slow-ramp-30min` 0.05% / 299ms / 317; `local-m4-5min` 8.4s / 2.4% / 1274ms / 3428), while `cost_saver` trades latency for lower paper/slow cost (294.6 / 295.5; local unchanged). Remaining honest gaps: cost premium on `paper-5min` (~6% balanced, ~2.6% cost_saver) and `local-m4-5min` (~5.8%), `slow-ramp` still above llm-d cost (236) and its p95 299ms still above Dynamo (239ms), plus no learned seasonal forecast or closed-loop rollback. Pending-capacity awareness and latency-slack tail reclaim were prototyped but rejected for regressing latency or oscillation and are not defaults.
 
 ## 4. AutoPilot Differentiators (keep these)
 
