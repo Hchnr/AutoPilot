@@ -386,6 +386,22 @@ def resolve_forecast_horizon_windows(horizon: int | None) -> int | None:
     return horizon
 
 
+def resolve_damping_factor(
+    factor: float | None, *, name: str, default: float
+) -> float:
+    """Validate a damping factor in [0, 1]; None keeps the default."""
+    if factor is None:
+        return default
+    if (
+        isinstance(factor, bool)
+        or not isinstance(factor, (int, float))
+        or not math.isfinite(factor)
+        or not 0.0 <= factor <= 1.0
+    ):
+        raise ValueError(f"{name} must be a number in [0, 1], got {factor!r}")
+    return float(factor)
+
+
 def decide_actions(
     plan: DeploymentPlan,
     telemetry: list[TelemetryRecord],
@@ -397,6 +413,8 @@ def decide_actions(
     headroom_threshold: float | None = None,
     forecast_period_windows: int | None = None,
     forecast_horizon_windows: int | None = None,
+    scale_down_damping_factor: float | None = None,
+    forecast_damping_factor: float | None = None,
 ) -> list[ReconcileAction]:
     """Decide actions from the telemetry analysis results.
 
@@ -422,6 +440,16 @@ def decide_actions(
     if not telemetry or analysis.get("status") == "no_data":
         return []
 
+    resolved_scale_down_damping = resolve_damping_factor(
+        scale_down_damping_factor,
+        name="scale_down_damping_factor",
+        default=SCALE_DOWN_DAMPING_FACTOR,
+    )
+    resolved_forecast_damping = resolve_damping_factor(
+        forecast_damping_factor,
+        name="forecast_damping_factor",
+        default=FORECAST_DAMPING_FACTOR,
+    )
     # Dedupe repeated rows within the same window first: consecutive-window
     # confirmation counts by window, repeated rows must not pad the count.
     telemetry, _ = dedupe_same_window(telemetry, window_seconds)
@@ -1053,12 +1081,12 @@ def decide_actions(
             raw_target = min(desired, max_replicas)
             requested_step = raw_target - plan.replicas
             damped_step = max(
-                1, math.ceil(requested_step * FORECAST_DAMPING_FACTOR)
+                1, math.ceil(requested_step * resolved_forecast_damping)
             )
             target = min(raw_target, plan.replicas + damped_step)
             forecast_info["target_replicas"] = target
             forecast_info["raw_target_replicas"] = raw_target
-            forecast_info["damping_factor"] = FORECAST_DAMPING_FACTOR
+            forecast_info["damping_factor"] = resolved_forecast_damping
             if target <= plan.replicas:
                 forecast_info["blocked_reason"] = (
                     "GPU pool/budget cap reached before forecast target"
@@ -1159,7 +1187,7 @@ def decide_actions(
             )
             requested_step = plan.replicas - raw_target_replicas
             damped_step = max(
-                1, math.ceil(requested_step * SCALE_DOWN_DAMPING_FACTOR)
+                1, math.ceil(requested_step * resolved_scale_down_damping)
             )
             target_replicas = max(
                 raw_target_replicas, plan.replicas - damped_step
@@ -1168,7 +1196,7 @@ def decide_actions(
                 analysis["scale_down_damped"] = {
                     "requested_target_replicas": raw_target_replicas,
                     "target_replicas": target_replicas,
-                    "damping_factor": SCALE_DOWN_DAMPING_FACTOR,
+                    "damping_factor": resolved_scale_down_damping,
                     "replicas": plan.replicas,
                 }
             scale_to_zero = target_replicas == 0

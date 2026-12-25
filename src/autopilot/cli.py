@@ -503,6 +503,20 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
     default=None,
     help="Opt-in seasonal feed-forward sizing period in windows (>= 2); requires at least two complete cycles of telemetry",
 )
+@click.option(
+    "--scale-down-damping-factor",
+    type=click.FloatRange(min=0.0, max=1.0),
+    default=0.5,
+    show_default=True,
+    help="Scale-down damping factor in [0, 1]: step is max(1, ceil(gap * factor)); 1 disables damping, 0 caps at one replica",
+)
+@click.option(
+    "--forecast-damping-factor",
+    type=click.FloatRange(min=0.0, max=1.0),
+    default=0.5,
+    show_default=True,
+    help="Forecast scale-up damping factor in [0, 1]; safety-driven reactive scale-ups are never damped",
+)
 def reconcile(
     plan_path,
     telemetry,
@@ -514,6 +528,8 @@ def reconcile(
     headroom_threshold,
     forecast_period_windows,
     forecast_horizon_windows,
+    scale_down_damping_factor,
+    forecast_damping_factor,
 ):
     """Closed-loop adjustment based on production metrics."""
     try:
@@ -528,6 +544,8 @@ def reconcile(
             headroom_threshold=headroom_threshold,
             forecast_period_windows=forecast_period_windows,
             forecast_horizon_windows=forecast_horizon_windows,
+            scale_down_damping_factor=scale_down_damping_factor,
+            forecast_damping_factor=forecast_damping_factor,
         )
     except (RuntimeError, ValueError) as e:
         # Clear error for invalid input (e.g. missing/out-of-range plan fields)

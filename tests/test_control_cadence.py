@@ -130,6 +130,8 @@ def test_reconcile_short_windows_trigger_action_where_300s_does_not(
         "headroom_threshold": None,
         "forecast_period_windows": None,
         "forecast_horizon_windows": None,
+        "scale_down_damping_factor": 0.5,
+        "forecast_damping_factor": 0.5,
     }
     assert short.actions, "5 minutes of SLO violations in 60s windows must trigger an action"
 
@@ -174,6 +176,20 @@ def test_reconcile_rejects_invalid_forecast_period_before_io(tmp_path: Path) -> 
             str(tmp_path / "out"),
             forecast_horizon_windows=0,
         )
+    with pytest.raises(ValueError, match="scale_down_damping_factor"):
+        reconcile_workflow(
+            str(tmp_path / "missing-plan.json"),
+            str(tmp_path / "missing-telemetry.json"),
+            str(tmp_path / "out"),
+            scale_down_damping_factor=1.5,
+        )
+    with pytest.raises(ValueError, match="forecast_damping_factor"):
+        reconcile_workflow(
+            str(tmp_path / "missing-plan.json"),
+            str(tmp_path / "missing-telemetry.json"),
+            str(tmp_path / "out"),
+            forecast_damping_factor=float("nan"),
+        )
 
 
 def test_reconcile_records_opt_in_forecast_period(tmp_path: Path) -> None:
@@ -187,12 +203,22 @@ def test_reconcile_records_opt_in_forecast_period(tmp_path: Path) -> None:
         cooldown_windows=1,
         forecast_period_windows=2,
         forecast_horizon_windows=2,
+        scale_down_damping_factor=0.25,
+        forecast_damping_factor=0.75,
     )
     assert (
         result.analysis_summary["control_cadence"]["forecast_period_windows"] == 2
     )
     assert (
         result.analysis_summary["control_cadence"]["forecast_horizon_windows"] == 2
+    )
+    assert (
+        result.analysis_summary["control_cadence"]["scale_down_damping_factor"]
+        == 0.25
+    )
+    assert (
+        result.analysis_summary["control_cadence"]["forecast_damping_factor"]
+        == 0.75
     )
     assert "forecast_sizing" in result.analysis_summary
 

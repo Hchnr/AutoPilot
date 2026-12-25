@@ -183,7 +183,8 @@ Every rationale must include the numbers it relies on, not just the conclusion.
 
 ### Asymmetric Damping
 - Safety-driven reactive scale-up (TTFT/ITL violations, severe fast path, headroom protection) is **never** damped: delaying it increases user-visible SLO violations
-- Scale-down and low-confidence forecast steps are damped to at most half the requested gap per action: `step = max(1, ceil(gap × 0.5))` (`SCALE_DOWN_DAMPING_FACTOR = FORECAST_DAMPING_FACTOR = 0.5`), so single-replica steps are unchanged while a 4→1 reclaim becomes 4→2 and a 1→3 forecast move becomes 1→2
+- Scale-down and low-confidence forecast steps are damped to a configurable fraction of the requested gap per action: `step = max(1, ceil(gap × factor))`; both factors default to `0.5` (`--scale-down-damping-factor` / `--forecast-damping-factor`, range `[0, 1]`, `1` disables damping, `0` caps at one replica), so single-replica steps are unchanged while a 4→1 reclaim becomes 4→2 and a 1→3 forecast move becomes 1→2
+- Effective factors are disclosed in `analysis_summary.control_cadence`; benchmark overrides use `--autopilot-scale-down-damping-factor` / `--autopilot-forecast-damping-factor`
 - Damped targets are explicit: `analysis_summary.scale_down_damped` records `requested_target_replicas`, `target_replicas`, `damping_factor` and `replicas`; `forecast_sizing` records `raw_target_replicas` and `damping_factor`, with a matching suffix in the action reason
 - Scale-down also cools after a recent observed scale-up (low-utilization confirmation restarts at the latest `replicas` increase), so stale pre-scale-up windows cannot immediately undo a scale-up
 - Trade-off: bounded steps cost ~1% extra on `periodic-40min` (cost 410→413 default, 404→408 forecast-on) with latency, capacity gap and oscillation counts unchanged
@@ -326,7 +327,7 @@ Without profiles the system still works (degraded to default values + low-confid
 **Suggestion rejected**: prefix cache's single-threshold check — AI initially checked only `prefix_reuse_rate > 0.3`, which would wrongly enable it in scenario 2 (9% coverage + 50% reuse). Corrected to the coverage × reuse double check.
 
 **Verification strategy**:
-- 1263 unit tests + end-to-end tests, coverage 99% (only the CLI `__main__` entry guard uncovered)
+- 1264 unit tests + end-to-end tests, coverage 99% (only the CLI `__main__` entry guard uncovered)
 - Adversarial tests (empty data, extreme inputs)
 - Fixed-seed property tests (`tests/test_invariants.py`): 40 random config mutations / 40 telemetry sets, uniformly verifying "feasible plans really satisfy SLO/memory/GPU limits", "actions never idle, scale-ups never exceed pool capacity or budget", "no repeated actions within cooldown", "health claims never share a screen with risk signals" — case-by-case tests cover only the scenarios imagined when writing them; property assertions catch later changes
 - Manual review of the decision report's reasoning self-consistency

@@ -142,17 +142,20 @@ No action is taken on a single fluctuation, except for two explicitly guarded ea
 Safety-driven reactive scale-up (TTFT/ITL violations, severe fast path,
 headroom protection) is never damped: delaying it increases user-visible SLO
 violations. Cost-saving scale-down and low-confidence forecast actions are
-damped to at most half the requested gap per action
-(`step = max(1, ceil(gap × 0.5))`, so a single-replica step is unchanged, a
-4→1 reclaim becomes 4→2, and a 1→3 forecast move becomes 1→2):
+damped to a configurable fraction of the requested gap per action
+(`step = max(1, ceil(gap × factor))`; default `factor = 0.5`, configurable in
+`[0, 1]` with `--scale-down-damping-factor` / `--forecast-damping-factor`, `1`
+disables damping and `0` caps each action at one replica). With the default a
+single-replica step is unchanged, a 4→1 reclaim becomes 4→2, and a 1→3
+forecast move becomes 1→2:
 
 - scale-down raw target comes from the proportional low-utilization rule, then
-  the step is limited by `SCALE_DOWN_DAMPING_FACTOR = 0.5`; multi-replica
+  the step is limited by `scale_down_damping_factor` (default `0.5`); multi-replica
   reclaims become progressive and disclose
   `analysis_summary.scale_down_damped` (requested target, actual target,
   factor, replicas) plus a "(damped step toward N replicas)" reason suffix.
 - forecast sizing keeps its rise/direction guards and peak lookahead, then
-  limits the step from the current count by `FORECAST_DAMPING_FACTOR = 0.5`;
+  limits the step from the current count by `forecast_damping_factor` (default `0.5`);
   `forecast_sizing` discloses `raw_target_replicas` and `damping_factor`, and
   the action reason notes "(damped from N)" when the step is reduced.
 
@@ -160,6 +163,9 @@ This gives the controller one observation window between large steps without
 touching emergency scale-up. On `periodic-40min` it leaves latency, gap and
 oscillation counts unchanged and adds ~1% cost versus undamped steps
 (413 vs 410 replica-s/1k for the default arm, 408 vs 404 for forecast-on).
+Both effective factors are recorded in `analysis_summary.control_cadence` and
+`reconcile_state.json` behavior is unchanged; `--scale-down-damping-factor 1
+--forecast-damping-factor 1` restores the undamped proportional/forecast steps.
 
 ### Asymmetric Thresholds
 
