@@ -217,39 +217,46 @@ low-utilization scale-down when the forecast expects a rise (disclosed as
 | llm-d (reference) | 74.5 ± 0.0 | 28.5% ± 0.7% | 25376 ± 753 | 7.2 ± 0.4 | 307.0 | 355 ± 6 |
 | dynamo (reference) | 59.5 ± 0.0 | 18.4% ± 0.4% | 15184 ± 489 | 6.2 ± 0.4 | 235.0 | 426 ± 8 |
 | autopilot default (off) | 74.0 ± 0.0 | 27.6% ± 1.0% | 24878 ± 732 | 6.0 ± 0.0 | 302.0 | 410 ± 2 |
-| autopilot forecast (on) | 74.0 ± 0.0 | **19.6% ± 0.9%** | **20108 ± 935** | **6.0 ± 0.0** | **239.0** | 424 ± 3 |
+| autopilot forecast (on) | 74.0 ± 0.0 | **25.1% ± 0.8%** | **20899 ± 527** | **6.0 ± 0.0** | **260.0** | 415 ± 2 |
 
 What the validation shows:
 
 - **Latency benefit is real and oscillation-free after the guards**: violations
-  fall 27.6% → 19.6% (−8.0 points, −29% relative), p95 TTFT falls 24878 →
-  20108ms (−19%), and capacity-gap seconds fall 302 → 239s (−21%). Replica
+  fall 27.6% → 25.1% (−2.5 points, −9% relative), p95 TTFT falls 24878 →
+  20899ms (−16%), and capacity-gap seconds fall 302 → 260s (−14%). Replica
   oscillations stay at the default arm's 6.0 (previously 29.2 without guards)
-  and forecast actions drop to ~2 per seed (one pre-scale per cycle after warm
-  up). The first-peak `time→cap` metric is unchanged at 74.0s because
-  forecasting can only warm up after two complete cycles, after the first peak
-  already occurred; the recurring-peak benefit appears in the gap and
-  violation metrics instead.
-- **Cost is still a modest premium, not a saving**: replica-seconds per 1k
-  requests rise 410 → 424 (+3.5%, down from +6.8% before the guards) because
-  pre-scaling still adds capacity into the ramp and the low-utilization branch
-  reclaims it in the long trough. Compared with the best reference on this
-  trace, KEDA keeps violations at 6.6% (at 532/1k cost) and Dynamo matches the
-  forecast's violations (18.4%) with lower p95 TTFT (15184ms) and similar cost
-  (426/1k).
-- **Limitations still exposed by the trace**: the capacity estimator treats the
-  observed served rate per current replica count as capacity; on traces where
-  the low phase still holds queue depth > 0 (for example `5 → 15 → 5` at 15s
-  windows), there are no stable windows, `capacity_confidence=none`, and the
-  forecast is inert. With a one-window forecast horizon against a 60s cold
-  start the lead time is also limited to at most 15s. Future work should track
-  historical replica counts per telemetry window and size the forecast horizon
+  and forecast actions stay at roughly 2 per seed (one pre-scale per cycle
+  after warm up). The first-peak `time→cap` metric is unchanged at 74.0s
+  because forecasting can only warm up after two complete cycles, after the
+  first peak already occurred; the recurring-peak benefit appears in the gap
+  and violation metrics instead.
+- **Historical replica counts and utilization-normalized capacity narrow the
+  premium**: telemetry now records `replicas` per window and the capacity
+  estimator uses `request_rate / (replicas * gpu_utilization)` for stable
+  windows, so per-replica capacity stays near 6.5 rps instead of changing when
+  the current plan replica count changes. The resulting 3-replica pre-scale
+  target cuts the cost premium from +6.8% (pre-guard) / +3.5% (plan-assumption
+  model) to +1.1% (410 → 415 replica-s/1k), while keeping violations below the
+  default arm.
+- **Latency headroom is now smaller than the 4-replica pre-scale**: using the
+  accurate capacity target (3 replicas instead of the cap-prone 4) trades some
+  burst headroom for cost, which is why violations move from 19.6% (previous
+  over-scaling model) to 25.1% while cost drops 424 → 415. Compared with the
+  best reference on this trace, KEDA keeps violations at 6.6% (at 532/1k cost)
+  and Dynamo reaches 18.4% at 426/1k.
+- **Limitations still exposed by the trace**: stable windows still require
+  empty queues, and with a one-window forecast horizon against a 60s cold start
+  the lead time is capped at 15s. Telemetry sources that omit `replicas` or
+  `gpu_utilization` fall back to the current-plan rate-per-replica lower bound
+  (disclosed as `assumed_replicas`, `replica_history_windows`,
+  `capacity_used_utilization`). Future work should size the forecast horizon
   from cold-start time.
 
-Conclusion: with the anti-oscillation guards the opt-in strategy **buys
-~19–29% lower latency tail/violations at ~3.5% higher cost with no increase in
-replica churn**. It remains opt-in (not default) because cost is not yet lower
-than the default arm and the capacity/horizon limitations remain.
+Conclusion: with the anti-oscillation guards and the improved capacity model,
+the opt-in strategy **buys ~9–16% lower violation / p95 tail at ~1.1% higher
+cost with no increase in replica churn**. It remains opt-in (not default)
+because cost is not yet lower than the default arm and the horizon/queue
+limitations remain.
 
 ## Acceptance verdict
 

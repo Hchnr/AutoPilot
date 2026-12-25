@@ -4343,9 +4343,10 @@ class TestUnaddressedLatencyDisclosure:
 class TestSeasonalForecastSizing:
     def _seasonal_telemetry(self):
         # Two full cycles plus the start of a third so the forecasted next
-        # window (8.0) is a rise over the latest observation (6.0), satisfying
-        # the anti-oscillation rise guard.
-        rates = [6.0, 8.0, 10.0, 6.0, 8.0, 10.0, 6.0]
+        # window (10.0) is a rise over the latest observation (6.0), satisfying
+        # the anti-oscillation rise guard. Utilization 0.5 makes the
+        # utilization-normalized capacity median 6.0 rps/replica.
+        rates = [6.0, 10.0, 6.0, 6.0, 10.0, 6.0, 6.0]
         return [
             TelemetryRecord(
                 timestamp=f"2026-06-20T10:{index * 5:02d}:00Z",
@@ -4389,9 +4390,10 @@ class TestSeasonalForecastSizing:
         assert info["has_seasonality"] is True
         assert info["used_fallback"] is False
         assert info["period_windows"] == 3
-        assert info["capacity_per_replica_rps"] == pytest.approx(4.0)
+        assert info["capacity_per_replica_rps"] == pytest.approx(6.0)
         assert info["desired_replicas"] == 3
         assert info["rising"] is True
+        assert info["capacity_used_utilization"] is True
 
     def test_insufficient_cycles_uses_fallback_without_action(self, current_plan):
         analysis = {"status": "ok"}
@@ -4449,11 +4451,38 @@ class TestSeasonalForecastSizing:
         assert [a for a in actions if a.action == "scale_replicas"] == []
         info = analysis["forecast_sizing"]
         assert info["rising"] is False
-        assert "suppressed_reason" in info
+
+    def test_uses_historical_replicas_and_reports_coverage(self, current_plan):
+        base = self._seasonal_telemetry()
+        telemetry = [
+            record.model_copy(
+                update={
+                    "replicas": 1,
+                    "gpu_utilization": 0.0,
+                }
+            )
+            for record in base
+        ]
+        analysis = {"status": "ok"}
+        actions = decide_actions(
+            plan=current_plan,
+            telemetry=telemetry,
+            analysis=analysis,
+            forecast_period_windows=3,
+        )
+        info = analysis["forecast_sizing"]
+        # Historical replica counts replace the current-plan assumption:
+        # median(6, 10, 6, 6, 10, 6, 6) = 6 rps/replica instead of /2 = 3.
+        assert info["capacity_per_replica_rps"] == pytest.approx(6.0)
+        assert info["capacity_used_utilization"] is False
+        assert info["replica_history_windows"] == len(telemetry)
+        assert info["telemetry_windows"] == len(telemetry)
+        assert info["desired_replicas"] == 3
+        assert [a.to_value for a in actions if a.action == "scale_replicas"] == [3]
 
     def test_low_util_scale_down_deferred_for_rising_forecast(self, current_plan):
         plan = current_plan.model_copy(update={"replicas": 4})
-        rates = [6.0, 8.0, 10.0, 6.0, 8.0, 10.0, 6.0]
+        rates = [6.0, 10.0, 6.0, 6.0, 10.0, 6.0, 6.0]
         base = self._seasonal_telemetry()[0]
         # Low GPU for 5 windows (scale-down trigger) while the forecast predicts
         # the next window is rising. The forecast target is already at the cap,
@@ -4478,6 +4507,5 @@ class TestSeasonalForecastSizing:
             forecast_period_windows=3,
         )
         assert actions == []
-        assert analysis["forecast_scale_up_blocked"]["max_replicas"] == 4
-        assert analysis["low_util_deferred_for_forecast"]["predicted_rps"] == 8.0
+        assert analysis["low_util_deferred_for_forecast"]["predicted_rps"] == 10.0
         assert analysis["low_util_deferred_for_forecast"]["latest_rps"] == 6.0

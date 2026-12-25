@@ -863,13 +863,21 @@ def decide_actions(
             period_windows=forecast_period_windows,
             window_seconds=float(window_seconds),
         )
+        observed_replica_windows = sum(
+            1 for r in telemetry if r.replicas is not None
+        )
         capacity = estimate_per_replica_capacity(
             [
                 CapacityObservation(
-                    replicas=plan.replicas,
+                    replicas=(
+                        r.replicas if r.replicas is not None else plan.replicas
+                    ),
                     request_rate=r.request_rate,
                     p95_ttft_ms=r.p95_ttft_ms,
                     queue_depth=r.queue_depth,
+                    gpu_utilization=(
+                        r.gpu_utilization if r.gpu_utilization > 0 else None
+                    ),
                 )
                 for r in telemetry
             ],
@@ -924,6 +932,9 @@ def decide_actions(
             "desired_replicas": desired,
             "max_replicas": max_replicas,
             "assumed_replicas": plan.replicas,
+            "replica_history_windows": observed_replica_windows,
+            "telemetry_windows": len(telemetry),
+            "capacity_used_utilization": capacity.used_utilization,
         }
         if (
             desired is not None

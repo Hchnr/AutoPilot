@@ -350,11 +350,12 @@ python scripts/autoscaler_benchmark.py simulate \
 
 On the periodic `1 → 12 → 1` QPS trace (`periodic-40min`, 10-minute cycle, 5
 seeds), enabling `--autopilot-forecast-period-windows 40` with the
-anti-oscillation guards cuts TTFT violations 27.6% → 19.6% and p95 TTFT 24878 →
-20108ms (capacity gap 302 → 239s) while keeping oscillations at 6.0 (instead of
-29.2 without guards), at a modest cost premium of 410 → 424 replica-s/1k. The
-feature remains opt-in until cost reaches parity and capacity estimation tracks
-historical replica counts.
+anti-oscillation guards and the utilization-normalized capacity model (using
+per-window `replicas` history) cuts TTFT violations 27.6% → 25.1% and p95 TTFT
+24878 → 20899ms (capacity gap 302 → 260s) while keeping oscillations at 6.0
+(instead of 29.2 without guards), at a cost premium of 410 → 415 replica-s/1k
+(narrowed from +6.8% to +1.1%). The feature remains opt-in until cost reaches
+parity and cold-start-aware forecast horizons land.
 
 See [docs/benchmark.md](docs/benchmark.md) for the full method, the
 `slow-ramp-30min` / `local-m4-5min` / `periodic-40min` presets and the
@@ -531,7 +532,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1253 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1257 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):

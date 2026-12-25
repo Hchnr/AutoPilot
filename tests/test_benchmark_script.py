@@ -136,6 +136,9 @@ def test_periodic_preset_drives_opt_in_forecast_sizing() -> None:
     assert forecast
     assert all(action["action"] == "scale_replicas" for action in forecast)
     assert all(action["to"] > action["from"] for action in forecast)
+    assert all(
+        row["replicas"] >= 1 for row in on["autopilot_telemetry"]
+    )
 
 
 def test_cli_forecast_period_flag_is_opt_in_and_validated(

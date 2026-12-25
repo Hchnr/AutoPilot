@@ -50,9 +50,13 @@ forecast = forecast_seasonal_rps(
 for combining a seasonal forecast with observed throughput:
 
 - `estimate_per_replica_capacity(observations, ttft_slo_ms=...)` filters to
-  stable windows (empty queue, `p95_ttft_ms <= 0.9 * SLO`) and uses the median
-  `request_rate / replicas`. Fewer than `min_stable_windows` usable samples
-  returns `per_replica_rps=None` with confidence `none` instead of guessing.
+  stable windows (empty queue, `p95_ttft_ms <= 0.9 * SLO`). When
+  `gpu_utilization` is available it normalizes capacity as
+  `request_rate / (replicas * gpu_utilization)` (skipping windows below
+  `min_utilization=0.05` so near-idle noise is not divided by), and otherwise
+  falls back to the median `request_rate / replicas` lower bound. Fewer than
+  `min_stable_windows` usable samples returns `per_replica_rps=None` with
+  confidence `none` instead of guessing.
 - `target_replicas_for_rate(forecast_rps, estimate, safety_factor=1.2, ...)`
   converts forecast RPS into target replicas with explicit safety margin,
   headroom fraction, minimum/maximum caps, and returns `None` when capacity is
@@ -70,7 +74,9 @@ telemetry exist:
 
 1. A seasonal profile is fitted and its next-window RPS forecast is computed.
 2. Per-replica capacity is estimated from stable windows (empty queue, TTFT
-   under 90% of SLO) using the current plan replica count.
+   under 90% of SLO) using each window's recorded `replicas` when present (and
+   `gpu_utilization` normalization when positive), falling back to the current
+   plan replica count only for telemetry that omits it.
 3. `target_replicas_for_rate` computes a target with 1.2x safety and 10%
    headroom, bounded by 4x growth and GPU pool/budget caps.
 4. Only when seasonality is significant, capacity is known, no earlier
@@ -79,9 +85,10 @@ telemetry exist:
 
 Every attempt is disclosed in `analysis_summary.forecast_sizing`; cap-blocked
 attempts also set `forecast_scale_up_blocked`. Omitting the flag keeps existing
-behavior and artifacts unchanged. The current limitation is that all historical
-telemetry windows are assumed to correspond to the plan's current replica
-count (disclosed as `assumed_replicas` in the summary).
+behavior and artifacts unchanged. Telemetry records may carry an optional `replicas` field; when omitted,
+historical windows assume the plan's current replica count (disclosed via
+`assumed_replicas`, `replica_history_windows`, `telemetry_windows`, and
+`capacity_used_utilization` in the summary).
 
 The opt-in branch uses two anti-oscillation guards: it only proposes a
 scale-up when the predicted next window rises at least 10% above the latest
@@ -90,10 +97,11 @@ evaluated before the low-utilization branch so a rising forecast defers
 reclaiming replicas (disclosed as `low_util_deferred_for_forecast`). The
 offline periodic-trace validation (`periodic-40min` in
 `scripts/autoscaler_benchmark.py`, 5 seeds) shows the opt-in branch reducing
-TTFT violations 27.6% → 19.6% and p95 TTFT 24878 → 20108ms with oscillations
+TTFT violations 27.6% → 25.1% and p95 TTFT 24878 → 20899ms with oscillations
 back at the default 6.0 (from 29.2 without guards), at a cost premium of 410 →
-424 replica-s/1k; it stays opt-in. The trace also exposes two limitations:
-stable windows require empty queues (a busy low phase leaves capacity unknown
-and the branch inactive), and with a one-window forecast horizon against a 60s
-cold start the lead time is limited. Results and reproduction commands are in
+415 replica-s/1k (down from +6.8% before the utilization-normalized model); it
+stays opt-in. The trace also exposes two limitations: stable windows require
+empty queues (a busy low phase leaves capacity unknown and the branch
+inactive), and with a one-window forecast horizon against a 60s cold start the
+lead time is limited. Results and reproduction commands are in
 `docs/benchmark.md`.

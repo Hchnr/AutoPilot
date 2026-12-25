@@ -43,6 +43,13 @@ class TelemetryRecord(StrictInputModel):
     timestamp: str  # ISO format
     request_rate: float = Field(ge=0)
     queue_depth: int = Field(default=0, ge=0)
+    #: Observed replica count while this window was collected, when the
+    #: telemetry source can report it. Used by the capacity model to compute
+    #: per-replica throughput for historical windows instead of assuming the
+    #: current plan replica count for every past window. Optional so existing
+    #: telemetry files remain valid; callers fall back to the plan replica
+    #: count when omitted.
+    replicas: int | None = Field(default=None, ge=1)
 
     p95_ttft_ms: float = Field(ge=0)
     p95_itl_ms: float = Field(ge=0)
