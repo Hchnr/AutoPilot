@@ -181,6 +181,7 @@ class TraceSpec:
     autopilot_cost_mode: str = "balanced"
     autopilot_headroom_threshold: float | None = None
     autopilot_forecast_period_windows: int | None = None
+    autopilot_forecast_horizon_windows: int | None = None
     #: Period of the ``periodic`` trace shape in seconds (required for that shape).
     period_seconds: float = 0.0
 
@@ -203,6 +204,9 @@ class TraceSpec:
             "autopilot_headroom_threshold": self.autopilot_headroom_threshold,
             "autopilot_forecast_period_windows": (
                 self.autopilot_forecast_period_windows
+            ),
+            "autopilot_forecast_horizon_windows": (
+                self.autopilot_forecast_horizon_windows
             ),
             "period_seconds": self.period_seconds,
         }
@@ -629,6 +633,9 @@ class AutoPilotPolicy:
             cost_mode=self.spec.autopilot_cost_mode,
             headroom_threshold=self.spec.autopilot_headroom_threshold,
             forecast_period_windows=self.spec.autopilot_forecast_period_windows,
+            forecast_horizon_windows=(
+                self.spec.autopilot_forecast_horizon_windows
+            ),
         )
         for action in actions:
             self.actions.append(
@@ -1006,6 +1013,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "startup_delay": 60.0,
         "max_replicas": 4,
         "period_seconds": 600.0,
+        "autopilot_forecast_horizon_windows": 4,
     },
     "local-m4-5min": {
         "description": "M4 profile, 0.4->1.2->0.4 QPS, 20s cold start",
@@ -1190,6 +1198,15 @@ def analyze_live(inputs: list[Path]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _forecast_horizon_windows(value: str) -> int:
+    parsed = int(value)
+    if parsed < 1:
+        raise argparse.ArgumentTypeError(
+            f"forecast horizon windows must be >= 1, got {parsed}"
+        )
+    return parsed
+
+
 def _forecast_period_windows(value: str) -> int:
     parsed = int(value)
     if parsed < 2:
@@ -1234,6 +1251,14 @@ def build_parser() -> argparse.ArgumentParser:
             "omit to disable forecast sizing"
         ),
     )
+    sim.add_argument(
+        "--autopilot-forecast-horizon-windows",
+        type=_forecast_horizon_windows,
+        help=(
+            "Opt-in forecast lookahead in control windows (>=1); the "
+            "periodic-40min preset uses 4 for its 60s cold start at 15s windows"
+        ),
+    )
     sim.add_argument("--out", help="directory for results.json and report.md")
     sim.add_argument(
         "--note",
@@ -1270,6 +1295,9 @@ def main(argv: list[str] | None = None) -> int:
             "autopilot_headroom_threshold": args.autopilot_headroom_threshold,
             "autopilot_forecast_period_windows": (
                 args.autopilot_forecast_period_windows
+            ),
+            "autopilot_forecast_horizon_windows": (
+                args.autopilot_forecast_horizon_windows
             ),
         }
         started = time.monotonic()

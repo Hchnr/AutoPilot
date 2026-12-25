@@ -4424,6 +4424,34 @@ class TestSeasonalForecastSizing:
         assert blocked["max_replicas"] == 2
         assert blocked["desired_replicas"] == 3
 
+    def test_forecast_horizon_parameter_controls_lookahead(self, current_plan):
+        analysis = {"status": "ok"}
+        actions = decide_actions(
+            plan=current_plan,
+            telemetry=self._seasonal_telemetry(),
+            analysis=analysis,
+            window_seconds=300,
+            forecast_period_windows=3,
+            forecast_horizon_windows=2,
+        )
+        info = analysis["forecast_sizing"]
+        # With pattern [6, 10, 6] the two-ahead slot is 6.0 instead of the
+        # one-ahead 10.0; this is the cold-start horizon (e.g. 600s / 300s).
+        assert info["horizon_windows"] == 2
+        assert info["predicted_rps"] == 6.0
+        assert actions == []
+        clamped_analysis = {"status": "ok"}
+        clamped = decide_actions(
+            plan=current_plan,
+            telemetry=self._seasonal_telemetry(),
+            analysis=clamped_analysis,
+            window_seconds=300,
+            forecast_period_windows=3,
+            forecast_horizon_windows=20,
+        )
+        assert clamped_analysis["forecast_sizing"]["horizon_windows"] == 3
+        assert clamped == []
+
     def test_invalid_period_rejected(self, current_plan):
         with pytest.raises(ValueError, match="forecast_period_windows"):
             decide_actions(

@@ -492,6 +492,12 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
     help="Explicit averaged-GPU headroom threshold in [0.65, 0.85]; overrides --cost-mode when set",
 )
 @click.option(
+    "--forecast-horizon-windows",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Opt-in forecast lookahead in control windows (>= 1); set to ceil(cold_start / window_seconds), omit for one-window lookahead",
+)
+@click.option(
     "--forecast-period-windows",
     type=click.IntRange(min=2),
     default=None,
@@ -507,6 +513,7 @@ def reconcile(
     cost_mode,
     headroom_threshold,
     forecast_period_windows,
+    forecast_horizon_windows,
 ):
     """Closed-loop adjustment based on production metrics."""
     try:
@@ -520,6 +527,7 @@ def reconcile(
             cost_mode=cost_mode,
             headroom_threshold=headroom_threshold,
             forecast_period_windows=forecast_period_windows,
+            forecast_horizon_windows=forecast_horizon_windows,
         )
     except (RuntimeError, ValueError) as e:
         # Clear error for invalid input (e.g. missing/out-of-range plan fields)

@@ -129,6 +129,7 @@ def test_reconcile_short_windows_trigger_action_where_300s_does_not(
         "cost_mode": "balanced",
         "headroom_threshold": None,
         "forecast_period_windows": None,
+        "forecast_horizon_windows": None,
     }
     assert short.actions, "5 minutes of SLO violations in 60s windows must trigger an action"
 
@@ -166,6 +167,13 @@ def test_reconcile_rejects_invalid_forecast_period_before_io(tmp_path: Path) -> 
             str(tmp_path / "out"),
             forecast_period_windows=1,
         )
+    with pytest.raises(ValueError, match="forecast_horizon_windows"):
+        reconcile_workflow(
+            str(tmp_path / "missing-plan.json"),
+            str(tmp_path / "missing-telemetry.json"),
+            str(tmp_path / "out"),
+            forecast_horizon_windows=0,
+        )
 
 
 def test_reconcile_records_opt_in_forecast_period(tmp_path: Path) -> None:
@@ -178,9 +186,13 @@ def test_reconcile_records_opt_in_forecast_period(tmp_path: Path) -> None:
         window_seconds=60,
         cooldown_windows=1,
         forecast_period_windows=2,
+        forecast_horizon_windows=2,
     )
     assert (
         result.analysis_summary["control_cadence"]["forecast_period_windows"] == 2
+    )
+    assert (
+        result.analysis_summary["control_cadence"]["forecast_horizon_windows"] == 2
     )
     assert "forecast_sizing" in result.analysis_summary
 

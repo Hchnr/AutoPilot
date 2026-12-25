@@ -37,6 +37,7 @@ from autopilot.reconciler.decision_engine import (
     decide_actions,
     dedupe_same_window,
     is_error_rate_elevated,
+    resolve_forecast_horizon_windows,
     resolve_forecast_period_windows,
     resolve_headroom_threshold,
 )
@@ -351,6 +352,7 @@ def reconcile_workflow(
     cost_mode: str = "balanced",
     headroom_threshold: float | None = None,
     forecast_period_windows: int | None = None,
+    forecast_horizon_windows: int | None = None,
 ) -> ReconcileResult:
     """Run the full reconcile workflow.
 
@@ -368,6 +370,9 @@ def reconcile_workflow(
             (0.65-0.85) overriding the profile's default for headroom scaling.
         forecast_period_windows: opt-in seasonal feed-forward period in
             windows (>= 2); omitted/None disables forecast sizing.
+        forecast_horizon_windows: optional forecast lookahead in windows
+            (>= 1); point this at ceil(cold_start / window_seconds), omitted
+            keeps the one-window lookahead.
     """
     if window_seconds <= 0:
         raise ValueError(f"window_seconds must be positive, got {window_seconds}")
@@ -378,6 +383,9 @@ def reconcile_workflow(
     # Fail fast on invalid cost controls before reading plan/telemetry/state files.
     resolve_headroom_threshold(cost_mode, headroom_threshold)
     forecast_period_windows = resolve_forecast_period_windows(forecast_period_windows)
+    forecast_horizon_windows = resolve_forecast_horizon_windows(
+        forecast_horizon_windows
+    )
     # 1. Load inputs
     current_plan = load_deployment_plan(plan_path)
     telemetry = load_telemetry(telemetry_path)
@@ -443,6 +451,7 @@ def reconcile_workflow(
         "cost_mode": cost_mode,
         "headroom_threshold": headroom_threshold,
         "forecast_period_windows": forecast_period_windows,
+        "forecast_horizon_windows": forecast_horizon_windows,
     }
     # Record the threshold source: with neither an explicit --slo nor a plan
     # snapshot, the built-in defaults (800/45ms) are used silently. If the real
@@ -537,6 +546,7 @@ def reconcile_workflow(
         cost_mode=cost_mode,
         headroom_threshold=headroom_threshold,
         forecast_period_windows=forecast_period_windows,
+        forecast_horizon_windows=forecast_horizon_windows,
     )
     # A trigger signal was present but suppressed by cooldown: this differs
     # from "all is well" and must be distinguished in the output, otherwise a

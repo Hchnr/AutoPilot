@@ -68,7 +68,9 @@ per-request records.
 
 ## Opt-in reconcile integration
 
-Pass `--forecast-period-windows N` (N >= 2) to `autopilot reconcile` or
+Pass `--forecast-period-windows N` (N >= 2) and optionally
+`--forecast-horizon-windows H` (H >= 1, e.g. `ceil(cold_start / window_seconds)`)
+to `autopilot reconcile` or
 `reconcile_workflow`. When enabled and at least two complete cycles of
 telemetry exist:
 
@@ -100,11 +102,10 @@ deferral uses the direction-only rise (disclosed as `direction_rising`) so the
 low-utilization branch never scales down into any upward forecast edge. The
 offline periodic-trace validation (`periodic-40min` in
 `scripts/autoscaler_benchmark.py`, 5 seeds) shows the opt-in branch reducing
-TTFT violations 27.6% → 25.1% and p95 TTFT 24878 → 20899ms with oscillations
-back at the default 6.0 (from 29.2 without guards), at a cost premium of 410 →
-417 replica-s/1k (down from +6.8% before the utilization-normalized model); it
-stays opt-in. The trace also exposes two limitations: stable windows require
-empty queues (a busy low phase leaves capacity unknown and the branch
-inactive), and with a one-window forecast horizon against a 60s cold start the
-lead time is limited. Results and reproduction commands are in
-`docs/benchmark.md`.
+TTFT violations 27.6% → 14.3%, p95 TTFT 24878 → 20082ms, and capacity gap
+302 → 171s with oscillations back at the default 6.0 (from 29.2 without
+guards), at a cost premium of 410 → 425 replica-s/1k (+3.6%). The trace also
+exposes remaining limitations: stable windows require empty queues (a busy low
+phase leaves capacity unknown and the branch inactive), and the horizon only
+extends when the operator passes `--forecast-horizon-windows` (the default
+stays at one window). Results and reproduction commands are in `docs/benchmark.md`.

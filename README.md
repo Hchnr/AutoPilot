@@ -350,12 +350,14 @@ python scripts/autoscaler_benchmark.py simulate \
 
 On the periodic `1 → 12 → 1` QPS trace (`periodic-40min`, 10-minute cycle, 5
 seeds), enabling `--autopilot-forecast-period-windows 40` with the
-anti-oscillation guards and the utilization-normalized capacity model (using
-per-window `replicas` history) cuts TTFT violations 27.6% → 25.1% and p95 TTFT
-24878 → 20899ms (capacity gap 302 → 260s) while keeping oscillations at 6.0
-(instead of 29.2 without guards), at a cost premium of 410 → 417 replica-s/1k
-(narrowed from +6.8% to +1.7%). The feature remains opt-in until cost reaches
-parity and cold-start-aware forecast horizons land.
+anti-oscillation guards, utilization-normalized capacity model (using
+per-window `replicas` history), and the preset's
+`--autopilot-forecast-horizon-windows 4` (60s cold start / 15s windows)
+cuts TTFT violations
+27.6% → 14.3% and p95 TTFT 24878 → 20082ms (capacity gap 302 → 171s) while
+keeping oscillations at 6.0 (instead of 29.2 without guards), at a cost premium
+of 410 → 425 replica-s/1k (+3.6%). The feature remains opt-in until cost
+reaches parity and queue-observation limitations are addressed.
 
 See [docs/benchmark.md](docs/benchmark.md) for the full method, the
 `slow-ramp-30min` / `local-m4-5min` / `periodic-40min` presets and the
@@ -475,7 +477,7 @@ See [docs/closed-loop-control.md](docs/closed-loop-control.md).
 - Memory estimation does not model PagedAttention's block-level savings or prefix-cache shared memory
 - Profile interpolation across GPU types has lower confidence (0.5), labeled medium confidence
 - Reconcile thresholds are experience-based and need continuous tuning in real deployments
-- Predictive scaling reacts to current TTFT/queue/request-rate trends (including a single mild breach with load evidence). The [seasonal detection/forecast and capacity modules](docs/seasonality.md) can optionally feed reconcile decisions via `--forecast-period-windows` (opt-in): a significant repeating profile is combined with a median per-replica capacity estimate to propose feed-forward target replicas, with fallback/blocked disclosures in `analysis_summary.forecast_sizing`; default behavior is unchanged
+- Predictive scaling reacts to current TTFT/queue/request-rate trends (including a single mild breach with load evidence). The [seasonal detection/forecast and capacity modules](docs/seasonality.md) can optionally feed reconcile decisions via `--forecast-period-windows` (opt-in), with `--forecast-horizon-windows` set to `ceil(cold_start / window_seconds)` for cold-start lead time: a significant repeating profile is combined with a utilization-normalized per-replica capacity estimate to propose feed-forward target replicas, with fallback/blocked/guard disclosures in `analysis_summary.forecast_sizing`; default behavior is unchanged
 - Speculative decoding's extra memory overhead is not modeled
 - `p99_e2e_ms` is not a hard constraint: the scorer does not eliminate a plan for exceeding the end-to-end budget; the reported `Estimated P99 end-to-end latency` is the derived value "P95 TTFT + P95 ITL × (P99 output tokens - 1)"; when `p99_e2e_ms` is declared and the derived value exceeds it, both the plan terminal summary and the report warn explicitly (all three built-in scenarios currently trigger this, at 1.03× / 2.15× / 3.19×, meaning their declared end-to-end budgets are stricter than what their own ITL SLO allows)
 - Only decoder-only architectures are modeled: `model.yaml`'s `architecture` accepts `decoder_only` only; MoE / encoder-decoder fails at load time with "unsupported architecture"
@@ -532,7 +534,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1259 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1260 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):

@@ -368,6 +368,17 @@ def resolve_forecast_period_windows(
     return forecast_period_windows
 
 
+def resolve_forecast_horizon_windows(horizon: int | None) -> int | None:
+    """Validate the opt-in forecast lookahead in control windows."""
+    if horizon is None:
+        return None
+    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1:
+        raise ValueError(
+            f"forecast_horizon_windows must be an integer >= 1, got {horizon!r}"
+        )
+    return horizon
+
+
 def decide_actions(
     plan: DeploymentPlan,
     telemetry: list[TelemetryRecord],
@@ -378,6 +389,7 @@ def decide_actions(
     cost_mode: str = "balanced",
     headroom_threshold: float | None = None,
     forecast_period_windows: int | None = None,
+    forecast_horizon_windows: int | None = None,
 ) -> list[ReconcileAction]:
     """Decide actions from the telemetry analysis results.
 
@@ -859,10 +871,19 @@ def decide_actions(
     forecast_predicted_rps: float | None = None
     forecast_latest_rps: float | None = None
     if forecast_period_windows is not None:
+        resolved_horizon = resolve_forecast_horizon_windows(
+            forecast_horizon_windows
+        )
+        horizon_windows = (
+            1
+            if resolved_horizon is None
+            else min(resolved_horizon, forecast_period_windows)
+        )
         forecast = forecast_next_rps_from_rates(
             [r.request_rate for r in telemetry],
             period_windows=forecast_period_windows,
             window_seconds=float(window_seconds),
+            horizon_windows=horizon_windows,
         )
         observed_replica_windows = sum(
             1 for r in telemetry if r.replicas is not None
@@ -919,6 +940,7 @@ def decide_actions(
         forecast_latest_rps = round(latest_request_rate, 3)
         forecast_info: dict[str, object] = {
             "period_windows": forecast_period_windows,
+            "horizon_windows": horizon_windows,
             "has_seasonality": forecast.has_seasonality,
             "strength": round(forecast.strength, 4),
             "cycles_observed": forecast.cycles_observed,

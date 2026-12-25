@@ -194,6 +194,7 @@ def test_cli_forecast_period_flag_is_opt_in_and_validated(
     payload = json.loads((out / "results.json").read_text(encoding="utf-8"))
     trace = payload["metadata"]["trace"]
     assert trace["autopilot_forecast_period_windows"] == 40
+    assert trace["autopilot_forecast_horizon_windows"] == 4
     assert trace["period_seconds"] == 600.0
     with pytest.raises(SystemExit):
         bench.main(
