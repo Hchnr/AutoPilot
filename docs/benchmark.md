@@ -177,6 +177,11 @@ python scripts/autoscaler_benchmark.py simulate \
   --preset slow-ramp-30min --seeds 0,1,2,3,4 --out /tmp/bench_slow
 python scripts/autoscaler_benchmark.py simulate \
   --preset local-m4-5min --seeds 0,1,2,3,4 --out /tmp/bench_m4
+python scripts/autoscaler_benchmark.py simulate \
+  --preset periodic-40min --seeds 0,1,2,3,4 --out /tmp/bench_periodic_off
+python scripts/autoscaler_benchmark.py simulate \
+  --preset periodic-40min --seeds 0,1,2,3,4 \
+  --autopilot-forecast-period-windows 40 --out /tmp/bench_periodic_on
 ```
 
 For a real cluster use the matching cadence flags:
@@ -186,6 +191,61 @@ autopilot verify ... --emit-telemetry --telemetry-window-seconds 15
 autopilot reconcile --plan ... --telemetry ... --output ... \
   --window-seconds 15 --cooldown-windows 1
 ```
+
+### Periodic trace: opt-in seasonal feed-forward sizing (5 seeds)
+
+The `periodic-40min` preset repeats `1 → 12 → 1` QPS every 10 minutes (40
+control windows at the 15s cadence) four times over 40 minutes with 60s cold
+start. The low-load phase is deliberately below one replica's capacity so
+at least three stable windows (empty queue, p95 TTFT ≤90% SLO) exist for the
+capacity estimator; without such windows `forecast_sizing.capacity_confidence`
+stays `none` and the opt-in path correctly proposes nothing.
+
+Reference arms and the default AutoPilot arm (no flag) are unchanged. Adding
+`--autopilot-forecast-period-windows 40` enables the feed-forward branch after
+two complete cycles (20 minutes), so only the last two cycles benefit:
+
+| policy / mode | time→cap (s) | TTFT viol. % | p95 TTFT (ms) | oscillations | capacity gap (s) | replica-s / 1k req |
+|---|---|---|---|---|---|---|
+| keda (reference) | 80.5 ± 7.3 | 6.6% ± 0.5% | 7767 ± 2162 | 2.0 ± 1.3 | 80.5 | 532 ± 9 |
+| llm-d (reference) | 74.5 ± 0.0 | 28.5% ± 0.7% | 25376 ± 753 | 7.2 ± 0.4 | 307.0 | 355 ± 6 |
+| dynamo (reference) | 59.5 ± 0.0 | 18.4% ± 0.4% | 15184 ± 489 | 6.2 ± 0.4 | 235.0 | 426 ± 8 |
+| autopilot default (off) | 74.0 ± 0.0 | 27.6% ± 1.0% | 24878 ± 732 | 6.0 ± 0.0 | 302.0 | 410 ± 2 |
+| autopilot forecast (on) | 74.0 ± 0.0 | **18.8% ± 0.9%** | **20105 ± 933** | 29.2 ± 1.6 | **230.0** | 438 ± 3 |
+
+What the validation shows:
+
+- **Latency benefit is real**: violations fall 27.6% → 18.8% (−8.8 points,
+  −32% relative), p95 TTFT falls 24878 → 20105ms (−19%), and capacity-gap
+  seconds (time with fewer ready replicas than the offered load needs) fall
+  302 → 230s (−24%). The first-peak `time→cap` metric is unchanged at 74.0s
+  because forecasting can only warm up after two complete cycles, after the
+  first peak already occurred; the recurring-peak benefit appears in the gap
+  and violation metrics instead.
+- **Cost is not saved; it is a premium**: replica-seconds per 1k requests rise
+  410 → 438 (+6.8%) and scale-up/down events rise roughly 2.4×/4.9×. With the
+  current one-window forecast horizon and 60s cold start, pre-scaling buys at
+  most 15s of lead, and the low-utilization branch still scales back down in
+  the long trough, so the next cycle re-pays the ramp.
+- **Oscillations are the main regression**: direction reversals rise 6.0 →
+  29.2 because the forecast adds extra up-steps and the reactive scale-down
+  removes them again. Compared with the best reference on this trace, KEDA
+  keeps violations at 6.6% (at 532/1k cost) and Dynamo matches the forecast's
+  violations (18.4%) with lower p95 TTFT (15184ms), lower cost (426/1k) and
+  fewer oscillations.
+- **Limitation exposed by the trace**: the capacity estimator treats the
+  observed served rate per current replica count as capacity; on traces where
+  the low phase still holds queue depth > 0 (for example `5 → 15 → 5` at 15s
+  windows), there are no stable windows, `capacity_confidence=none`, and the
+  forecast is inert. Future work should track historical replica counts per
+  telemetry window and size the forecast horizon from cold-start time, then
+  require a meaningful rise over the seasonal baseline to avoid spurious
+  low-phase pre-scaling.
+
+Conclusion: on this periodic trace the opt-in strategy **buys ~19–32% lower
+latency tail/violations at ~7% higher cost and much higher replica churn**. It
+should remain opt-in (not default) until oscillation damping and
+replica-history-aware capacity estimation land.
 
 ## Acceptance verdict
 

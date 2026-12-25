@@ -348,8 +348,15 @@ python scripts/autoscaler_benchmark.py simulate \
   --preset paper-5min --seeds 0,1,2,3,4 --out /tmp/bench_paper
 ```
 
+On the periodic `1 → 12 → 1` QPS trace (`periodic-40min`, 10-minute cycle, 5
+seeds), enabling `--autopilot-forecast-period-windows 40` cuts TTFT violations
+27.6% → 18.8% and p95 TTFT 24878 → 20105ms (capacity gap 302 → 230s) but raises
+cost 410 → 438 replica-s/1k and oscillations 6 → 29; the feature remains opt-in
+until oscillation damping and replica-history-aware capacity estimation land.
+
 See [docs/benchmark.md](docs/benchmark.md) for the full method, the
-`slow-ramp-30min` / `local-m4-5min` presets and the live-results JSON schema.
+`slow-ramp-30min` / `local-m4-5min` / `periodic-40min` presets and the
+live-results JSON schema.
 
 ### Cost Tiers and Scale-to-Zero
 
@@ -522,7 +529,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1248 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1251 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):

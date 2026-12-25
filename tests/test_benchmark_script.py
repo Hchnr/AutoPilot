@@ -85,6 +85,105 @@ def test_offered_qps_slow_ramp_has_longer_ramp() -> None:
         bench.offered_qps(bench.TraceSpec(shape="nope"), 1.0)
 
 
+def test_offered_qps_periodic_shape_repeats_each_cycle() -> None:
+    spec = bench.TraceSpec(
+        shape="periodic",
+        duration=240.0,
+        qps_low=1.0,
+        qps_high=12.0,
+        period_seconds=120.0,
+    )
+    for t in (0.0, 10.0, 42.0, 54.0, 90.0, 119.5):
+        assert bench.offered_qps(spec, t) == pytest.approx(
+            bench.offered_qps(spec, t + 120.0)
+        )
+    assert bench.offered_qps(spec, 0.0) == 1.0
+    assert bench.offered_qps(spec, 60.0) == 12.0
+    assert bench.offered_qps(spec, 240.0) == 0.0
+    with pytest.raises(ValueError, match="requires period_seconds"):
+        bench.offered_qps(
+            bench.TraceSpec(shape="periodic", period_seconds=0.0), 1.0
+        )
+
+
+def test_periodic_preset_drives_opt_in_forecast_sizing() -> None:
+    kwargs = {
+        "shape": "periodic",
+        "duration": 720.0,
+        "period_seconds": 240.0,
+        "qps_low": 1.0,
+        "qps_high": 12.0,
+        "startup_delay": 5.0,
+    }
+    off = bench.simulate(
+        "autopilot", bench.PAPER_GPU_PROFILE, bench.TraceSpec(**kwargs)
+    )
+    assert not [
+        action
+        for action in off["autopilot_actions"]
+        if action["reason"].startswith("Forecast sizing")
+    ]
+    on = bench.simulate(
+        "autopilot",
+        bench.PAPER_GPU_PROFILE,
+        bench.TraceSpec(**kwargs, autopilot_forecast_period_windows=16),
+    )
+    forecast = [
+        action
+        for action in on["autopilot_actions"]
+        if action["reason"].startswith("Forecast sizing")
+    ]
+    assert forecast
+    assert all(action["action"] == "scale_replicas" for action in forecast)
+    assert all(action["to"] > action["from"] for action in forecast)
+
+
+def test_cli_forecast_period_flag_is_opt_in_and_validated(
+    tmp_path: Path,
+) -> None:
+    out = tmp_path / "periodic"
+    assert (
+        bench.main(
+            [
+                "simulate",
+                "--preset",
+                "periodic-40min",
+                "--seeds",
+                "0",
+                "--policies",
+                "autopilot",
+                "--duration",
+                "60",
+                "--startup-delay",
+                "2",
+                "--autopilot-forecast-period-windows",
+                "40",
+                "--out",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    payload = json.loads((out / "results.json").read_text(encoding="utf-8"))
+    trace = payload["metadata"]["trace"]
+    assert trace["autopilot_forecast_period_windows"] == 40
+    assert trace["period_seconds"] == 600.0
+    with pytest.raises(SystemExit):
+        bench.main(
+            [
+                "simulate",
+                "--preset",
+                "periodic-40min",
+                "--seeds",
+                "0",
+                "--policies",
+                "autopilot",
+                "--autopilot-forecast-period-windows",
+                "1",
+            ]
+        )
+
+
 def test_required_replicas_matches_serial_work_and_clamps_to_one() -> None:
     spec = bench.TraceSpec()
     profile = bench.PAPER_GPU_PROFILE
