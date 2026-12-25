@@ -603,6 +603,7 @@ class AutoPilotPolicy:
             timestamp=timestamp,
             request_rate=round(self._arrivals / elapsed, 4),
             queue_depth=round(_mean(self._queue_samples)),
+            replicas=self.plan.replicas,
             p95_ttft_ms=round(_nearest_rank_p95(self._ttft), 2),
             p95_itl_ms=round(_weighted_p95(self._itl), 2),
             gpu_utilization=round(_mean(self._busy_samples), 4),

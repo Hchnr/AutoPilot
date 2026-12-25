@@ -45,6 +45,69 @@ class TestEstimatePerReplicaCapacity:
         assert estimate.confidence == "high"
         assert estimate.sample_count == 6
 
+    def test_utilization_normalization_uses_rate_over_replicas_times_util(self):
+        observations = [
+            CapacityObservation(
+                replicas=2, request_rate=5.0, p95_ttft_ms=500.0, gpu_utilization=0.25
+            ),  # 10 rps/replica
+            CapacityObservation(
+                replicas=2, request_rate=8.0, p95_ttft_ms=500.0, gpu_utilization=0.5
+            ),  # 8
+            CapacityObservation(
+                replicas=1, request_rate=3.5, p95_ttft_ms=500.0, gpu_utilization=0.5
+            ),  # 7
+        ]
+        estimate = estimate_per_replica_capacity(
+            observations, ttft_slo_ms=1000.0, min_stable_windows=3
+        )
+        assert estimate.per_replica_rps == pytest.approx(8.0)
+        assert estimate.used_utilization is True
+        assert "utilization-normalized" in estimate.reason
+
+    def test_low_utilization_windows_are_skipped(self):
+        observations = [
+            CapacityObservation(
+                replicas=1,
+                request_rate=10.0,
+                p95_ttft_ms=500.0,
+                gpu_utilization=0.01,
+            ),
+            CapacityObservation(
+                replicas=1,
+                request_rate=10.0,
+                p95_ttft_ms=500.0,
+                gpu_utilization=0.5,
+            ),
+            CapacityObservation(
+                replicas=1,
+                request_rate=10.0,
+                p95_ttft_ms=500.0,
+                gpu_utilization=0.5,
+            ),
+        ]
+        estimate = estimate_per_replica_capacity(
+            observations, ttft_slo_ms=1000.0, min_stable_windows=3
+        )
+        assert estimate.per_replica_rps is None
+        assert estimate.sample_count == 2
+        assert estimate.confidence == "none"
+
+    def test_zero_utilization_falls_back_to_rate_per_replica(self):
+        observations = [
+            CapacityObservation(
+                replicas=2,
+                request_rate=10.0,
+                p95_ttft_ms=500.0,
+                gpu_utilization=0.0,
+            )
+            for _ in range(3)
+        ]
+        estimate = estimate_per_replica_capacity(
+            observations, ttft_slo_ms=1000.0, min_stable_windows=3
+        )
+        assert estimate.per_replica_rps == pytest.approx(5.0)
+        assert estimate.used_utilization is False
+
     def test_insufficient_stable_windows_returns_none(self):
         estimate = estimate_per_replica_capacity(
             [_obs(1, 10.0), _obs(1, 10.0, queue=1)],
@@ -72,6 +135,17 @@ class TestEstimatePerReplicaCapacity:
         with pytest.raises(ValueError, match=r"max_ttft_ratio must be in \(0, 1\]"):
             estimate_per_replica_capacity(
                 [], ttft_slo_ms=1000, max_ttft_ratio=1.5
+            )
+        with pytest.raises(ValueError, match="gpu_utilization must be in"):
+            CapacityObservation(
+                replicas=1,
+                request_rate=1.0,
+                p95_ttft_ms=1.0,
+                gpu_utilization=1.5,
+            )
+        with pytest.raises(ValueError, match="min_utilization must be in"):
+            estimate_per_replica_capacity(
+                [], ttft_slo_ms=1000, min_utilization=0.0
             )
 
 
