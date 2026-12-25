@@ -465,7 +465,7 @@ See [docs/closed-loop-control.md](docs/closed-loop-control.md).
 - Memory estimation does not model PagedAttention's block-level savings or prefix-cache shared memory
 - Profile interpolation across GPU types has lower confidence (0.5), labeled medium confidence
 - Reconcile thresholds are experience-based and need continuous tuning in real deployments
-- Predictive scaling reacts to current TTFT/queue/request-rate trends (including a single mild breach with load evidence); there is no learned seasonality forecast
+- Predictive scaling reacts to current TTFT/queue/request-rate trends (including a single mild breach with load evidence). A standalone [seasonal detection/forecast module](docs/seasonality.md) can measure repeating traffic profiles and forecast RPS, but it is not yet wired into reconcile decisions
 - Speculative decoding's extra memory overhead is not modeled
 - `p99_e2e_ms` is not a hard constraint: the scorer does not eliminate a plan for exceeding the end-to-end budget; the reported `Estimated P99 end-to-end latency` is the derived value "P95 TTFT + P95 ITL × (P99 output tokens - 1)"; when `p99_e2e_ms` is declared and the derived value exceeds it, both the plan terminal summary and the report warn explicitly (all three built-in scenarios currently trigger this, at 1.03× / 2.15× / 3.19×, meaning their declared end-to-end budgets are stricter than what their own ITL SLO allows)
 - Only decoder-only architectures are modeled: `model.yaml`'s `architecture` accepts `decoder_only` only; MoE / encoder-decoder fails at load time with "unsupported architecture"
@@ -522,7 +522,7 @@ See [docs/extending.md](docs/extending.md).
 
 ```bash
 pytest tests/ -v --cov=autopilot
-# 1218 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
+# 1238 tests, E2E coverage on the main path, 99% coverage (only the CLI `__main__` entry guard is uncovered)
 ```
 
 Static checks (CI gates):
