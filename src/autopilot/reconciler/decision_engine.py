@@ -308,6 +308,32 @@ def has_active_memory_pressure(analysis: dict) -> bool:
 
 
 
+def resolve_headroom_threshold(
+    cost_mode: str = "balanced",
+    headroom_threshold: float | None = None,
+) -> float:
+    """Validate cost controls and return the effective GPU headroom threshold."""
+    if cost_mode not in COST_MODES:
+        raise ValueError(
+            f"unknown cost_mode {cost_mode!r}; expected one of {sorted(COST_MODES)}"
+        )
+    if headroom_threshold is None:
+        return (
+            GPU_UTIL_COST_SAVER_HEADROOM_THRESHOLD
+            if cost_mode == "cost_saver"
+            else GPU_UTIL_HEADROOM_THRESHOLD
+        )
+    if not math.isfinite(headroom_threshold) or not (
+        HEADROOM_THRESHOLD_MIN <= headroom_threshold <= HEADROOM_THRESHOLD_MAX
+    ):
+        raise ValueError(
+            "headroom_threshold must be between "
+            f"{HEADROOM_THRESHOLD_MIN} and {HEADROOM_THRESHOLD_MAX}, "
+            f"got {headroom_threshold!r}"
+        )
+    return headroom_threshold
+
+
 def decide_actions(
     plan: DeploymentPlan,
     telemetry: list[TelemetryRecord],
@@ -378,27 +404,7 @@ def decide_actions(
     # screen; readers would only conclude the system missed an impending OOM
     # window. The preventive "sustained high -> switch to fp8" still uses the
     # mean, because that one cares about long-term occupancy, not this instant.
-    if cost_mode not in COST_MODES:
-        raise ValueError(
-            f"unknown cost_mode {cost_mode!r}; expected one of {sorted(COST_MODES)}"
-        )
-    if headroom_threshold is not None:
-        if not math.isfinite(headroom_threshold) or not (
-            HEADROOM_THRESHOLD_MIN <= headroom_threshold <= HEADROOM_THRESHOLD_MAX
-        ):
-            raise ValueError(
-                "headroom_threshold must be between "
-                f"{HEADROOM_THRESHOLD_MIN} and {HEADROOM_THRESHOLD_MAX}, "
-                f"got {headroom_threshold!r}"
-            )
-        effective_headroom_threshold = headroom_threshold
-    else:
-        effective_headroom_threshold = (
-            GPU_UTIL_COST_SAVER_HEADROOM_THRESHOLD
-            if cost_mode == "cost_saver"
-            else GPU_UTIL_HEADROOM_THRESHOLD
-        )
-    headroom_threshold = effective_headroom_threshold
+    headroom_threshold = resolve_headroom_threshold(cost_mode, headroom_threshold)
 
     gpu_utils = [r.gpu_utilization for r in telemetry]
     consecutive_low = _trailing_streak(

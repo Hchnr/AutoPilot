@@ -37,6 +37,7 @@ from autopilot.reconciler.decision_engine import (
     decide_actions,
     dedupe_same_window,
     is_error_rate_elevated,
+    resolve_headroom_threshold,
 )
 from autopilot.reconciler.safeguards import SafeguardEngine
 from autopilot.reconciler.state import (
@@ -370,6 +371,8 @@ def reconcile_workflow(
         raise ValueError(
             f"cooldown_windows must be non-negative, got {cooldown_windows}"
         )
+    # Fail fast on invalid cost controls before reading plan/telemetry/state files.
+    resolve_headroom_threshold(cost_mode, headroom_threshold)
     # 1. Load inputs
     current_plan = load_deployment_plan(plan_path)
     telemetry = load_telemetry(telemetry_path)

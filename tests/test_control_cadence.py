@@ -157,6 +157,32 @@ def test_reconcile_records_cost_saver_mode(tmp_path: Path) -> None:
     assert result.analysis_summary["control_cadence"]["cost_mode"] == "cost_saver"
 
 
+def test_reconcile_rejects_invalid_cost_settings_before_io(tmp_path: Path) -> None:
+    missing_plan = str(tmp_path / "missing-plan.json")
+    missing_telemetry = str(tmp_path / "missing-telemetry.json")
+    with pytest.raises(ValueError, match="unknown cost_mode"):
+        reconcile_workflow(
+            missing_plan,
+            missing_telemetry,
+            str(tmp_path / "out"),
+            cost_mode="invalid",
+        )
+    with pytest.raises(ValueError, match="headroom_threshold"):
+        reconcile_workflow(
+            missing_plan,
+            missing_telemetry,
+            str(tmp_path / "out"),
+            headroom_threshold=0.99,
+        )
+    with pytest.raises(ValueError, match="headroom_threshold"):
+        reconcile_workflow(
+            missing_plan,
+            missing_telemetry,
+            str(tmp_path / "out"),
+            headroom_threshold=float("nan"),
+        )
+
+
 def test_reconcile_cooldown_window_is_configurable(tmp_path: Path) -> None:
     plan_path = _write_plan(tmp_path)
     telemetry_path = _write_telemetry(tmp_path, window_seconds=60)
