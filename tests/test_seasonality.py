@@ -160,3 +160,45 @@ class TestForecastSeasonalRps:
                 period_ms=PERIOD_MS,
                 window_ms=WINDOW_MS,
             )
+
+
+class TestForecastNextRpsFromRates:
+    def test_predicts_next_phase_from_rates(self):
+        from autopilot.analyzer.seasonality import forecast_next_rps_from_rates
+
+        rates = [8.0, 8.0, 16.0, 8.0, 8.0, 16.0]
+        forecast = forecast_next_rps_from_rates(
+            rates, period_windows=3, window_seconds=15.0
+        )
+        assert forecast.has_seasonality is True
+        assert forecast.used_fallback is False
+        assert forecast.phase_slot == 0
+        assert forecast.predicted_rps == pytest.approx(8.0)
+        assert forecast.cycles_observed == 2
+
+    def test_short_or_flat_rates_fall_back(self):
+        from autopilot.analyzer.seasonality import forecast_next_rps_from_rates
+
+        short = forecast_next_rps_from_rates(
+            [4.0, 4.0, 8.0], period_windows=3, window_seconds=15.0
+        )
+        assert short.used_fallback is True
+        assert short.has_seasonality is False
+        flat = forecast_next_rps_from_rates(
+            [5.0] * 6, period_windows=3, window_seconds=15.0
+        )
+        assert flat.used_fallback is True
+        assert flat.predicted_rps == pytest.approx(5.0)
+
+    def test_invalid_rate_arguments(self):
+        from autopilot.analyzer.seasonality import forecast_next_rps_from_rates
+
+        with pytest.raises(ValueError, match="period_windows must be at least 2"):
+            forecast_next_rps_from_rates([1.0], period_windows=1, window_seconds=15)
+        with pytest.raises(ValueError, match="horizon_windows must be at least 1"):
+            forecast_next_rps_from_rates(
+                [1.0, 2.0],
+                period_windows=2,
+                window_seconds=15,
+                horizon_windows=0,
+            )

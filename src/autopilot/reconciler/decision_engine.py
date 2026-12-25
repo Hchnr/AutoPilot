@@ -4,6 +4,12 @@ import logging
 import math
 from collections.abc import Callable
 
+from autopilot.analyzer.capacity import (
+    CapacityObservation,
+    estimate_per_replica_capacity,
+    target_replicas_for_rate,
+)
+from autopilot.analyzer.seasonality import forecast_next_rps_from_rates
 from autopilot.estimator.memory import KV_DTYPE_BYTES
 from autopilot.formatting import format_percent as _format_percent
 from autopilot.models import DeploymentPlan, ReconcileAction
@@ -108,6 +114,13 @@ HEADROOM_THRESHOLD_MAX = 0.85
 # pressure ratio (e.g. TTFT p95 / SLO), capped so a single pathological reading
 # cannot ask for an unbounded jump. Never shrinks below +1 on scale-up.
 MAX_PROPORTIONAL_SCALE_FACTOR = 4.0
+
+# Feed-forward sizing (opt-in): combine a seasonal forecast with a per-replica
+# capacity estimate to propose a target replica count ahead of latency
+# violations. Disabled unless forecast_period_windows is explicitly provided.
+FORECAST_SIZING_CONFIDENCE = 0.60
+FORECAST_SAFETY_FACTOR = 1.2
+FORECAST_HEADROOM_FRACTION = 0.10
 
 
 def _above_ratio_threshold(value: float, threshold: float) -> bool:
@@ -334,6 +347,20 @@ def resolve_headroom_threshold(
     return headroom_threshold
 
 
+def resolve_forecast_period_windows(
+    forecast_period_windows: int | None,
+) -> int | None:
+    """Validate the opt-in seasonal feed-forward period (in windows)."""
+    if forecast_period_windows is None:
+        return None
+    if isinstance(forecast_period_windows, bool) or forecast_period_windows < 2:
+        raise ValueError(
+            "forecast_period_windows must be an integer >= 2, "
+            f"got {forecast_period_windows!r}"
+        )
+    return forecast_period_windows
+
+
 def decide_actions(
     plan: DeploymentPlan,
     telemetry: list[TelemetryRecord],
@@ -343,6 +370,7 @@ def decide_actions(
     window_seconds: int = WINDOW_SECONDS,
     cost_mode: str = "balanced",
     headroom_threshold: float | None = None,
+    forecast_period_windows: int | None = None,
 ) -> list[ReconcileAction]:
     """Decide actions from the telemetry analysis results.
 
@@ -405,6 +433,7 @@ def decide_actions(
     # window. The preventive "sustained high -> switch to fp8" still uses the
     # mean, because that one cares about long-term occupancy, not this instant.
     headroom_threshold = resolve_headroom_threshold(cost_mode, headroom_threshold)
+    forecast_period_windows = resolve_forecast_period_windows(forecast_period_windows)
 
     gpu_utils = [r.gpu_utilization for r in telemetry]
     consecutive_low = _trailing_streak(
@@ -989,6 +1018,114 @@ def decide_actions(
             analysis["low_util_deferred_for_scaling"] = True
 
     _tag("low_util")
+
+    # Opt-in feed-forward sizing: combine a seasonal forecast of the next
+    # window with a per-replica capacity estimate from stable windows. This is
+    # deliberately conservative and off by default: it only proposes a scale-up
+    # when the repeating profile is statistically significant, capacity is
+    # known, latency is currently within SLO, and no earlier branch already
+    # emitted a scale-up. Every attempt (including fallback/blocked) is
+    # disclosed in analysis["forecast_sizing"].
+    if forecast_period_windows is not None:
+        forecast = forecast_next_rps_from_rates(
+            [r.request_rate for r in telemetry],
+            period_windows=forecast_period_windows,
+            window_seconds=float(window_seconds),
+        )
+        capacity = estimate_per_replica_capacity(
+            [
+                CapacityObservation(
+                    replicas=plan.replicas,
+                    request_rate=r.request_rate,
+                    p95_ttft_ms=r.p95_ttft_ms,
+                    queue_depth=r.queue_depth,
+                )
+                for r in telemetry
+            ],
+            ttft_slo_ms=ttft_slo,
+        )
+        max_replicas = max(1, int(plan.replicas * MAX_PROPORTIONAL_SCALE_FACTOR))
+        gpus_per_replica = max(plan.tensor_parallel * plan.pipeline_parallel, 1)
+        if constraints is not None and constraints.maximum_gpu_count is not None:
+            max_replicas = min(
+                max_replicas,
+                max(1, constraints.maximum_gpu_count // gpus_per_replica),
+            )
+        if plan.gpu_pool_capacity is not None:
+            max_replicas = min(
+                max_replicas, max(1, plan.gpu_pool_capacity // gpus_per_replica)
+            )
+        max_replicas = max(max_replicas, plan.replicas)
+        desired = target_replicas_for_rate(
+            forecast.predicted_rps,
+            capacity,
+            safety_factor=FORECAST_SAFETY_FACTOR,
+            min_replicas=plan.replicas,
+            headroom_fraction=FORECAST_HEADROOM_FRACTION,
+        )
+        forecast_info: dict[str, object] = {
+            "period_windows": forecast_period_windows,
+            "has_seasonality": forecast.has_seasonality,
+            "strength": round(forecast.strength, 4),
+            "cycles_observed": forecast.cycles_observed,
+            "predicted_rps": round(forecast.predicted_rps, 3),
+            "baseline_rps": round(forecast.baseline_rps, 3),
+            "used_fallback": forecast.used_fallback,
+            "capacity_per_replica_rps": (
+                round(capacity.per_replica_rps, 3)
+                if capacity.per_replica_rps is not None
+                else None
+            ),
+            "capacity_confidence": capacity.confidence,
+            "desired_replicas": desired,
+            "max_replicas": max_replicas,
+            "assumed_replicas": plan.replicas,
+        }
+        if (
+            desired is not None
+            and desired > plan.replicas
+            and not forecast.used_fallback
+        ):
+            target = min(desired, max_replicas)
+            forecast_info["target_replicas"] = target
+            if target <= plan.replicas:
+                forecast_info["blocked_reason"] = (
+                    "GPU pool/budget cap reached before forecast target"
+                )
+                analysis["forecast_scale_up_blocked"] = {
+                    "trigger": "seasonal_forecast",
+                    "predicted_rps": forecast.predicted_rps,
+                    "capacity_per_replica_rps": capacity.per_replica_rps,
+                    "desired_replicas": desired,
+                    "max_replicas": max_replicas,
+                }
+            elif (
+                not _exceeds_latency_slo(latest_ttft, ttft_slo)
+                and itl_violations == 0
+                and not analysis.get("load_beyond_plan")
+                and not any(
+                    candidate.action == "scale_replicas" for candidate in candidates
+                )
+            ):
+                candidates.append(
+                    ReconcileAction(
+                        action="scale_replicas",
+                        field="replicas",
+                        from_value=plan.replicas,
+                        to_value=target,
+                        reason=(
+                            "Forecast sizing: seasonal profile predicts "
+                            f"{forecast.predicted_rps:.1f} rps next window "
+                            f"(baseline {forecast.baseline_rps:.1f}, strength "
+                            f"{forecast.strength:.2f}, {forecast.cycles_observed} cycles) "
+                            f"with {capacity.per_replica_rps:.1f} rps/replica "
+                            f"capacity ({capacity.confidence} confidence); "
+                            f"target {target} replica(s)"
+                        ),
+                        confidence=FORECAST_SIZING_CONFIDENCE,
+                    )
+                )
+        analysis["forecast_sizing"] = forecast_info
 
     # Predictive scale-up: the reactive branches wait for 3 consecutive
     # TTFT/ITL violation windows before acting, so during a ramp-up (latency

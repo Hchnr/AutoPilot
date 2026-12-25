@@ -58,5 +58,27 @@ for combining a seasonal forecast with observed throughput:
   headroom fraction, minimum/maximum caps, and returns `None` when capacity is
   unknown so callers keep their existing heuristic.
 
-Both APIs are standalone and covered by `tests/test_capacity_model.py`; they
-are not yet enabled in reconcile decisions.
+`forecast_next_rps_from_rates(...)` is the reconcile-friendly wrapper that
+forecasts from pre-aggregated `request_rate` values without synthesizing
+per-request records.
+
+## Opt-in reconcile integration
+
+Pass `--forecast-period-windows N` (N >= 2) to `autopilot reconcile` or
+`reconcile_workflow`. When enabled and at least two complete cycles of
+telemetry exist:
+
+1. A seasonal profile is fitted and its next-window RPS forecast is computed.
+2. Per-replica capacity is estimated from stable windows (empty queue, TTFT
+   under 90% of SLO) using the current plan replica count.
+3. `target_replicas_for_rate` computes a target with 1.2x safety and 10%
+   headroom, bounded by 4x growth and GPU pool/budget caps.
+4. Only when seasonality is significant, capacity is known, no earlier
+   branch emitted a scale-up, latency is within SLO, and load is not beyond
+   the plan is a low-confidence (`0.60`) `scale_replicas` candidate proposed.
+
+Every attempt is disclosed in `analysis_summary.forecast_sizing`; cap-blocked
+attempts also set `forecast_scale_up_blocked`. Omitting the flag keeps existing
+behavior and artifacts unchanged. The current limitation is that all historical
+telemetry windows are assumed to correspond to the plan's current replica
+count (disclosed as `assumed_replicas` in the summary).
