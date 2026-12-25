@@ -142,8 +142,9 @@ No action is taken on a single fluctuation, except for two explicitly guarded ea
 Safety-driven reactive scale-up (TTFT/ITL violations, severe fast path,
 headroom protection) is never damped: delaying it increases user-visible SLO
 violations. Cost-saving scale-down and low-confidence forecast actions are
-damped to at most half the requested gap per action (rounded up, at least one
-replica, so a single-replica step is unchanged):
+damped to at most half the requested gap per action
+(`step = max(1, ceil(gap × 0.5))`, so a single-replica step is unchanged, a
+4→1 reclaim becomes 4→2, and a 1→3 forecast move becomes 1→2):
 
 - scale-down raw target comes from the proportional low-utilization rule, then
   the step is limited by `SCALE_DOWN_DAMPING_FACTOR = 0.5`; multi-replica

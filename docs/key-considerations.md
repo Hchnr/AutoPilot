@@ -170,7 +170,7 @@ Every rationale must include the numbers it relies on, not just the conclusion.
 
 ## 9. Is the Closed-Loop Control Safe, and Does It Produce Configuration Oscillation
 
-**The quadruple anti-oscillation mechanisms**:
+**The layered anti-oscillation mechanisms**:
 
 ### Consecutive-Window Confirmation
 - Scale-up: requires **3** consecutive windows (15 minutes) of violation
@@ -180,6 +180,13 @@ Every rationale must include the numbers it relies on, not just the conclusion.
 ### Asymmetric Thresholds
 - Scale-up threshold is lower (3 windows): SLO violations hit users hard
 - Scale-down threshold is higher (5 windows): recovering from an erroneous scale-down costs more than slight over-provisioning
+
+### Asymmetric Damping
+- Safety-driven reactive scale-up (TTFT/ITL violations, severe fast path, headroom protection) is **never** damped: delaying it increases user-visible SLO violations
+- Scale-down and low-confidence forecast steps are damped to at most half the requested gap per action: `step = max(1, ceil(gap × 0.5))` (`SCALE_DOWN_DAMPING_FACTOR = FORECAST_DAMPING_FACTOR = 0.5`), so single-replica steps are unchanged while a 4→1 reclaim becomes 4→2 and a 1→3 forecast move becomes 1→2
+- Damped targets are explicit: `analysis_summary.scale_down_damped` records `requested_target_replicas`, `target_replicas`, `damping_factor` and `replicas`; `forecast_sizing` records `raw_target_replicas` and `damping_factor`, with a matching suffix in the action reason
+- Scale-down also cools after a recent observed scale-up (low-utilization confirmation restarts at the latest `replicas` increase), so stale pre-scale-up windows cannot immediately undo a scale-up
+- Trade-off: bounded steps cost ~1% extra on `periodic-40min` (cost 410→413 default, 404→408 forecast-on) with latency, capacity gap and oscillation counts unchanged
 
 ### Cooldown
 - A mandatory 3-window (15-minute) cooldown follows any action
