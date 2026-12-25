@@ -4452,6 +4452,37 @@ class TestSeasonalForecastSizing:
         info = analysis["forecast_sizing"]
         assert info["rising"] is False
 
+    def test_low_util_deferred_on_small_direction_rise_below_baseline(
+        self, current_plan
+    ):
+        plan = current_plan.model_copy(update={"replicas": 4})
+        telemetry = []
+        for index, rate in enumerate([4.0, 5.0, 40.0, 4.0, 5.0, 40.0, 4.0]):
+            record = self._seasonal_telemetry()[0].model_copy(
+                update={
+                    "timestamp": f"2026-06-20T10:{index * 5:02d}:00Z",
+                    "request_rate": rate,
+                    "gpu_utilization": 0.1,
+                }
+            )
+            telemetry.append(record)
+        analysis = {"status": "ok"}
+        actions = decide_actions(
+            plan=plan,
+            telemetry=telemetry,
+            analysis=analysis,
+            forecast_period_windows=3,
+        )
+        info = analysis["forecast_sizing"]
+        # Next window (5.0) is a >10% move over latest (4.0) but below half the
+        # baseline: too small to justify a forecast scale-up, yet enough to
+        # defer reclaiming replicas for one window.
+        assert info["rising"] is False
+        assert info["direction_rising"] is True
+        assert actions == []
+        assert analysis["low_util_deferred_for_forecast"]["predicted_rps"] == 5.0
+        assert analysis["low_util_deferred_for_forecast"]["latest_rps"] == 4.0
+
     def test_uses_historical_replicas_and_reports_coverage(self, current_plan):
         base = self._seasonal_telemetry()
         telemetry = [

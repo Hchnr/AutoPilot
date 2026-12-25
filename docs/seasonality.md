@@ -94,12 +94,15 @@ The opt-in branch uses two anti-oscillation guards: it only proposes a
 scale-up when the predicted next window rises at least 10% above the latest
 observed request rate and reaches 50% of the seasonal baseline, and it is
 evaluated before the low-utilization branch so a rising forecast defers
-reclaiming replicas (disclosed as `low_util_deferred_for_forecast`). The
+reclaiming replicas (disclosed as `low_util_deferred_for_forecast`). A
+scale-up requires both the 10% rise and the 50%-of-baseline floor; reclaim
+deferral uses the direction-only rise (disclosed as `direction_rising`) so the
+low-utilization branch never scales down into any upward forecast edge. The
 offline periodic-trace validation (`periodic-40min` in
 `scripts/autoscaler_benchmark.py`, 5 seeds) shows the opt-in branch reducing
 TTFT violations 27.6% → 25.1% and p95 TTFT 24878 → 20899ms with oscillations
 back at the default 6.0 (from 29.2 without guards), at a cost premium of 410 →
-415 replica-s/1k (down from +6.8% before the utilization-normalized model); it
+417 replica-s/1k (down from +6.8% before the utilization-normalized model); it
 stays opt-in. The trace also exposes two limitations: stable windows require
 empty queues (a busy low phase leaves capacity unknown and the branch
 inactive), and with a one-window forecast horizon against a 60s cold start the
