@@ -29,7 +29,7 @@ autopilot plan \
 ```
 
 Outputs:
-- `deployment_plan.yaml` — recommended configuration (TP, PP, precision, batch parameters, cache strategy), plus `gpu_pool_capacity` at plan time (reconcile clamps scale-ups with `maximum_gpu_count`), planned rates `planned_avg_rps` / `planned_peak_rps` (so reconcile can detect traffic beyond the plan's applicability), and the KV sizing basis `kv_sizing_context_tokens` (documents the per-sequence context length used for peak-memory estimation, to avoid it being mistaken for a worst-case bound)
+- `deployment_plan.yaml` — recommended configuration (TP, PP, precision, batch parameters, cache strategy), plus `gpu_pool_capacity` at plan time (reconcile clamps scale-ups with `maximum_gpu_count`), planned rates `planned_avg_rps` / `planned_peak_rps` (so reconcile can detect traffic beyond the plan's applicability), an optional input-only `startup_delay_seconds` cold-start hint (excluded from generated plan outputs; auto-derives the forecast lookahead), and the KV sizing basis `kv_sizing_context_tokens` (documents the per-sequence context length used for peak-memory estimation, to avoid it being mistaken for a worst-case bound)
 - `alternatives.json` — ranked alternatives with trade-off explanations
 - `decision_report.md` — the full reasoning chain
 
@@ -351,13 +351,16 @@ python scripts/autoscaler_benchmark.py simulate \
 On the periodic `1 → 12 → 1` QPS trace (`periodic-40min`, 10-minute cycle, 5
 seeds), enabling `--autopilot-forecast-period-windows 40` with the
 anti-oscillation guards, utilization-normalized capacity model (using
-per-window `replicas` history), and the preset's
-`--autopilot-forecast-horizon-windows 4` (60s cold start / 15s windows)
+per-window `replicas` history), peak-over-lookahead sizing, and the
+cold-start-derived lookahead (60s cold start / 15s windows auto-infers
+`ceil(60/15) + 1 = 5` windows from the plan's `startup_delay_seconds` hint)
 cuts TTFT violations
-27.6% → 14.3% and p95 TTFT 24878 → 20082ms (capacity gap 302 → 171s) while
-keeping oscillations at 6.0 (instead of 29.2 without guards), at a cost premium
-of 410 → 425 replica-s/1k (+3.6%). The feature remains opt-in until cost
-reaches parity and queue-observation limitations are addressed.
+27.6% → 13.8% and p95 TTFT 24878 → 20082ms (capacity gap 302 → 151s) while
+keeping oscillations at 6.0 (instead of 29.2 without guards), and lowers cost
+to 404 replica-s/1k versus the default arm's 410 (-1.5%) by pre-scaling
+directly to the needed 3 replicas instead of reacting to 4. The feature remains
+opt-in until queue-observation limitations are addressed and the startup hint
+is available.
 
 See [docs/benchmark.md](docs/benchmark.md) for the full method, the
 `slow-ramp-30min` / `local-m4-5min` / `periodic-40min` presets and the
@@ -477,7 +480,7 @@ See [docs/closed-loop-control.md](docs/closed-loop-control.md).
 - Memory estimation does not model PagedAttention's block-level savings or prefix-cache shared memory
 - Profile interpolation across GPU types has lower confidence (0.5), labeled medium confidence
 - Reconcile thresholds are experience-based and need continuous tuning in real deployments
-- Predictive scaling reacts to current TTFT/queue/request-rate trends (including a single mild breach with load evidence). The [seasonal detection/forecast and capacity modules](docs/seasonality.md) can optionally feed reconcile decisions via `--forecast-period-windows` (opt-in), with `--forecast-horizon-windows` set to `ceil(cold_start / window_seconds)` for cold-start lead time: a significant repeating profile is combined with a utilization-normalized per-replica capacity estimate to propose feed-forward target replicas, with fallback/blocked/guard disclosures in `analysis_summary.forecast_sizing`; default behavior is unchanged
+- Predictive scaling reacts to current TTFT/queue/request-rate trends (including a single mild breach with load evidence). The [seasonal detection/forecast and capacity modules](docs/seasonality.md) can optionally feed reconcile decisions via `--forecast-period-windows` (opt-in), with the lookahead auto-derived from an optional plan `startup_delay_seconds` hint (`ceil(cold_start / window_seconds) + 1` when it spans multiple windows) or set explicitly via `--forecast-horizon-windows`: a significant repeating profile sized to the peak expected over the lookahead is combined with a utilization-normalized per-replica capacity estimate to propose feed-forward target replicas, with fallback/blocked/guard disclosures in `analysis_summary.forecast_sizing`; default behavior is unchanged
 - Speculative decoding's extra memory overhead is not modeled
 - `p99_e2e_ms` is not a hard constraint: the scorer does not eliminate a plan for exceeding the end-to-end budget; the reported `Estimated P99 end-to-end latency` is the derived value "P95 TTFT + P95 ITL × (P99 output tokens - 1)"; when `p99_e2e_ms` is declared and the derived value exceeds it, both the plan terminal summary and the report warn explicitly (all three built-in scenarios currently trigger this, at 1.03× / 2.15× / 3.19×, meaning their declared end-to-end budgets are stricter than what their own ITL SLO allows)
 - Only decoder-only architectures are modeled: `model.yaml`'s `architecture` accepts `decoder_only` only; MoE / encoder-decoder fails at load time with "unsupported architecture"

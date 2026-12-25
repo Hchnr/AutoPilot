@@ -217,48 +217,55 @@ low-utilization scale-down when the forecast expects a rise (disclosed as
 | llm-d (reference) | 74.5 ± 0.0 | 28.5% ± 0.7% | 25376 ± 753 | 7.2 ± 0.4 | 307.0 | 355 ± 6 |
 | dynamo (reference) | 59.5 ± 0.0 | 18.4% ± 0.4% | 15184 ± 489 | 6.2 ± 0.4 | 235.0 | 426 ± 8 |
 | autopilot default (off) | 74.0 ± 0.0 | 27.6% ± 1.0% | 24878 ± 732 | 6.0 ± 0.0 | 302.0 | 410 ± 2 |
-| autopilot forecast (on) | 74.0 ± 0.0 | **14.3% ± 0.8%** | **20082 ± 960** | **6.0 ± 0.0** | **171.0** | 425 ± 10 |
+| autopilot forecast (on) | 74.0 ± 0.0 | **13.8% ± 0.6%** | **20082 ± 960** | **6.0 ± 0.0** | **151.0** | **404 ± 14** |
 
 What the validation shows:
 
-- **Latency benefit is real and oscillation-free after the guards**: violations
-  fall 27.6% → 25.1% (−2.5 points, −9% relative), p95 TTFT falls 24878 →
-  20899ms (−16%), and capacity-gap seconds fall 302 → 260s (−14%). Replica
-  oscillations stay at the default arm's 6.0 (previously 29.2 without guards)
-  and forecast actions stay at roughly 2 per seed (one pre-scale per cycle
-  after warm up). The first-peak `time→cap` metric is unchanged at 74.0s
-  because forecasting can only warm up after two complete cycles, after the
-  first peak already occurred; the recurring-peak benefit appears in the gap
-  and violation metrics instead.
+- **Cold-start-aware lookahead plus peak sizing delivers latency and cost**:
+  the plan carries the preset's 60s cold-start hint and reconcile auto-infers
+  the forecast lookahead as `ceil(60/15) + 1 = 5` windows (one alignment
+  buffer beyond the 4-window cold start), so the pre-scale is ready before
+  the ramp rather than mid-ramp. Sizing against the peak expected over the
+  whole lookahead (instead of only the exact horizon slot) issues one direct
+  pre-scale to 3 replicas, avoids the reactive bump to 4 replicas, and cuts
+  violations 27.6% → 13.8% (−50% relative), p95 TTFT 24878 → 20082ms (−19%),
+  and capacity gap 302 → 151s (−50%) with oscillations unchanged at 6.0
+  (versus 29.2 without guards). Cost falls 410 → 404 replica-s/1k (−1.5%):
+  avoiding the 4-replica overshoot in later cycles more than pays for the
+  early 3-replica pre-scale. The first-peak `time→cap` metric stays 74.0s
+  because forecasting can only activate after two complete cycles.
 - **Historical replica counts and utilization-normalized capacity narrow the
-  premium**: telemetry now records `replicas` per window and the capacity
+  premium**: telemetry records `replicas` per window and the capacity
   estimator uses `request_rate / (replicas * gpu_utilization)` for stable
   windows, so per-replica capacity stays near 6.5 rps instead of changing when
-  the current plan replica count changes. The resulting 3-replica pre-scale
-  target cuts the cost premium from +6.8% (pre-guard) / +3.5% (plan-assumption
-  model) to +1.7% (410 → 417 replica-s/1k), while keeping violations below the
-  default arm. Reclaim deferral uses the direction-only rising guard (predicted
-  ≥1.10× latest) so a low-utilization branch cannot scale down into any
-  upward forecast edge, even below half the seasonal baseline.
-- **Latency headroom is now smaller than the 4-replica pre-scale**: using the
-  accurate capacity target (3 replicas instead of the cap-prone 4) trades some
-  burst headroom for cost, which is why violations move from 19.6% (previous
-  over-scaling model) to 25.1% while cost drops 424 → 415. Compared with the
-  best reference on this trace, KEDA keeps violations at 6.6% (at 532/1k cost)
-  and Dynamo reaches 18.4% at 426/1k.
+  the current plan replica count changes; the resulting 3-replica target is
+  what makes the cost win possible. Reclaim deferral uses the direction-only
+  rising guard so the low-utilization branch cannot scale down into a rising
+  forecast edge.
+- **Reference comparison on this trace**: KEDA keeps violations lowest
+  (6.6% at 532/1k, oscillations 2.0); Dynamo reaches 18.4% at 426/1k;
+  llm-d is cheapest (355/1k) at 28.5%. The opt-in autopilot forecast arm beats
+  all reference arms on cost-among-low-violation trade-off (13.8% / 404) and
+  beats Dynamo on violations, capacity gap and cost.
 - **Limitations still exposed by the trace**: stable windows still require
-  empty queues, and with a one-window forecast horizon against a 60s cold start
-  the lead time is capped at 15s. Telemetry sources that omit `replicas` or
-  `gpu_utilization` fall back to the current-plan rate-per-replica lower bound
-  (disclosed as `assumed_replicas`, `replica_history_windows`,
-  `capacity_used_utilization`). Future work should size the forecast horizon
-  from cold-start time.
+  empty queues (busy low phases leave capacity unknown and the branch
+  inactive). The horizon is auto-inferred only when the plan provides the
+  optional input-only `startup_delay_seconds` hint (or the operator passes
+  `--forecast-horizon-windows`); otherwise it stays at one window. The hint is
+  excluded from serialized plan outputs, so existing plan goldens and legacy
+  plans are unchanged. Because low-utilization scale-down is deferred whenever
+  the forecast expects a rise, an overestimated startup delay can hold extra
+  replicas longer; this is why the hint should come from measured cold-start
+  data. Telemetry sources that omit `replicas` or `gpu_utilization` fall back
+  to the current-plan rate-per-replica lower bound (disclosed via
+  `assumed_replicas`, `replica_history_windows`, `capacity_used_utilization`).
 
-Conclusion: with the anti-oscillation guards and the improved capacity model,
-the opt-in strategy **buys ~9–16% lower violation / p95 tail at ~1.7% higher
-cost with no increase in replica churn**. It remains opt-in (not default)
-because cost is not yet lower than the default arm and the horizon/queue
-limitations remain.
+Conclusion: with the anti-oscillation guards, the improved capacity model,
+peak-over-lookahead sizing and auto-inferred cold-start horizon, the opt-in
+strategy **cuts violation rate and tail latency by about half while also
+reducing cost by ~1.5% on the periodic trace, with no increase in replica
+churn**. It remains opt-in because it needs the periodic-forecast period flag
+and a cold-start hint, and because queue-observation gaps remain.
 
 ## Acceptance verdict
 

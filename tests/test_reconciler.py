@@ -4435,13 +4435,14 @@ class TestSeasonalForecastSizing:
             forecast_horizon_windows=2,
         )
         info = analysis["forecast_sizing"]
-        # With pattern [6, 10, 6] the two-ahead slot is 6.0 instead of the
-        # one-ahead 10.0; this is the cold-start horizon (e.g. 600s / 300s).
+        # Peak expected over the next two slots of [6, 10, 6] is 10.0, so one
+        # pre-scale reaches the right target instead of stepping up mid-ramp.
         assert info["horizon_windows"] == 2
-        assert info["predicted_rps"] == 6.0
-        assert actions == []
+        assert info["horizon_source"] == "explicit"
+        assert info["predicted_rps"] == 10.0
+        assert [action.to_value for action in actions] == [3]
         clamped_analysis = {"status": "ok"}
-        clamped = decide_actions(
+        decide_actions(
             plan=current_plan,
             telemetry=self._seasonal_telemetry(),
             analysis=clamped_analysis,
@@ -4450,7 +4451,22 @@ class TestSeasonalForecastSizing:
             forecast_horizon_windows=20,
         )
         assert clamped_analysis["forecast_sizing"]["horizon_windows"] == 3
-        assert clamped == []
+
+        # A plan cold-start hint auto-infers the lookahead (ceil(600/300)+1=3,
+        # clamped to period 3) without serializing the hint into plan outputs.
+        hint_plan = current_plan.model_copy(update={"startup_delay_seconds": 600.0})
+        auto_analysis = {"status": "ok"}
+        decide_actions(
+            plan=hint_plan,
+            telemetry=self._seasonal_telemetry(),
+            analysis=auto_analysis,
+            window_seconds=300,
+            forecast_period_windows=3,
+        )
+        auto_info = auto_analysis["forecast_sizing"]
+        assert auto_info["horizon_source"] == "startup_delay"
+        assert auto_info["horizon_windows"] == 3
+        assert "startup_delay_seconds" not in hint_plan.model_dump()
 
     def test_invalid_period_rejected(self, current_plan):
         with pytest.raises(ValueError, match="forecast_period_windows"):

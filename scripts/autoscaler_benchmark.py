@@ -574,6 +574,7 @@ class AutoPilotPolicy:
             enable_chunked_prefill=True,
             gpu_pool_capacity=spec.max_replicas,
             planned_peak_rps=spec.qps_high,
+            startup_delay_seconds=spec.startup_delay,
         )
 
     def _reset_buffers(self) -> None:
@@ -1013,7 +1014,6 @@ PRESETS: dict[str, dict[str, Any]] = {
         "startup_delay": 60.0,
         "max_replicas": 4,
         "period_seconds": 600.0,
-        "autopilot_forecast_horizon_windows": 4,
     },
     "local-m4-5min": {
         "description": "M4 profile, 0.4->1.2->0.4 QPS, 20s cold start",

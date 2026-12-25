@@ -96,6 +96,12 @@ class DeploymentPlan(StrictInputModel):
     # comparison is performed.
     planned_avg_rps: float | None = Field(default=None, ge=0)
     planned_peak_rps: float | None = Field(default=None, ge=0)
+    # Optional input-only cold-start hint (seconds). It lets reconcile infer
+    # the forecast lookahead automatically (ceil(delay/window) + 1), while
+    # exclude=True keeps it out of serialized planner outputs/golden snapshots.
+    startup_delay_seconds: float | None = Field(
+        default=None, ge=0, exclude=True
+    )
 
     # Score
     score: float = Field(default=0.0, ge=0, le=1)
