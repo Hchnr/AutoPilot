@@ -142,3 +142,9 @@ rollout configuration can drain in-flight requests during scale-down. The
 journal stores the kubectl context name. Coordinate external writers such as
 HPA or other controllers and retain the journal on durable storage accessible
 to retries.
+
+## KEDA HTTP Scale-to-Zero
+
+Use `autopilot keda-http-render` to generate a KEDA HTTP Add-on 0.16
+InterceptorRoute and ScaledObject. The [integration guide](keda-http-zero.md)
+covers rendering, ownership, installation dependencies and cold-start tests.

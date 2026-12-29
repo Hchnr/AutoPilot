@@ -927,5 +927,57 @@ def multi_model_budget(scenario):
         raise click.ClickException(str(exc)) from exc
 
 
+@main.command("keda-http-render")
+@click.option("--plan", "plan_path", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--route", required=True, help="InterceptorRoute and ScaledObject name")
+@click.option("--namespace", required=True)
+@click.option("--deployment", required=True)
+@click.option("--service", required=True)
+@click.option("--service-port", type=click.IntRange(1, 65535), required=True)
+@click.option("--host", required=True, help="HTTP Host matched by the interceptor")
+@click.option("--target-concurrency", type=click.IntRange(min=1), required=True)
+@click.option("--max-replicas", type=click.IntRange(min=1), required=True)
+@click.option("--max-pending-requests", type=click.IntRange(min=1), required=True)
+@click.option("--readiness-seconds", type=click.IntRange(min=1), required=True)
+@click.option("--request-seconds", type=click.IntRange(min=1), required=True)
+@click.option("--response-header-seconds", type=click.IntRange(min=1), required=True)
+@click.option("--cooldown-seconds", type=click.IntRange(min=0), default=300, show_default=True)
+@click.option("--scaler-address", required=True, help="KEDA HTTP external scaler gRPC address")
+@click.option("--fallback-service")
+@click.option("--fallback-port", type=click.IntRange(1, 65535))
+@click.option("--resource", type=click.Choice(["all", "route", "scaledobject"]), default="all", show_default=True)
+@click.option("--output", type=click.Path(dir_okay=False))
+def keda_http_render(plan_path, route, namespace, deployment, service, service_port,
+                     host, target_concurrency, max_replicas, max_pending_requests,
+                     readiness_seconds, request_seconds, response_header_seconds,
+                     cooldown_seconds, scaler_address, fallback_service, fallback_port, resource, output):
+    """Render KEDA HTTP Add-on 0.16 resources for scale-to-zero."""
+    import yaml
+
+    from autopilot.integrations.keda_http import render_zero_path
+    from autopilot.workflows.common import _atomic_write_text
+
+    try:
+        docs = render_zero_path(
+            plan_path, route=route, namespace=namespace, deployment=deployment,
+            service=service, service_port=service_port, host=host,
+            target_concurrency=target_concurrency, max_replicas=max_replicas,
+            max_pending_requests=max_pending_requests, readiness_seconds=readiness_seconds,
+            request_seconds=request_seconds, response_header_seconds=response_header_seconds,
+            cooldown_seconds=cooldown_seconds, scaler_address=scaler_address,
+            fallback_service=fallback_service, fallback_port=fallback_port,
+        )
+        selected = docs if resource == "all" else [docs[0 if resource == "route" else 1]]
+        text = yaml.safe_dump_all(selected, sort_keys=False)
+        if output:
+            from pathlib import Path
+
+            _atomic_write_text(Path(output), text)
+        else:
+            click.echo(text, nl=False)
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
 if __name__ == "__main__":
     main()
