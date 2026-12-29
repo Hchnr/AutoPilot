@@ -69,7 +69,7 @@ Rollback checks that the plan is still at a revision recorded by the operation. 
 
 ## Verify
 
-Use `autopilot verify` to launch a local llama.cpp or vLLM server from a deployment plan and measure time to first token (TTFT) and inter-token latency (ITL). See [local verification](local-verification.md) for prerequisites, commands, telemetry export, and the measured closed-loop experiments.
+Use `autopilot verify` to launch a local llama.cpp, vLLM or SGLang server from a deployment plan and measure time to first token (TTFT) and inter-token latency (ITL). See [local verification](local-verification.md) for prerequisites, commands, telemetry export, and the measured closed-loop experiments.
 
 ## Request-Level SLO Goodput
 

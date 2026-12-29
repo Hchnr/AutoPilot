@@ -65,6 +65,42 @@ exercise server-side caching. Preserve
 privacy when constructing traces and use real prompts, since token lengths
 alone cannot recreate the original text.
 
+## Verify an SGLang plan
+
+For plans with `backend: sglang`, `verify` launches
+`python -m sglang.launch_server` using the current Python interpreter.
+Use `--binary /path/to/python` to select a Python environment that has
+SGLang installed. Model and accelerator prerequisites follow the installed
+SGLang version. Argument names in this adapter were checked against SGLang
+0.4.6; availability and runtime behavior on other versions need validation.
+
+The adapter passes tensor parallelism, context length, the concurrent request
+limit, and chunked-prefill size. It enables the metrics endpoint and maps
+SGLang's queued/running request and KV token-usage gauges when present. SGLang
+`max-prefill-tokens` is a prefill batch bound and may be raised to context
+length; the plan's total batch-token budget cannot be guaranteed. Generic FP8
+KV is mapped to `fp8_e4m3` and requires suitable hardware and KV scaling
+factors. INT4/INT8 weights and unsupported KV dtypes require a compatible
+checkpoint or backend configuration and are disclosed in the report.
+Pipeline-parallel plans are rejected for this adapter. Each local replica is a
+separate server process. Replicas and their tensor-parallel ranks share the
+host's visible GPUs and memory, so they can contend or fail to start; an
+incremented HTTP port does not reserve the runtime's internal ports.
+
+The adapter uses the model path as the SGLang served model name and sends it
+in the OpenAI-compatible chat request. Verification requests a streaming
+response and expects a `[DONE]` marker. A server returning only a non-streaming
+response or closing before this marker is reported as an error.
+
+On POSIX systems, SGLang is started in an isolated process group so cleanup
+also terminates its child processes after startup or benchmark failure. Windows
+uses direct process termination and does not provide that group cleanup.
+A real SGLang model run has not yet been performed for this adapter; the test
+suite uses local stub servers.
+
+See the official [SGLang server arguments](https://docs.sglang.io/docs/advanced_features/server_arguments)
+for runtime-specific support.
+
 ## Reports and backend compatibility
 
 Streaming responses provide text chunks, which can contain more or less than a
@@ -79,7 +115,7 @@ reconcile, pass `--emit-telemetry --allow-itl-proxy` to label each window
 as `chunk_proxy` or `missing`. Such data cannot establish ITL SLO health
 and blocks scale-down until measured ITL is available.
 
-Both backends write `verify_report.md` and `verify_metrics.json` to `--output`.
+The supported adapters write `verify_report.md` and `verify_metrics.json` to `--output`.
 TTFT starts just before sending the HTTP request and ends at the first text
 chunk, so it includes the wait for response headers. ITL measures the gaps
 between successive text chunks in each request. A stream that ends before

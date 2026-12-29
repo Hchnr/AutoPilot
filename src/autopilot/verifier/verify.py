@@ -116,6 +116,7 @@ def run_verification(
                 args_for_port(mapping.args, port + i),
                 ready_timeout=ready_timeout,
                 label=adapter.launch_label,
+                isolate_process_group=adapter.isolate_process_group,
             )
             for i in range(plan.replicas)
         ]
@@ -134,6 +135,7 @@ def run_verification(
             requests=requests,
             concurrency=concurrency,
             replay=replay,
+            model_name=adapter.request_model(model_path),
         )
         kv_samples = [v for v in (scrape_kv_usage(u) for u in pool.base_urls) if v is not None]
         kv_usage = sum(kv_samples) / len(kv_samples) if kv_samples else None

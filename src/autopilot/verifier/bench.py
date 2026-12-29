@@ -258,6 +258,7 @@ def run_benchmark(
     timeout: float = 300.0,
     metrics_interval: float = 5.0,
     replay: list[ReplayRequest] | None = None,
+    model_name: str | None = None,
 ) -> BenchResult:
     """Fire ``requests`` streaming completions, ``concurrency`` at a time.
 
@@ -298,6 +299,8 @@ def run_benchmark(
             "max_tokens": limit,
             "stream": True,
         }
+        if model_name is not None:
+            payload["model"] = model_name
         started = time.monotonic() - start
         try:
             sample = _post_stream(url, payload, timeout)
@@ -402,6 +405,9 @@ def scrape_metrics(base_url: str, timeout: float = 5.0) -> dict[str, float] | No
     - ``requests_processing`` → in-flight requests
     - ``kv_cache_usage`` / ``kv_cache_usage_ratio`` → KV cache utilization
 
+    SGLang 0.4.6 metrics use sglang:num_queue_reqs,
+    sglang:num_running_reqs and sglang:token_usage for KV token usage.
+
     vLLM exports the same Prometheus gauges with ``{engine=...,model_name=...}``
     labels (e.g. ``vllm:num_requests_waiting{...} 0.0``); labels are stripped
     before suffix matching. Anything unknown is ignored; missing fields simply
@@ -419,6 +425,10 @@ def scrape_metrics(base_url: str, timeout: float = 5.0) -> dict[str, float] | No
         "num_requests_running": "requests_processing",
         "gpu_cache_usage_perc": "kv_cache_usage",
         "kv_cache_usage_perc": "kv_cache_usage",
+        # SGLang 0.4.6: token_usage is used KV tokens / max KV tokens.
+        "sglang:num_queue_reqs": "requests_deferred",
+        "sglang:num_running_reqs": "requests_processing",
+        "sglang:token_usage": "kv_cache_usage",
     }
     try:
         with urllib.request.urlopen(f"{base_url}/metrics", timeout=timeout) as resp:
