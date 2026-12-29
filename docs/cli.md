@@ -280,3 +280,63 @@ never discovers or infers pool membership from labels. Prefix cache counters
 count tokens and are cumulative. This one-scrape adapter cannot verify a
 window, a reset, or token-to-request equivalence, so prefix deltas, failure
 rates, and latency remain null even if similarly named metrics are exposed.
+
+
+## Analyze tenant routing observations
+
+`autopilot analyze-tenant-routing --observation observation.yaml --requests requests.jsonl`
+reports observed tenant demand, pool and endpoint attribution, and request-level
+SLO attainment bounds without contacting or changing a gateway. The observation
+file declares one common arrival interval, an observation cutoff and explicit
+per-tenant thresholds:
+
+```yaml
+window_start: '2026-12-29T12:00:00Z'
+window_end: '2026-12-29T12:01:00Z'
+observed_until: '2026-12-29T12:02:00Z'
+minimum_requests: 20
+tenants:
+  - tenant: interactive
+    ttft_limit_ms: 500
+    itl_limit_ms: 40
+    attainment_target: 0.99
+  - tenant: batch
+    ttft_limit_ms: 2000
+    itl_limit_ms: 100
+    attainment_target: 0.95
+```
+
+Supply one JSON object per request, with globally unique IDs and a `received_at`
+in `[window_start, window_end)`. Every record must represent its state at the
+same `observed_until`: terminal records require `completed_at` no later than the
+cutoff; pending records must omit it. Include every offered request in the
+selected cohort, including failed, rejected and pending requests. This is an
+input responsibility: the report cannot prove input completeness, distinguish
+sampling bias, or verify the gateway configuration. An empty file is allowed
+and produces unknown attainment for each configured tenant.
+
+```json
+{"request_id":"req-1","tenant":"interactive","received_at":"2026-12-29T12:00:02Z","completed_at":"2026-12-29T12:00:03Z","status":"success","pool":"chat","endpoint":"pod-a","ttft_ms":120,"ttft_quality":"measured","itl_p95_ms":15,"itl_quality":"measured"}
+{"request_id":"req-2","tenant":"batch","received_at":"2026-12-29T12:00:05Z","status":"pending"}
+```
+
+Status may also be `error`, `timeout`, `cancelled`, or `rejected`. Pool and
+endpoint are optional; an endpoint requires a pool. Unknown attribution is
+reported separately and may include requests never assigned a route. The
+latencies are usable for SLO evaluation only when explicitly marked
+`"measured"`; absent quality defaults to `"missing"`. `ttft_quality` also
+accepts `"first_content_proxy"`, and `itl_quality` accepts `"chunk_proxy"`;
+proxies remain unverified even when numeric values are present. A known SLO
+violation or terminal failure is a violation; otherwise missing latency and
+pending requests are inconclusive. Attainment bounds count inconclusive
+requests as failures in the lower bound and successes in the upper bound.
+A target is met or not met only when the appropriate bound establishes it and
+at least `minimum_requests` are observed; otherwise it is unknown.
+
+The optional Jain index compares *observed attainment rates*, not resource
+allocation, demand satisfaction, or priority-policy fairness. It is null if
+any configured tenant is absent, undersampled, has inconclusive requests, or
+if every attainment rate is zero. A high index can coexist with universally
+poor SLO outcomes. Different per-tenant SLOs and workload mixes affect the
+comparison. These figures are observations, not statistically validated
+inferences or weight recommendations, and no gateway policy is applied.

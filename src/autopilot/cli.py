@@ -844,6 +844,31 @@ def verify(
 
 
 
+@main.command("analyze-tenant-routing")
+@click.option("--observation", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--requests", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--output", type=click.Path(dir_okay=False))
+def analyze_tenant_routing_command(observation, requests, output):
+    """Analyze observed tenant traffic and request-level SLO fairness offline."""
+    from autopilot.analysis.tenant_routing import (
+        analyze_tenants,
+        load_observation,
+        load_tenant_requests,
+    )
+
+    try:
+        if output and Path(output).resolve() in {Path(observation).resolve(), Path(requests).resolve()}:
+            raise ValueError("output must differ from both inputs")
+        result = analyze_tenants(load_observation(observation), load_tenant_requests(requests))
+        text = json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+        if output:
+            Path(output).write_text(text, encoding="utf-8")
+        else:
+            click.echo(text, nl=False)
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
 @main.command("evaluate-goodput")
 @click.option("--requests", "request_path", required=True, type=click.Path(exists=True, dir_okay=False))
 @click.option("--slo", "slo_path", required=True, type=click.Path(exists=True, dir_okay=False))
