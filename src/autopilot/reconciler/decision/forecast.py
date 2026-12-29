@@ -97,23 +97,23 @@ def generate_forecast_candidate(ctx: DecisionContext) -> None:
         observed_replica_windows = sum(
             1 for r in telemetry if r.replicas is not None
         )
-        capacity = estimate_per_replica_capacity(
-            [
+        observations: list[CapacityObservation] = []
+        for record in telemetry:
+            replicas = plan.replicas if record.replicas is None else record.replicas
+            if replicas == 0:
+                continue
+            observations.append(
                 CapacityObservation(
-                    replicas=(
-                        r.replicas if r.replicas is not None else plan.replicas
-                    ),
-                    request_rate=r.request_rate,
-                    p95_ttft_ms=r.p95_ttft_ms,
-                    queue_depth=r.queue_depth,
+                    replicas=replicas,
+                    request_rate=record.request_rate,
+                    p95_ttft_ms=record.p95_ttft_ms,
+                    queue_depth=record.queue_depth,
                     gpu_utilization=(
-                        r.gpu_utilization if r.gpu_utilization > 0 else None
+                        record.gpu_utilization if record.gpu_utilization > 0 else None
                     ),
                 )
-                for r in telemetry
-            ],
-            ttft_slo_ms=ttft_slo,
-        )
+            )
+        capacity = estimate_per_replica_capacity(observations, ttft_slo_ms=ttft_slo)
         max_replicas = max(1, int(plan.replicas * MAX_PROPORTIONAL_SCALE_FACTOR))
         gpu_limit = _scale_up_gpu_limit(plan, constraints)
         if gpu_limit is not None:
@@ -158,15 +158,18 @@ def generate_forecast_candidate(ctx: DecisionContext) -> None:
                 else None
             ),
             "capacity_confidence": capacity.confidence,
+            "capacity_reason": capacity.reason,
             "desired_replicas": desired,
             "max_replicas": max_replicas,
             "assumed_replicas": plan.replicas,
             "replica_history_windows": observed_replica_windows,
             "telemetry_windows": len(telemetry),
+            "zero_replica_windows": len(telemetry) - len(observations),
             "capacity_used_utilization": capacity.used_utilization,
         }
         if (
-            desired is not None
+            plan.replicas > 0
+            and desired is not None
             and desired > plan.replicas
             and not forecast.used_fallback
             and not forecast_rising
@@ -176,7 +179,8 @@ def generate_forecast_candidate(ctx: DecisionContext) -> None:
                 "window and seasonal baseline (anti-oscillation guard)"
             )
         if (
-            desired is not None
+            plan.replicas > 0
+            and desired is not None
             and desired > plan.replicas
             and not forecast.used_fallback
             and forecast_rising
@@ -240,3 +244,48 @@ def generate_forecast_candidate(ctx: DecisionContext) -> None:
     ctx.forecast.direction_rising = forecast_direction_rising
     ctx.forecast.predicted_rps = forecast_predicted_rps
     ctx.forecast.latest_rps = forecast_latest_rps
+
+
+def generate_scale_from_zero_candidate(ctx: DecisionContext) -> None:
+    """Bootstrap one serving replica from current demand or a seasonal rise."""
+    latest = ctx.telemetry[-1]
+    forecast = ctx.analysis.get("forecast_sizing")
+    capacity_note = (
+        " Seasonal capacity estimates require more stable windows with serving replicas."
+        if isinstance(forecast, dict) and forecast.get("capacity_per_replica_rps") is None
+        else ""
+    )
+    if latest.request_rate > 0 or latest.queue_depth > 0:
+        reason = "current request rate or queue backlog indicates demand"
+    elif ctx.forecast.rising and ctx.forecast.predicted_rps is not None:
+        reason = (
+            f"the seasonal forecast predicts {ctx.forecast.predicted_rps:.3g} rps"
+        )
+    else:
+        ctx.analysis["zero_replica_status"] = (
+            "Serving is paused while waiting for demand." + capacity_note
+        )
+        return
+
+    limit = _scale_up_gpu_limit(ctx.plan, ctx.constraints)
+    if limit is not None and limit.replicas == 0:
+        ctx.analysis["zero_replica_status"] = (
+            f"Demand is indicated, but one replica needs {limit.gpus_per_replica} GPUs "
+            f"and the {limit.name} allows {limit.gpu_count}." + capacity_note
+        )
+        return
+
+    ctx.buffer.candidates.append(
+        ReconcileAction(
+            action="scale_replicas",
+            field="replicas",
+            from_value=0,
+            to_value=1,
+            reason=(
+                f"Restore the first replica because {reason}. "
+                "Serving resumes after the model cold start." + capacity_note
+            ),
+            confidence=FORECAST_SIZING_CONFIDENCE,
+        )
+    )
+    ctx.buffer.tag("scale_from_zero")

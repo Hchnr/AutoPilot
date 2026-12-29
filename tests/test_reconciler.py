@@ -4747,6 +4747,44 @@ class TestSeasonalForecastSizing:
         assert info["desired_replicas"] == 3
         assert [a.to_value for a in actions if a.action == "scale_replicas"] == [3]
 
+    def test_zero_replica_history_informs_demand_but_not_capacity(self, current_plan):
+        plan = current_plan.model_copy(update={"replicas": 0})
+        history = [
+            record.model_copy(update={"replicas": int(index < 5)})
+            for index, record in enumerate(self._seasonal_telemetry())
+        ]
+        analysis = analyze_telemetry(history)
+        actions = decide_actions(plan, history, analysis, forecast_period_windows=3)
+        forecast = analysis["forecast_sizing"]
+        assert forecast["capacity_per_replica_rps"] == pytest.approx(12.0)
+        assert forecast["zero_replica_windows"] == 2
+        assert forecast["telemetry_windows"] == len(history)
+        assert [(a.from_value, a.to_value) for a in actions] == [(0, 1)]
+
+    def test_seasonal_rise_can_prewarm_one_replica_under_gpu_cap(self, current_plan):
+        plan = current_plan.model_copy(update={"replicas": 0})
+        history = [
+            record.model_copy(update={"replicas": 0, "request_rate": rate})
+            for record, rate in zip(
+                self._seasonal_telemetry(), [0, 10, 0, 0, 10, 0, 0], strict=True
+            )
+        ]
+        analysis = analyze_telemetry(history)
+        actions = decide_actions(plan, history, analysis, forecast_period_windows=3)
+        assert [(a.from_value, a.to_value) for a in actions] == [(0, 1)]
+        assert "seasonal forecast predicts 10 rps" in actions[0].reason
+
+        analysis = analyze_telemetry(history)
+        actions = decide_actions(
+            plan,
+            history,
+            analysis,
+            constraints=SloConstraints(maximum_gpu_count=3),
+            forecast_period_windows=3,
+        )
+        assert actions == []
+        assert "one replica needs 4 GPUs" in analysis["zero_replica_status"]
+
     def test_forecast_scale_up_is_damped_to_part_of_the_gap(self, current_plan):
         plan = current_plan.model_copy(update={"replicas": 1})
         telemetry = [

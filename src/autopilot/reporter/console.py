@@ -693,4 +693,7 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         _echo_pending_latency_notes(summary),
         _echo_pending_low_util_note(summary),
     )
-    return any(checks)
+    zero_replica_status = summary.get("zero_replica_status")
+    if zero_replica_status:
+        click.echo(f"⚠️ Zero serving replicas. {zero_replica_status}")
+    return bool(zero_replica_status) or any(checks)

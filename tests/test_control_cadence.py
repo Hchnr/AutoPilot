@@ -223,6 +223,58 @@ def test_reconcile_records_opt_in_forecast_period(tmp_path: Path) -> None:
     assert "forecast_sizing" in result.analysis_summary
 
 
+@pytest.mark.parametrize("record_replica_count", [True, False])
+def test_reconcile_scaled_to_zero_with_seasonal_forecast(
+    tmp_path: Path, record_replica_count: bool
+) -> None:
+    plan_path = tmp_path / "plan.yaml"
+    plan = _plan().model_copy(update={"replicas": 0})
+    snapshot = {"objective": {}, "constraints": {"minimum_replicas": 0}}
+    plan_path.write_text(
+        yaml.safe_dump({**plan.model_dump(), "slo_snapshot": snapshot}),
+        encoding="utf-8",
+    )
+    telemetry_path = _write_telemetry(tmp_path, window_seconds=60)
+    records = [json.loads(line) for line in telemetry_path.read_text().splitlines()]
+    for record in records:
+        record.pop("replicas")
+        if record_replica_count:
+            record["replicas"] = 0
+        record.update({"request_rate": 0, "queue_depth": 0, "gpu_utilization": 0})
+    telemetry_path.write_text("\n".join(map(json.dumps, records)), encoding="utf-8")
+
+    idle_output = tmp_path / "idle"
+    idle = reconcile_workflow(
+        str(plan_path),
+        str(telemetry_path),
+        str(idle_output),
+        window_seconds=60,
+        forecast_period_windows=2,
+    )
+    assert idle.actions == []
+    forecast = idle.analysis_summary["forecast_sizing"]
+    assert forecast["zero_replica_windows"] == len(records)
+    assert forecast["capacity_reason"] == "no capacity observations"
+    report = (idle_output / "decision_log.md").read_text(encoding="utf-8")
+    assert "Serving is paused while waiting for demand" in report
+    metrics = (idle_output / "metrics.txt").read_text(encoding="utf-8")
+    assert 'autopilot_signal_active{signal="zero_replica_status"} 1' in metrics
+
+    records[-1]["queue_depth"] = 3
+    telemetry_path.write_text("\n".join(map(json.dumps, records)), encoding="utf-8")
+    busy = reconcile_workflow(
+        str(plan_path),
+        str(telemetry_path),
+        str(tmp_path / "busy"),
+        window_seconds=60,
+        forecast_period_windows=2,
+    )
+    assert [(a.action, a.from_value, a.to_value) for a in busy.actions] == [
+        ("scale_replicas", 0, 1)
+    ]
+    assert "cold start" in busy.actions[0].reason
+
+
 def test_reconcile_rejects_invalid_cost_settings_before_io(tmp_path: Path) -> None:
     missing_plan = str(tmp_path / "missing-plan.json")
     missing_telemetry = str(tmp_path / "missing-telemetry.json")

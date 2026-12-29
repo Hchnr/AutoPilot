@@ -18,7 +18,7 @@ from autopilot.models import ReconcileAction
 
 # Analysis signal keys written into ``autopilot_signal_active`` (single source
 # of truth, for test comparison). Numeric pending_* keys are active when
-# "> 0"; booleans/dicts are active when truthy.
+# "> 0"; other disclosure values are active when truthy.
 SIGNAL_KEYS: tuple[str, ...] = (
     "kv_high_unactionable",
     "kv_dtype_quality_blocked",
@@ -38,6 +38,7 @@ SIGNAL_KEYS: tuple[str, ...] = (
     "unaddressed_ttft_violations",
     "unaddressed_itl_violations",
     "predictive_scale_up_blocked",
+    "zero_replica_status",
 )
 
 
