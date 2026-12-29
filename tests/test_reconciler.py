@@ -163,7 +163,7 @@ class TestReconciler:
 
     def test_sustained_low_util_scales_down(self, current_plan):
         """Sustained low utilization triggers scale-down."""
-        telemetry = _make_telemetry(count=6, gpu_util=0.15)
+        telemetry = _make_telemetry(count=6, gpu_util=0.15, kv_util=0.40)
         analysis = analyze_telemetry(telemetry)
         actions = decide_actions(current_plan, telemetry, analysis)
         scale_downs = [
@@ -177,7 +177,7 @@ class TestReconciler:
         """A low-utilization streak from before a scale-up must not immediately
         undo the scale-up; fresh post-scale-up windows are required."""
         plan = current_plan.model_copy(update={"replicas": 4})
-        telemetry = _make_telemetry(count=5, gpu_util=0.15)
+        telemetry = _make_telemetry(count=5, gpu_util=0.15, kv_util=0.40)
         for index in range(4):
             telemetry[index] = telemetry[index].model_copy(update={"replicas": 2})
         telemetry[4] = telemetry[4].model_copy(update={"replicas": 4})
@@ -214,7 +214,7 @@ class TestReconciler:
         """Scale-down damping caps a multi-replica reclaim to part of the gap
         while single-replica steps remain unchanged."""
         plan = current_plan.model_copy(update={"replicas": 4})
-        telemetry = _make_telemetry(count=5, gpu_util=0.05)
+        telemetry = _make_telemetry(count=5, gpu_util=0.05, kv_util=0.40)
         for record in telemetry:
             record.queue_depth = 5
         analysis = analyze_telemetry(telemetry)
@@ -232,9 +232,56 @@ class TestReconciler:
         assert damped["target_replicas"] == 2
         assert damped["damping_factor"] == 0.5
 
+    @pytest.mark.parametrize(
+        ("kv_util", "damping", "expected_target", "blocked_projection"),
+        [
+            (0.80, 1.0, None, 1.60),
+            (0.80, 0.5, None, 3.2 / 3),
+            (0.60, 1.0, 3, None),
+            (0.45, 1.0, 2, None),
+        ],
+    )
+    def test_scale_down_projects_kv_and_headroom_at_target(
+        self, current_plan, kv_util, damping, expected_target, blocked_projection
+    ):
+        plan = current_plan.model_copy(
+            update={"replicas": 4, "estimated_capacity_headroom": 0.60}
+        )
+        constraints = SloConstraints(minimum_capacity_headroom=0.40)
+        telemetry = _make_telemetry(count=5, gpu_util=0.10, kv_util=kv_util)
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(
+            plan,
+            telemetry,
+            analysis,
+            constraints=constraints,
+            scale_down_damping_factor=damping,
+        )
+        if expected_target is None:
+            assert actions == []
+            blocked = analysis["low_util_blocked_by_kv"]
+            attempted = 2 if damping == 1.0 else 3
+            assert blocked["target_replicas"] == attempted
+            assert blocked["projected_kv"] == pytest.approx(blocked_projection)
+            report = generate_reconcile_report(
+                ReconcileResult(actions=actions, analysis_summary=analysis)
+            )
+            assert f"Dropping from 4 to {attempted} replica(s)" in report
+            return
+
+        assert len(actions) == 1
+        assert actions[0].to_value == expected_target
+        if expected_target == 3:
+            assert "retained 3 replicas" in actions[0].reason
+            assert "scale_down_capacity_shortfall" not in analysis
+        else:
+            shortfall = analysis["scale_down_capacity_shortfall"]
+            assert shortfall["target_replicas"] == 2
+            assert shortfall["projected_headroom"] == pytest.approx(0.20)
+
     def test_scale_down_damping_factor_is_configurable(self, current_plan):
         plan = current_plan.model_copy(update={"replicas": 4})
-        telemetry = _make_telemetry(count=5, gpu_util=0.05)
+        telemetry = _make_telemetry(count=5, gpu_util=0.05, kv_util=0.20)
         for record in telemetry:
             record.queue_depth = 5
 
@@ -296,7 +343,7 @@ class TestReconciler:
                 p95_ttft_ms=300,
                 p95_itl_ms=30,
                 gpu_utilization=0.30,
-                kv_cache_utilization=0.5,
+                kv_cache_utilization=0.4,
                 error_rate=0.001,
             )
             for i in range(5)
@@ -496,7 +543,7 @@ class TestReconciler:
 
     def test_five_windows_low_util_triggers_scale_down(self, current_plan):
         """Exactly 5 windows of low utilization trigger scale-down."""
-        telemetry = _make_telemetry(count=5, gpu_util=0.15)
+        telemetry = _make_telemetry(count=5, gpu_util=0.15, kv_util=0.40)
         analysis = analyze_telemetry(telemetry)
         actions = decide_actions(current_plan, telemetry, analysis)
         scale_downs = [
@@ -2052,7 +2099,7 @@ class TestErrorRateHealth:
         """minimum_replicas=3 must keep replicas at 3: values above the current
         count simply mean scale-down never fires below that floor."""
         plan = _build_plan("bf16", "auto").model_copy(update={"replicas": 4})
-        telemetry = _make_telemetry(count=6, gpu_util=0.10)
+        telemetry = _make_telemetry(count=6, gpu_util=0.10, kv_util=0.40)
         analysis = analyze_telemetry(telemetry)
         constraints = SloConstraints(p95_ttft_ms=800, p95_itl_ms=45, minimum_replicas=3)
         actions = decide_actions(plan, telemetry, analysis, constraints=constraints)
@@ -2061,7 +2108,7 @@ class TestErrorRateHealth:
         assert scale_downs[0].to_value == 3
 
     def test_scale_to_zero_skips_headroom_projection(self):
-        """The headroom projection divides by replicas-1: at 1->0 it is
+        """The headroom projection divides by the target: at 1->0 it is
         meaningless (serving stops) and must not emit a shortfall record."""
         plan = _build_plan("bf16", "auto").model_copy(update={"replicas": 1})
         telemetry = _make_telemetry(count=6, gpu_util=0.10)
@@ -2493,11 +2540,11 @@ class TestErrorRateHealth:
         writing "GPU utilization below 25%" -- self-contradictory with the
         displayed 25%, and triggered a 2->1 replica scale-down.
         """
-        edge = _make_telemetry(count=6, gpu_util=0.24999999999999997)
+        edge = _make_telemetry(count=6, gpu_util=0.24999999999999997, kv_util=0.4)
         actions = decide_actions(current_plan, edge, analyze_telemetry(edge))
         assert actions == []
         # contrast: clearly below 25% must still scale down
-        ctrl = _make_telemetry(count=6, gpu_util=0.24)
+        ctrl = _make_telemetry(count=6, gpu_util=0.24, kv_util=0.4)
         ctrl_actions = decide_actions(current_plan, ctrl, analyze_telemetry(ctrl))
         assert [action.action for action in ctrl_actions] == ["scale_replicas"]
         assert ctrl_actions[0].to_value == current_plan.replicas - 1
@@ -2707,10 +2754,9 @@ class TestErrorRateHealth:
         assert blocked["projected_kv"] > 0.90
 
     def test_scale_down_allowed_when_kv_has_headroom(self):
-        """Contrast: with KV headroom, low utilization still scales down; the
-        suppression only targets high KV."""
+        """Low utilization still scales down if the target has KV headroom."""
         plan = _build_plan("int4", "int4")
-        telemetry = _make_telemetry(count=6, kv_util=0.50, gpu_util=0.15)
+        telemetry = _make_telemetry(count=6, kv_util=0.45, gpu_util=0.15)
         analysis = analyze_telemetry(telemetry)
         actions = decide_actions(plan, telemetry, analysis)
         assert len(actions) == 1
@@ -2918,7 +2964,7 @@ class TestProportionalScaling:
         plan = _build_plan("bf16", "auto").model_copy(
             update={"replicas": 4, "gpu_pool_capacity": 64}
         )
-        telemetry = _make_telemetry(count=6, gpu_util=0.05)
+        telemetry = _make_telemetry(count=6, gpu_util=0.05, kv_util=0.40)
         analysis = analyze_telemetry(telemetry)
         actions = decide_actions(plan, telemetry, analysis)
         assert len(actions) == 1
@@ -3543,7 +3589,7 @@ class TestPredictiveScaleUp:
     def test_low_util_multi_replica_still_scales_down(self, current_plan):
         """Contrast: with replicas > 1, low utilization still produces a
         scale-down action, no flag."""
-        telemetry = _make_telemetry(count=5, gpu_util=0.10)
+        telemetry = _make_telemetry(count=5, gpu_util=0.10, kv_util=0.40)
         analysis = analyze_telemetry(telemetry)
         actions = decide_actions(current_plan, telemetry, analysis)
         assert len(actions) == 1

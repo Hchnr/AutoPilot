@@ -446,23 +446,21 @@ def _echo_low_util_kv_blocked_note(summary: dict) -> bool:
     noticed = False
     blocked = summary.get("low_util_blocked_by_kv")
     if blocked:
-        # Cost and capacity signals conflict: scale-down amplifies the
-        # single-replica KV usage to 184%, executing it OOMs immediately.
+        replicas = blocked.get("replicas", 0)
         if blocked.get("projected_kv") is None:
             click.echo(
                 f"⚠️ GPU utilization has been low for {blocked.get('windows', 0)} consecutive windows, but KV cache has reached "
                 f"{format_percent(blocked.get('latest_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)} (mean "
                 f"{format_percent(blocked.get('avg_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)}): "
-                "the deployment is at a single replica, so the only remaining step is scaling to 0 — that stops serving "
-                "entirely rather than relieving KV pressure. Resolve the memory pressure first."
+                "scaling to 0 stops serving entirely. Resolve the memory pressure first."
             )
         else:
             click.echo(
                 f"⚠️ GPU utilization has been low for {blocked.get('windows', 0)} consecutive windows, but KV cache has reached "
                 f"{format_percent(blocked.get('latest_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)} (mean "
                 f"{format_percent(blocked.get('avg_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)}): "
-                f"scaling down from {blocked.get('replicas', 0)} to "
-                f"{max(blocked.get('replicas', 0) - 1, 1)} replica(s) would put about "
+                f"scaling down from {replicas} to "
+                f"{blocked.get('target_replicas', max(replicas - 1, 1))} replica(s) would put about "
                 f"{format_percent(blocked.get('projected_kv', 0))} of the KV budget on a single replica, so no scale-down this cycle. "
                 "Lower max_num_seqs or move to a larger-memory pool first."
             )
