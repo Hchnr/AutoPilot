@@ -62,3 +62,22 @@ Rollback checks that the plan is still at a revision recorded by the operation. 
 ## Verify
 
 Use `autopilot verify` to launch a local llama.cpp or vLLM server from a deployment plan and measure time to first token (TTFT) and inter-token latency (ITL). See [local verification](local-verification.md) for prerequisites, commands, telemetry export, and the measured closed-loop experiments.
+
+## Request-Level SLO Goodput
+
+Run the evaluate-goodput command with --requests outcomes.jsonl and --slo
+slo.yaml to evaluate measured request outcomes. Each JSONL record has a
+status of success, error, timeout, cancelled, or rejected, an optional group,
+and measured ttft_ms, itl_p95_ms, and e2e_ms. The command compares each
+successful request against the TTFT and per-request ITL thresholds in the SLO.
+Provide --e2e-limit-ms to evaluate a per-request E2E threshold. This threshold
+is separate from the SLO's advisory population P99 estimate.
+
+Every submitted request contributes to the denominator. Failed, timed-out,
+cancelled, rejected, and known out-of-budget requests are violations. A
+successful request with a missing required measurement is inconclusive. The
+report gives lower and upper attainment bounds overall and for every group.
+--duration-seconds adds satisfied requests per second, and --hourly-cost
+with duration estimates cost per 1,000 satisfied requests. Choose an observation
+duration that includes the offered requests, and provide measured per-request
+ITL values with a known token-timing basis.

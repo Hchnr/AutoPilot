@@ -635,5 +635,38 @@ def verify(
 
 
 
+@main.command("evaluate-goodput")
+@click.option("--requests", "request_path", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--slo", "slo_path", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--e2e-limit-ms", type=click.FloatRange(min=0, min_open=True))
+@click.option("--duration-seconds", type=click.FloatRange(min=0, min_open=True))
+@click.option("--hourly-cost", type=click.FloatRange(min=0))
+@click.option("--output", type=click.Path(dir_okay=False))
+def evaluate_goodput_command(request_path, slo_path, e2e_limit_ms, duration_seconds, hourly_cost, output):
+    """Evaluate request-level SLO goodput from measured outcomes."""
+    import json
+    from pathlib import Path
+
+    from autopilot.analysis.goodput import evaluate_goodput, load_request_outcomes
+
+    try:
+        slo_config = load_slo(slo_path)
+        report = evaluate_goodput(
+            load_request_outcomes(request_path),
+            ttft_limit_ms=slo_config.constraints.p95_ttft_ms,
+            itl_limit_ms=slo_config.constraints.p95_itl_ms,
+            e2e_limit_ms=e2e_limit_ms,
+            duration_seconds=duration_seconds,
+            hourly_cost=hourly_cost,
+        )
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    text = json.dumps(report, indent=2, allow_nan=False) + "\n"
+    if output:
+        Path(output).write_text(text, encoding="utf-8")
+    else:
+        click.echo(text, nl=False)
+
+
 if __name__ == "__main__":
     main()
