@@ -316,53 +316,49 @@ class TestPlanReporter:
         assert "max num seqs" in section
 
     def test_oversized_context_is_disclosed(self):
-        """Regression: when the P99 context exceeds max_model_len it used to be truncated silently.
-
-        The candidate generator caps the KV cache context at min(P99 input +
-        P99 output, max_model_len), silently dropping anything beyond the
-        window: those requests cannot complete a full pass in the backend
-        (truncated or rejected), yet the report carried neither a warning nor
-        the "only holds for traffic that fits" qualifier, so operators read the
-        capacity/latency figures as covering all traffic.
-        """
+        """Show the observed share, even if the joint P99 fits the window."""
         short_ctx = _model().model_copy(update={"max_model_len": 4096})
-        result = PlanResult(recommended=_plan(), alternatives=[], memory_details={})
-        report = generate_plan_report(
-            result, _workload(), _slo(), short_ctx, _backends()
+        workload = _workload().model_copy(
+            update={
+                "total_requests": 500,
+                "context_tokens_p99": 3900,
+                "context_window_tokens": 4096,
+                "over_context_window_requests": 1,
+            }
         )
-        assert "exceeds the model context window" in report
-        # _workload(): P99 input 5000 + P99 output 800 = 5800 > 4096
-        assert "P99 input + P99 output = 5800 tokens > max_model_len = 4096" in report
+        result = PlanResult(recommended=_plan(), alternatives=[], memory_details={})
+        report = generate_plan_report(result, workload, _slo(), short_ctx, _backends())
+        assert "1/500 requests (0.2%) exceed the model context window" in report
+        assert "Total tokens per request: P99=3900" in report
 
-    def test_oversized_context_boundary_keeps_precision(self):
-        """Regression: when the context exceeds the window by only 0.01 token, the warning must not read as two equal numbers.
-
-        Percentile linear interpolation produces decimals (e.g. P99 input
-        4095.01 + output 1 = 4096.01); the old report printed them via :.0f as
-        "4096 tokens > max_model_len = 4096", which does not look like a
-        violation at all.
-        """
+    def test_oversized_context_share_keeps_precision(self):
+        """A small nonzero measured share must remain visible."""
         ctx_model = _model().model_copy(update={"max_model_len": 4096})
         workload = _workload().model_copy(
-            update={"input_tokens_p99": 4095.01, "output_tokens_p99": 1.0}
+            update={
+                "total_requests": 1_000_000,
+                "context_window_tokens": 4096,
+                "over_context_window_requests": 1,
+            }
         )
         result = PlanResult(recommended=_plan(), alternatives=[], memory_details={})
         report = generate_plan_report(
             result, workload, _slo(), ctx_model, _backends()
         )
-        assert "P99 input + P99 output = 4096.01 tokens > max_model_len = 4096" in report
-        assert "P99 input + P99 output = 4096 tokens > max_model_len = 4096" not in report
+        assert "1/1000000 requests (0.0001%) exceed the model context window" in report
 
-    def test_normal_context_has_no_oversize_warning(self):
-        """Control: traffic that fits must not trigger the warning (noise control)."""
-        report = self._render(_plan())
-        assert "exceeds the model context window" not in report
+    def test_legacy_workload_does_not_infer_oversize_warning(self):
+        """Old summaries lack paired samples to count oversized requests."""
+        short_ctx = _model().model_copy(update={"max_model_len": 4096})
+        result = PlanResult(recommended=_plan(), alternatives=[], memory_details={})
+        report = generate_plan_report(result, _workload(), _slo(), short_ctx, _backends())
+        assert "exceed the model context window" not in report
 
     def test_kv_sizing_context_disclosed_with_long_context_risk(self):
         """Regression: peak memory was estimated on the P99 context only, yet the report presented it as worst-case.
 
-        KV cache takes min(P99 input + P99 output, max_model_len) (here 5800, not
-        32768), but the model accepts requests up to 32k. The old report only
+        The plan reserves 5800 tokens per sequence, but the model accepts requests
+        up to 32k. The old report only
         gave "bytes per token" and "peak memory X GB, headroom Y%", so readers
         treated the headroom as a worst-case bound — in reality a few
         long-context requests exhaust it. The sizing basis and the risk

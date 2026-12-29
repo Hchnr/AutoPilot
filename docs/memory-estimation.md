@@ -54,11 +54,11 @@ Total KV cache:
 kv_total = kv_per_token × max_num_seqs × context_length
 ```
 
-where `context_length` is set to `min(input_p99 + output_p99, max_model_len)`.
+Calculate `input_tokens + output_tokens` for each request. Use the 99th percentile of those totals, rounded up and capped at `max_model_len`, as `context_length`.
 
-The other consequence of taking the `min` must also be stated: when `input_p99 + output_p99 > max_model_len`, over-window requests are truncated or rejected outright by the backend, so the plan's latency / throughput / memory conclusions only hold for the portion of traffic that "fits". Both the plan report and the `plan` terminal summary call this out (`P99 input + P99 output = 5000 tokens already exceeds max_model_len=4096 …`; numbers keep necessary decimal places — 4096.01 must not be rounded to 4096, hiding the over-window). This is more fundamental than any SLO violation: SLO violations mean slow; this one means requests never complete.
+The plan report and terminal summary count requests whose total strictly exceeds `max_model_len` and show their share of the trace. A trace can contain oversized requests even when its P99 fits. Depending on the runtime, those requests may be truncated or rejected.
 
-> This `context_length` defines what the "peak memory" actually is: it is the **peak under observed load**, not a worst-case upper bound. Under requests near `max_model_len`, the same plan's per-sequence KV would be several times the assumed value. Therefore plans record `kv_sizing_context_tokens`; the plan report writes this number in `## Memory Estimation` and explicitly warns "memory headroom is not a worst-case upper bound" whenever it is smaller than the window length, with `## Unverified Assumptions` stating the same basis. Giving only "bytes per token" and "peak 56.5 GB, headroom 29%" while omitting the context length amounts to presenting a typical value as an upper bound. The `plan` terminal summary likewise prints "memory headroom 77.8% is not a worst-case upper bound: it is computed at 5465 tokens per sequence… about 6.0× the assumed value… a few concurrent long-context requests can exhaust the headroom and OOM" — this one must not live only in the report, because what the planning side hides is precisely the reconciler's top-priority signal (OOM directly triggers concurrency reduction).
+The plan records this basis in `kv_sizing_context_tokens`. The peak-memory figure assumes that context length for every concurrent sequence. For example, a request near the 32768-token window in scenario 1 holds about 6.12× the KV of the assumed 5357-token sequence. The terminal and report show this factor when the assumed length is below the model window, because a few concurrent long requests can exhaust the estimated memory headroom.
 
 Example: Qwen3-32B, TP=4, bf16 KV, 64 concurrency × 7000 context
 ```

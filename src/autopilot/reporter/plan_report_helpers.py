@@ -38,6 +38,20 @@ def _exceeds_p99_budget(value: float, budget: float) -> bool:
     return not math.isclose(value, budget, rel_tol=1e-12, abs_tol=1e-9)
 
 
+def context_window_warning(
+    oversized: int | None, total: int, window: int | None
+) -> str | None:
+    """Report observed oversized requests when the trace was checked."""
+    if not oversized or not total or window is None:
+        return None
+    share = format_percent(oversized / total, reference=0)
+    return (
+        f"{oversized}/{total} requests ({share}) exceed the model context window "
+        f"(max_model_len={window}), based on total tokens per request. The backend "
+        "may truncate or reject these requests. Check serving behavior before rollout."
+    )
+
+
 def scale_out_allowance(plan: DeploymentPlan, slo: SloConfig) -> tuple[int, str]:
     """Compute how many more replicas this plan can still add ("allowance") and who determines it.
 

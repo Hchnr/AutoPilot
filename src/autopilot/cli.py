@@ -23,6 +23,7 @@ from autopilot.reporter.console import (  # noqa: F401
     _has_unresolved_non_error_signal,
     _inherited_threshold_note,
 )
+from autopilot.reporter.plan_report_helpers import context_window_warning
 from autopilot.reporter.plan_reporter import (
     assumed_constraints,
     scale_out_allowance,
@@ -166,31 +167,14 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
             f"{workload.get('peak_rps', 0):.0f} req/s, not a measured value; the recommended replica count and capacity "
             "may therefore be overstated; re-check with traffic spanning enough time before purchasing"
         )
-    # Candidates take the KV context length as min(P99 input + P99 output, max_model_len): requests
-    # beyond the window are truncated or rejected outright in the backend, so the plan's
-    # latency/throughput/memory only hold for the traffic that fits. The report carries this ⚠️,
-    # but the terminal summary printed score and confidence as before, reading as if
-    # "the plan can only serve half the traffic" did not exist — it is more fundamental
-    # than any SLO miss.
     model_spec = load_model_spec(model)
-    p99_context = float(workload.get("input_tokens_p99") or 0.0) + float(
-        workload.get("output_tokens_p99") or 0.0
+    context_warning = context_window_warning(
+        workload.get("over_context_window_requests"),
+        workload.get("total_requests", 0),
+        workload.get("context_window_tokens"),
     )
-    if p99_context > model_spec.max_model_len:
-        click.echo(
-            f"⚠️ This trace's P99 input + P99 output = {format_number(p99_context)} tokens already exceeds "
-            f"max_model_len={model_spec.max_model_len}: requests beyond the window are truncated or "
-            "rejected outright in the backend, so the recommended latency / throughput / memory only hold "
-            "for the traffic that fits (KV is capped at max_model_len); measure the share of oversized requests or raise max_model_len before rollout"
-        )
-    # Memory headroom is computed on the context capped at "P99 input + P99
-    # output", not a worst-case upper bound: example scenario_1's 5465
-    # tokens/sequence against max_model_len 32768 means a request near the window
-    # holds ~6x the assumed KV per sequence. The terminal prints neither the
-    # headroom nor this basis; seeing only score and confidence, readers assume
-    # "a 78% headroom is safe", but a few concurrent long-context requests are
-    # enough to exhaust it and OOM — reconcile treats OOM as the top-priority
-    # signal, while planning hides it.
+    if context_warning:
+        click.echo(f"⚠️ {context_warning}")
     sizing_context = rec.kv_sizing_context_tokens
     if sizing_context is not None and sizing_context < model_spec.max_model_len:
         kv_ratio = model_spec.max_model_len / sizing_context

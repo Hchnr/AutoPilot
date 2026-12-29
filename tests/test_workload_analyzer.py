@@ -59,6 +59,16 @@ class TestWorkloadAnalyzer:
         assert result.output_tokens_p50 > 0
         assert result.output_tokens_p90 >= result.output_tokens_p50
 
+    def test_context_analyzes_paired_lengths_and_inclusive_window(self):
+        records = [
+            TrafficRecord(timestamp_ms=i * 1_000, input_tokens=p, output_tokens=q)
+            for i, (p, q) in enumerate([(3000, 1096), (1096, 3000), (4097, 0)])
+        ]
+        summary = analyze_workload(records, context_window_tokens=4096)
+        assert summary.context_tokens_p99 == pytest.approx(4096.98)
+        assert summary.over_context_window_requests == 1
+        assert analyze_workload(records).over_context_window_requests is None
+
     def test_rps_calculation(self):
         """Verify RPS computation."""
         records = _make_records(200)

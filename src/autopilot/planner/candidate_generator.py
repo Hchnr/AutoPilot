@@ -294,6 +294,15 @@ def generate_candidates(
     candidates = []
     constraints = slo.constraints
     warned_unknown_arch: set[tuple[str, str]] = set()
+    if workload.context_tokens_p99 is None:
+        # Legacy summaries have only the two marginal percentiles.
+        context_len = int(
+            min(
+                workload.input_tokens_p99 + workload.output_tokens_p99, model.max_model_len
+            )
+        )
+    else:
+        context_len = math.ceil(min(workload.context_tokens_p99, model.max_model_len))
 
     for pool in cluster.gpu_pools:
         for backend_name, backend in backends.backends.items():
@@ -383,15 +392,6 @@ def generate_candidates(
                                 if diagnostics is not None:
                                     diagnostics.skipped_quality += 1
                                 continue
-
-                            # Decide the context length (P99 input + output)
-                            context_len = int(
-                                min(
-                                    workload.input_tokens_p99
-                                    + workload.output_tokens_p99,
-                                    model.max_model_len,
-                                )
-                            )
 
                             # When all traffic tokens are zero (or 99%+ of
                             # request tokens are 0 so the P99 degenerates to 0),

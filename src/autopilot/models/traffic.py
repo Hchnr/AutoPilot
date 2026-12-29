@@ -46,6 +46,10 @@ class WorkloadSummary(BaseModel):
     output_tokens_p50: float
     output_tokens_p90: float
     output_tokens_p99: float
+    # Unknown for summaries produced before per-request totals were recorded.
+    context_tokens_p99: float | None = None
+    context_window_tokens: int | None = None
+    over_context_window_requests: int | None = None
 
     # Request rates
     avg_rps: float

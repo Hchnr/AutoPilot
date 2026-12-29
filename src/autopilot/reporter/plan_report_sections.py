@@ -15,6 +15,7 @@ from autopilot.reporter.plan_report_helpers import (
     _describe_tradeoff,
     _exceeds_p99_budget,
     _format_formula_operand,
+    context_window_warning,
     scale_out_allowance,
 )
 
@@ -33,6 +34,10 @@ def _render_workload_summary(lines, result, workload, slo, model, backends, clus
         f"P90={format_number(workload.output_tokens_p90)}, "
         f"P99={format_number(workload.output_tokens_p99)}"
     )
+    if workload.context_tokens_p99 is not None:
+        lines.append(
+            f"- Total tokens per request: P99={format_number(workload.context_tokens_p99)}"
+        )
     lines.append(
         f"- Average RPS: {format_rate(workload.avg_rps)}, "
         f"Peak RPS: {format_rate(workload.peak_rps)}"
@@ -55,22 +60,13 @@ def _render_workload_summary(lines, result, workload, slo, model, backends, clus
             "with real per-request timestamps covering at least a few minutes before "
             "acting on this plan."
         )
-    # The candidate generator caps the KV cache context at min(P99 input + P99
-    # output, max_model_len), silently dropping anything beyond the context
-    # window: those requests cannot complete a full pass in the backend (they
-    # are truncated or rejected), so the plan's latency/throughput only hold for
-    # the traffic that fits — this must be stated.
-    p99_context = workload.input_tokens_p99 + workload.output_tokens_p99
-    if p99_context > model.max_model_len:
-        lines.append(
-            "- ⚠️ **Part of the trace exceeds the model context window**: P99 input + "
-            f"P99 output = {format_number(p99_context)} tokens > max_model_len = "
-            f"{model.max_model_len}. Requests longer than the window cannot be served in "
-            "one pass (the backend truncates or rejects them), so the latency, throughput "
-            "and KV-cache sizing below only describe the requests that fit — the KV "
-            "estimate assumes the context is capped at max_model_len. Measure the share of "
-            "oversized requests (or raise max_model_len) before acting on this plan"
-        )
+    context_warning = context_window_warning(
+        workload.over_context_window_requests,
+        workload.total_requests,
+        workload.context_window_tokens,
+    )
+    if context_warning:
+        lines.append(f"- ⚠️ {context_warning}")
     lines.append(f"- Burst ratio: {workload.burst_ratio:.2f}")
     lines.append(f"- Prefix reuse rate: {workload.prefix_reuse_rate:.2%}")
     lines.append(
@@ -223,9 +219,14 @@ def _render_memory_estimation(lines, result, workload, slo, model, backends, clu
     # bound, though a few long-context requests can exhaust the headroom (see
     # the explicit warning below).
     if plan.kv_sizing_context_tokens is not None:
+        sizing_basis = (
+            "P99 of total tokens per request, rounded up"
+            if workload.context_tokens_p99 is not None
+            else "legacy sum of input P99 and output P99"
+        )
         lines.append(
             f"- KV cache sizing context: {plan.kv_sizing_context_tokens} tokens per "
-            "sequence (P99 input+output of the trace, capped at "
+            f"sequence ({sizing_basis}, capped at "
             f"max_model_len={model.max_model_len})"
         )
         if plan.kv_sizing_context_tokens < model.max_model_len:
