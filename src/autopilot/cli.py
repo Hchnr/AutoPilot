@@ -763,5 +763,37 @@ def evaluate_goodput_command(request_path, slo_path, e2e_limit_ms, duration_seco
         click.echo(text, nl=False)
 
 
+
+@main.command("forecast-backtest")
+@click.option("--telemetry", "telemetry_path", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--period-windows", required=True, type=click.IntRange(min=2))
+@click.option("--window-seconds", default=300, show_default=True, type=click.IntRange(min=1))
+@click.option("--horizon-windows", default=1, show_default=True, type=click.IntRange(min=1))
+@click.option("--train-windows", type=click.IntRange(min=1))
+@click.option("--output", type=click.Path(dir_okay=False))
+def forecast_backtest_command(telemetry_path, period_windows, window_seconds, horizon_windows, train_windows, output):
+    """Evaluate the seasonal forecast against subsequent telemetry windows."""
+    import json
+    from pathlib import Path
+
+    from autopilot.analyzer.forecast_backtest import backtest_forecast
+    from autopilot.loader import load_telemetry
+
+    try:
+        result = backtest_forecast(
+            load_telemetry(telemetry_path), period_windows=period_windows,
+            window_seconds=window_seconds, horizon_windows=horizon_windows,
+            train_windows=train_windows,
+        )
+        text = json.dumps(result, indent=2, allow_nan=False) + "\n"
+        if output:
+            Path(output).write_text(text, encoding="utf-8")
+        else:
+            click.echo(text, nl=False)
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+
 if __name__ == "__main__":
     main()

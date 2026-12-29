@@ -120,3 +120,18 @@ capacity unknown and the branch inactive), and automatic horizon inference
 needs the plan's input-only `startup_delay_seconds` hint or an explicit
 `--forecast-horizon-windows` (the default stays at one window). See the
 [benchmark results and reproduction commands](benchmark.md#periodic-trace-with-seasonal-forecasting).
+
+## Walk-forward forecast evaluation
+
+Run the forecast-backtest command with --telemetry, --period-windows and the
+matching --window-seconds to evaluate the current seasonal predictor. The
+command trains on at least two complete periods, then predicts each held-out
+window from earlier observations. --horizon-windows and --train-windows set
+the lookahead and initial training size.
+
+The JSON output contains observed, predicted and last-observation baseline
+rates for each target window, MAE, RMSE, underforecast counts, fallback count,
+and first/second-half error summaries. Each later prediction uses all prior
+windows. Gaps and duplicate windows are rejected rather than filled with
+synthetic traffic. A small backtest can help detect a poor period but does not
+establish future prediction accuracy.
