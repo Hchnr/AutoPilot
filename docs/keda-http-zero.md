@@ -3,7 +3,8 @@
 `keda-http-render` generates a KEDA HTTP Add-on 0.16 `InterceptorRoute` and
 a KEDA `ScaledObject` for one Kubernetes Deployment. It reads the AutoPilot
 plan and validates the requested maximum against its GPU budget and pool
-capacity. The command writes YAML; it does not create or modify cluster
+capacity. The plan must explicitly declare `minimum_replicas: 0` in its SLO
+snapshot. The command writes YAML; it does not create or modify cluster
 resources.
 
 KEDA, the HTTP Add-on, a Deployment and its Service must already exist.

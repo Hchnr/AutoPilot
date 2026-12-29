@@ -105,10 +105,10 @@ def render_zero_path(
         constraints = SloConfig.model_validate(snapshot).constraints if snapshot is not None else None
     except ValidationError as exc:
         raise KedaHttpError(f"invalid plan SLO snapshot: {exc}") from exc
-    if constraints is not None and constraints.minimum_replicas not in (None, 0):
+    if constraints is None or constraints.minimum_replicas != 0:
         raise KedaHttpError(
-            f"the plan declares minimum_replicas={constraints.minimum_replicas}; "
-            "a zero-replica KEDA configuration conflicts with it"
+            "the plan must explicitly declare minimum_replicas=0 in its SLO snapshot "
+            "to render a scale-to-zero configuration"
         )
     limit = _scale_up_gpu_limit(plan, constraints)
     if limit is not None and max_replicas > limit.replicas:

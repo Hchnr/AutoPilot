@@ -9,6 +9,14 @@ from autopilot.integrations.keda_http import KedaHttpError, render_zero_path
 from tests.test_kubernetes_preview import _artifacts
 
 
+def zero_plan(tmp_path):
+    plan, actions = _artifacts(tmp_path)
+    data = yaml.safe_load(plan.read_text())
+    data["slo_snapshot"]["constraints"]["minimum_replicas"] = 0
+    plan.write_text(yaml.safe_dump(data))
+    return plan, actions
+
+
 def options():
     return {
         "route": "llm",
@@ -29,7 +37,7 @@ def options():
 
 
 def test_renders_complete_keda_resources_with_bounded_pending_requests(tmp_path):
-    plan, _ = _artifacts(tmp_path)
+    plan, _ = zero_plan(tmp_path)
     route, scaled = render_zero_path(plan, **options())
     assert route["apiVersion"] == "http.keda.sh/v1beta1"
     assert route["spec"]["target"] == {"service": "model-service", "port": 8000}
@@ -52,7 +60,7 @@ def test_renders_complete_keda_resources_with_bounded_pending_requests(tmp_path)
 
 
 def test_optional_fallback_is_rendered_and_requires_port(tmp_path):
-    plan, _ = _artifacts(tmp_path)
+    plan, _ = zero_plan(tmp_path)
     route, _ = render_zero_path(plan, **options(), fallback_service="backup", fallback_port=8080)
     assert route["spec"]["coldStart"]["fallback"] == {"service": {"name": "backup", "port": 8080}}
     with pytest.raises(KedaHttpError, match="supplied together"):
@@ -60,13 +68,13 @@ def test_optional_fallback_is_rendered_and_requires_port(tmp_path):
 
 
 def test_rejects_budget_and_explicit_minimum_conflicts(tmp_path):
-    plan, _ = _artifacts(tmp_path)
+    plan, _ = zero_plan(tmp_path)
     with pytest.raises(KedaHttpError, match="GPU budget"):
         render_zero_path(plan, **(options() | {"max_replicas": 5}))
     data = yaml.safe_load(plan.read_text())
     data["slo_snapshot"]["constraints"]["minimum_replicas"] = 1
     plan.write_text(yaml.safe_dump(data))
-    with pytest.raises(KedaHttpError, match="minimum_replicas=1"):
+    with pytest.raises(KedaHttpError, match="minimum_replicas=0"):
         render_zero_path(plan, **options())
 
 
@@ -82,13 +90,13 @@ def test_rejects_budget_and_explicit_minimum_conflicts(tmp_path):
     ],
 )
 def test_invalid_options_are_rejected(tmp_path, change, message):
-    plan, _ = _artifacts(tmp_path)
+    plan, _ = zero_plan(tmp_path)
     with pytest.raises(KedaHttpError, match=message):
         render_zero_path(plan, **(options() | change))
 
 
 def test_cli_renders_yaml_without_contacting_a_cluster(tmp_path):
-    plan, _ = _artifacts(tmp_path)
+    plan, _ = zero_plan(tmp_path)
     out = tmp_path / "keda.yaml"
     result = CliRunner().invoke(main, [
         "keda-http-render", "--plan", str(plan), "--route", "llm",
@@ -104,3 +112,16 @@ def test_cli_renders_yaml_without_contacting_a_cluster(tmp_path):
     assert result.exit_code == 0, result.output
     docs = list(yaml.safe_load_all(out.read_text()))
     assert [doc["kind"] for doc in docs] == ["InterceptorRoute", "ScaledObject"]
+
+
+@pytest.mark.parametrize("missing_snapshot", [True, False])
+def test_scale_to_zero_requires_explicit_slo_floor(tmp_path, missing_snapshot):
+    plan, _ = zero_plan(tmp_path)
+    data = yaml.safe_load(plan.read_text())
+    if missing_snapshot:
+        del data["slo_snapshot"]
+    else:
+        del data["slo_snapshot"]["constraints"]["minimum_replicas"]
+    plan.write_text(yaml.safe_dump(data))
+    with pytest.raises(KedaHttpError, match="explicitly declare minimum_replicas=0"):
+        render_zero_path(plan, **options())
