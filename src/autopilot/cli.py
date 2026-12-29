@@ -55,6 +55,28 @@ def main(verbose: int):
     )
 
 
+@main.command("profile-validate")
+@click.option("--profiles", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option(
+    "--cases",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False),
+    help="JSONL manifest of plan and verification-metrics paths.",
+)
+def profile_validate(profiles, cases):
+    """Compare saved plan estimates against recorded verification results."""
+    import json
+
+    from autopilot.estimator.validation import validation_report
+    from autopilot.loader import load_profiles
+
+    try:
+        report = validation_report(load_profiles(profiles), cases)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(report, indent=2, ensure_ascii=False))
+
+
 @main.command("profile-coverage")
 @click.option("--profiles", required=True, type=click.Path(exists=True, dir_okay=False))
 @click.option(

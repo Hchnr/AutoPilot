@@ -221,3 +221,33 @@ The file-level calibration block describes model and backend scope. Individual
 metadata records the conditions of a specific profile. Both are author
 declarations. The profile matching and planning formulas remain unchanged,
 and coverage is not an accuracy estimate or statistical confidence interval.
+
+
+## Compare Plans With Verification Measurements
+
+Save each plan and its corresponding `verify_metrics.json`. Create a JSONL
+manifest whose paths are relative to the manifest file. Each row identifies a
+validation dataset that was not used to prepare the supplied profiles.
+
+```json
+{"plan":"plan.yaml","verification_metrics":"verify_metrics.json","dataset_id":"holdout-v1"}
+```
+
+Run `autopilot profile-validate --profiles runtime_profiles.yaml --cases
+cases.jsonl`. The JSON report gives per-case predicted and observed P95
+TTFT/ITL, absolute and signed relative error, the count of underestimated
+cases, sample counts and configuration details. The report groups errors by
+GPU, model, backend version requirement, precision, KV dtype, TP, PP and
+replica count as well as showing the
+overall aggregate. A negative relative error
+means the estimate was below the observation. Missing measurements and a
+zero observed latency have no relative error. Successful requests determine
+the verify percentiles; error counts are listed separately.
+
+The command rejects a validation dataset ID that matches a profile
+measurement's dataset ID. If any profile lacks a dataset ID, independence is
+unverified. Distinct IDs are declarations, so verify the hardware, workload,
+plan revision and benchmark association independently. The report's aggregate
+is descriptive across supplied cases, not a statistical confidence interval.
+Existing verification ITL values are intervals between stream content chunks,
+which can differ from per-token latency.
