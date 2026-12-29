@@ -30,7 +30,9 @@ class BenchError(RuntimeError):
 class RequestSample:
     ttft_ms: float | None = None  # None = request produced no tokens
     itl_ms: list[float] = field(default_factory=list)
-    output_tokens: int = 0
+    output_tokens: int | None = None
+    content_chunks: int = 0
+    inter_chunk_ms: list[float] = field(default_factory=list)
     error: str | None = None
     # Seconds since the start of the run (monotonic clock); used to slice the
     # samples into telemetry windows.
@@ -87,8 +89,11 @@ class BenchSummary(TypedDict):
     p95_ttft_ms: float | None
     p50_itl_ms: float | None
     p95_itl_ms: float | None
-    output_tokens: int
-    throughput_tps: float
+    output_tokens: int | None
+    throughput_tps: float | None
+    content_chunks: int
+    p50_inter_chunk_ms: float | None
+    p95_inter_chunk_ms: float | None
 
 
 def summarize(result: BenchResult) -> BenchSummary:
@@ -96,7 +101,12 @@ def summarize(result: BenchResult) -> BenchSummary:
     ok = result.successful
     ttfts = [s.ttft_ms for s in ok if s.ttft_ms is not None]
     itls = [v for s in ok for v in s.itl_ms]
-    total_output = sum(s.output_tokens for s in ok)
+    total_output = (
+        sum(s.output_tokens for s in ok if s.output_tokens is not None)
+        if ok and all(s.output_tokens is not None for s in ok)
+        else None
+    )
+    chunk_gaps = [v for sample in ok for v in sample.inter_chunk_ms]
     return {
         "requests": len(result.samples),
         "errors": result.error_count,
@@ -107,8 +117,11 @@ def summarize(result: BenchResult) -> BenchSummary:
         "p95_itl_ms": _p95(itls) if itls else None,
         "output_tokens": total_output,
         "throughput_tps": round(total_output / result.wall_seconds, 2)
-        if result.wall_seconds > 0
-        else 0.0,
+        if total_output is not None and result.wall_seconds > 0
+        else None,
+        "content_chunks": sum(sample.content_chunks for sample in ok),
+        "p50_inter_chunk_ms": statistics.median(chunk_gaps) if chunk_gaps else None,
+        "p95_inter_chunk_ms": _p95(chunk_gaps) if chunk_gaps else None,
     }
 
 
@@ -131,19 +144,31 @@ def _post_stream(url: str, payload: dict, timeout: float) -> RequestSample:
                     continue
                 data = line[len("data:"):].strip()
                 if data == "[DONE]":
-                    if sample.output_tokens == 0:
+                    if sample.content_chunks == 0:
                         return RequestSample(error="stream completed without text content")
                     return sample
-                content = _stream_content(data)
+                event = json.loads(data)
+                if isinstance(event, dict) and event.get("usage") is not None:
+                    usage = event["usage"]
+                    if not isinstance(usage, dict):
+                        raise ValueError("expected usage to be an object")
+                    count = usage.get("completion_tokens")
+                    if count is not None:
+                        if type(count) is not int or count < 0:
+                            raise ValueError("completion_tokens must be a non-negative integer")
+                        if sample.output_tokens is not None and count != sample.output_tokens:
+                            raise ValueError("conflicting completion token counts")
+                        sample.output_tokens = count
+                content = _stream_content(event)
                 if not content:
                     continue
                 now = time.monotonic()
                 if previous_content_at is None:
                     sample.ttft_ms = (now - start) * 1000.0
                 else:
-                    sample.itl_ms.append((now - previous_content_at) * 1000.0)
+                    sample.inter_chunk_ms.append((now - previous_content_at) * 1000.0)
                 previous_content_at = now
-                sample.output_tokens += 1
+                sample.content_chunks += 1
     except urllib.error.HTTPError as e:
         with e:
             try:
@@ -156,9 +181,8 @@ def _post_stream(url: str, payload: dict, timeout: float) -> RequestSample:
     return RequestSample(error="stream ended before [DONE]")
 
 
-def _stream_content(data: str) -> str | None:
-    """Extract a text delta from an OpenAI-compatible SSE data line."""
-    event = json.loads(data)
+def _stream_content(event: object) -> str | None:
+    """Extract a text delta from an OpenAI-compatible SSE event."""
     choices = event.get("choices") if isinstance(event, dict) else None
     if not isinstance(choices, list):
         raise ValueError("expected a streaming choices list")

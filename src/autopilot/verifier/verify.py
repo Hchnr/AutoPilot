@@ -175,11 +175,15 @@ def run_verification(
             f" {adapter.name} /metrics; gpu_utilization is the busy-slot ratio"
             " requests_processing / total parallel slots — the harness does not read"
             " a GPU compute utilization ratio, so treat 0.0 from an unsampled window"
-            " as unknown; a window shorter than reconcile's 300s window will be"
+            " as unknown; token ITL is unavailable for stream chunks, so an emitted"
+            " ITL value of 0.0 is unknown; a window shorter than reconcile's 300s window will be"
             " merged into one record by reconcile)"
         )
 
     itls_all = [v for s in result.successful for v in s.itl_ms]
+    chunk_gaps = [v for s in result.successful for v in s.inter_chunk_ms]
+    throughput = summary["throughput_tps"]
+    throughput_line = f"{throughput:.1f} tok/s" if throughput is not None else "n/a (token usage unavailable)"
     queue_line = "n/a (no /metrics samples collected)"
     if result.metrics_samples:
         queue_line = (
@@ -219,10 +223,12 @@ def run_verification(
         f" / {_format_latency(summary['p95_ttft_ms'])}",
         f"- p50 / p95 ITL: {_format_latency(summary['p50_itl_ms'])}"
         f" / {_format_latency(summary['p95_itl_ms'])}"
-        f" ({len(itls_all)} token gaps across"
-        f" {summary['output_tokens']} generated tokens)",
-        f"- Throughput: {summary['throughput_tps']:.1f} tok/s"
-        f" ({summary['errors']} errored requests)",
+        f" ({len(itls_all)} verified token gaps)",
+        f"- p50 / p95 inter-chunk gap: {_format_latency(summary['p50_inter_chunk_ms'])}"
+        f" / {_format_latency(summary['p95_inter_chunk_ms'])}"
+        f" ({len(chunk_gaps)} gaps across {summary['content_chunks']} non-empty text chunks;"
+        " chunks are not necessarily individual tokens)",
+        f"- Throughput: {throughput_line} ({summary['errors']} errored requests)",
         f"- KV cache usage at end of run:"
         f" {'n/a (metric unavailable)' if kv_usage is None else f'{kv_usage:.0%}'}",
         f"- Queue depth: {queue_line}",

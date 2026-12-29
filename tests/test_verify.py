@@ -370,13 +370,49 @@ class TestBench:
         for s in result.successful:
             assert s.output_tokens == 3
             assert s.ttft_ms is not None and s.ttft_ms >= 0
-            assert len(s.itl_ms) == 2
+            assert s.itl_ms == []
+            assert len(s.inter_chunk_ms) == 2
         summary = summarize(result)
         assert summary["requests"] == 3
         assert summary["output_tokens"] == 9
         assert summary["errors"] == 0
         assert summary["p95_ttft_ms"] >= summary["p50_ttft_ms"]
         assert kv == 0.25
+
+    @pytest.mark.parametrize("usage", [None, 7])
+    def test_content_chunks_do_not_imply_tokens(self, monkeypatch, usage):
+        import io
+
+        from autopilot.verifier.bench import _post_stream
+
+        events = [
+            {"choices": [{"delta": {"content": "multiple tokens may arrive here"}}]},
+            {"choices": [{"delta": {"content": "then another chunk"}}]},
+        ]
+        if usage is not None:
+            events.append({"choices": [], "usage": {"completion_tokens": usage}})
+        data = b"".join(
+            b"data: " + json.dumps(event).encode() + b"\n\n" for event in events
+        ) + b"data: [DONE]\n\n"
+        monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: io.BytesIO(data))
+        sample = _post_stream("http://example.invalid", {}, 1)
+        assert sample.error is None
+        assert sample.content_chunks == 2 and len(sample.inter_chunk_ms) == 1
+        assert sample.itl_ms == []
+        assert sample.output_tokens == usage
+        summary = summarize(BenchResult(samples=[sample], wall_seconds=1))
+        assert summary["output_tokens"] == usage
+        assert summary["throughput_tps"] == usage
+        assert summary["p95_itl_ms"] is None
+
+    def test_missing_usage_for_one_request_makes_total_unknown(self):
+        result = BenchResult(
+            samples=[RequestSample(output_tokens=10), RequestSample(output_tokens=None)],
+            wall_seconds=1,
+        )
+        summary = summarize(result)
+        assert summary["output_tokens"] is None
+        assert summary["throughput_tps"] is None
 
     def test_error_responses_are_recorded_not_raised(self, fake_binary, tmp_path, monkeypatch):
         monkeypatch.setenv("FAKE_LLAMA_MODE", "fail")
@@ -448,7 +484,7 @@ class TestBench:
 
         (sample,) = result.samples
         assert sample.error and error in sample.error
-        assert sample.output_tokens == 0
+        assert sample.output_tokens is None
         assert sample.ttft_ms is None and sample.itl_ms == []
         assert result.error_count == 1
         summary = summarize(result)
@@ -728,12 +764,14 @@ slo_snapshot:
             emit_telemetry=True,
             telemetry_window_seconds=1.0,
         )
-        assert passed is True
-        assert "Verdict: **PASS**" in report
+        assert passed is False
+        assert "Verdict: **INCONCLUSIVE**" in report
+        assert "p95 ITL unavailable" in report
+        assert "inter-chunk gap" in report
         assert "Replicas launched: 1 llama-server process(es)" in report
         assert (out / "verify_report.md").read_text(encoding="utf-8") == report
         metrics = json.loads((out / "verify_metrics.json").read_text(encoding="utf-8"))
-        assert metrics["verdict"] == "PASS"
+        assert metrics["verdict"] == "INCONCLUSIVE"
         assert metrics["replicas"] == 1
         assert metrics["summary"]["output_tokens"] == 6
         assert metrics["kv_cache_usage_ratio"] == 0.25
