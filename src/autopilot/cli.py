@@ -158,7 +158,13 @@ def profile_coverage(profiles, max_age_days):
     default=False,
     help="Compute and print the recommended plan only, without writing any output files",
 )
-def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
+@click.option(
+    "--memory-scenario-max-seqs",
+    type=click.IntRange(min=1),
+    default=None,
+    help="Concurrent full-context sequences to model (at most the recommended max_num_seqs).",
+)
+def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run, memory_scenario_max_seqs):
     """Generate the optimal inference deployment plan."""
     # dry-run writes nothing to disk yet still requires --output: to merely peek
     # at the recommendation you would have to invent an output directory,
@@ -179,6 +185,7 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
             slo_path=slo,
             output_dir=output,
             write_output=not dry_run,
+            memory_scenario_max_seqs=memory_scenario_max_seqs,
         )
     except (RuntimeError, ValueError) as e:
         # Clear error for infeasible/invalid input instead of a traceback
@@ -198,6 +205,15 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
         click.echo(profile_calibration_note(rec.profile_provenance, rec.pipeline_parallel))
     if rec.pipeline_parallel > 1:
         click.echo(f"⚠️ {pipeline_estimate_warning(rec.pipeline_parallel)}")
+    memory_scenarios = result.memory_details["memory_scenarios"]
+    stress = memory_scenarios["max_context"]
+    click.echo(
+        f"Full-context memory estimate: {stress['estimated_memory_gib']:.2f} GiB per GPU "
+        f"for {stress['concurrent_sequences']} sequences at "
+        f"{stress['context_tokens_per_sequence']} tokens; "
+        f"within estimated fit limit: {'yes' if stress['estimated_fits'] else 'no'}. "
+        "This is a modeled scenario, not a measured peak."
+    )
     # Constraints not declared in slo.yaml fall back to built-in defaults and
     # directly participate in candidate filtering: without a note, the terminal
     # summary and report both read like "the plan satisfies your declared SLO",

@@ -10,11 +10,12 @@ Pass the model, cluster, backend capabilities, traffic trace, runtime profiles, 
 | --- | --- |
 | `deployment_plan.yaml` | Recommended deployment configuration, including tensor and pipeline parallelism, precision, batching, caching, and replica count. |
 | `alternatives.json` | Ranked alternatives and their trade-offs. |
+| `memory_scenarios.json` | Modeled P99 and full-context GPU memory scenarios, including the plan revision and assumptions. |
 | `decision_report.md` | Workload summary, constraints, estimates, rationale, and assumptions to verify. |
 
 The plan records `gpu_pool_capacity` for scale-up limits alongside the SLO's `maximum_gpu_count`, and `planned_avg_rps` and `planned_peak_rps` so reconcile can detect load beyond its planning assumptions. `kv_sizing_context_tokens` records the per-sequence context length used for the [peak memory estimate](memory-estimation.md). For opt-in [seasonal forecasting](seasonality.md#opt-in-reconcile-integration), an input plan can carry `startup_delay_seconds` as a cold-start hint. The planner omits that input-only field from generated plans.
 
-Use `--dry-run` to print the recommendation without generating files. You can omit `--output` in this mode.
+Use `--dry-run` to print the recommendation without generating files. You can omit `--output` in this mode. Pass `--memory-scenario-max-seqs N` to estimate the full-context scenario for N concurrent sequences. N must not exceed the recommended plan's `max_num_seqs`; when omitted, the scenario uses that maximum.
 
 The terminal summary shows both the plan score and profile confidence. Confidence is 1.0 for an exact profile match, 0.7 for interpolation on the same GPU type, 0.5 for cross-GPU scaling, and 0.3 for conservative defaults. Calibrate non-exact estimates against measurements on the target hardware. See [profile-based latency estimation](scoring.md#profile-based-latency-estimation).
 

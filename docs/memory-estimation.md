@@ -119,3 +119,34 @@ The 0.95 factor reserves 5% of memory for the OS/drivers.
 - Memory savings from PagedAttention (vLLM's block-level KV management) are not modeled
 - Prefix cache shared memory is not explicitly modeled
 - Extra memory overhead of speculative decoding is not considered
+
+
+## Full-Context Memory Scenario
+
+Every `plan` run calculates two per-GPU estimates using the same model and
+runtime overhead as candidate generation. The P99 scenario uses the rounded
+per-request total context P99 and the recommended `max_num_seqs`. The
+full-context scenario assumes all specified concurrent sequences reach
+`max_model_len`. By default the specified concurrency is the recommended
+`max_num_seqs`; `--memory-scenario-max-seqs N` selects a value between one
+and that limit without changing the plan.
+
+The terminal and decision report show the full-context estimate.
+`memory_scenarios.json` contains both scenarios, their sequence counts,
+context lengths, per-GPU GiB estimates, the modeled fit result, GPU capacity,
+runtime overhead and profile source. Each estimate includes the model's 10%
+margin; the fit result compares against the same 95% memory limit used in
+candidate generation. A full-context fit failure is advisory and does not
+alter the ranking.
+
+The scenarios are calculated estimates. Real peaks can differ because
+fragmentation, backend allocation behavior, uneven pipeline stages, CPU
+offload and shared or unified memory are not modeled. In particular, a CPU
+or shared-memory runtime needs an independent host-memory measurement before
+interpreting a per-GPU estimate.
+
+The JSON artifact records `plan_revision_sha256` over the exact generated
+`deployment_plan.yaml` bytes. Compare it against the plan before using a
+stored scenario. An apply, external edit, or replacement of the plan can
+make the saved scenario stale; rerun `plan` to produce an updated analysis.
+In Python dry-run mode no plan file is written and this revision is null.

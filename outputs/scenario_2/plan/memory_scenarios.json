@@ -1,0 +1,24 @@
+{
+  "kind": "modeled_estimate",
+  "unit": "GiB_per_gpu",
+  "gpu_type": "H800-80GB",
+  "gpu_memory_gib": 80.0,
+  "runtime_overhead_gib": 6.0,
+  "runtime_overhead_profile_source": "exact",
+  "memory_margin_fraction": 0.1,
+  "fit_limit_fraction": 0.95,
+  "typical_p99": {
+    "context_tokens_per_sequence": 4610,
+    "concurrent_sequences": 16,
+    "estimated_memory_gib": 17.271712875366212,
+    "estimated_fits": true
+  },
+  "max_context": {
+    "context_tokens_per_sequence": 32768,
+    "concurrent_sequences": 16,
+    "estimated_memory_gib": 32.395638656616214,
+    "estimated_fits": true
+  },
+  "assumptions": "Modeled per-GPU weight, KV cache and declared runtime overhead, plus a fixed safety margin. It is not a measured peak or a guaranteed upper bound. Fragmentation, uneven pipeline stages, backend allocation, CPU offload and shared/unified memory are not modeled.",
+  "plan_revision_sha256": "dd9d1d19adba4381791fd0b384cae9fd7042054ba91670d193cf4854149901f2"
+}
