@@ -762,6 +762,32 @@ def evaluate_goodput_command(request_path, slo_path, e2e_limit_ms, duration_seco
     else:
         click.echo(text, nl=False)
 
+@main.command("kubernetes-preview")
+@click.option("--plan", "plan_path", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--actions", "actions_path", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--deployment", required=True)
+@click.option("--namespace", required=True)
+@click.option("--context")
+def kubernetes_preview(plan_path, actions_path, deployment, namespace, context):
+    """Inspect a Deployment and preview one replica recommendation."""
+    import json
+
+    from autopilot.integrations.kubernetes import (
+        KubernetesError,
+        preview_scale,
+        read_deployment,
+    )
+
+    try:
+        current = read_deployment(deployment, namespace, context=context)
+        result = preview_scale(
+            plan_path, actions_path, current, name=deployment, namespace=namespace
+        )
+    except (KubernetesError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(result, indent=2))
+
+
 
 if __name__ == "__main__":
     main()
