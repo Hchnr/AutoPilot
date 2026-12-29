@@ -445,6 +445,30 @@ class TestBench:
         assert result.samples[1].start_offset_s - 0.01 >= 0.08
         assert result.samples[2].start_offset_s - 0.02 >= 0.07
 
+    def test_replay_worker_exception_does_not_drop_following_requests(self, monkeypatch):
+        from autopilot.verifier.bench import ReplayRequest
+
+        def post(url, payload, timeout):
+            if payload["messages"][0]["content"] == "second":
+                raise RuntimeError("client failed")
+            return RequestSample(ttft_ms=5.0)
+
+        monkeypatch.setattr("autopilot.verifier.bench._post_stream", post)
+        monkeypatch.setattr("autopilot.verifier.bench.scrape_metrics", lambda *a, **kw: None)
+        result = run_benchmark(
+            "http://localhost", prompt="unused", max_tokens=1,
+            requests=1, concurrency=1, replay=[
+                ReplayRequest(0.0, "first", 1),
+                ReplayRequest(0.0, "second", 1),
+                ReplayRequest(0.0, "third", 1),
+            ],
+        )
+        assert len(result.samples) == 3
+        assert result.error_count == 1
+        assert [sample.replay_index for sample in result.samples] == [0, 1, 2]
+        assert result.samples[1].error == "RuntimeError: client failed"
+        assert _verdict(summarize(result), None)[0] == "FAIL"
+
     @pytest.mark.parametrize("bad_line", [
         '{"offset_seconds": -1, "prompt": "hi"}',
         '{"offset_seconds": true, "prompt": "hi"}',

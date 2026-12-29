@@ -299,7 +299,12 @@ def run_benchmark(
             "stream": True,
         }
         started = time.monotonic() - start
-        sample = _post_stream(url, payload, timeout)
+        try:
+            sample = _post_stream(url, payload, timeout)
+        except Exception as exc:
+            # Keep the worker alive so every scheduled request has a result,
+            # even if a client library raises an unexpected exception.
+            sample = RequestSample(error=f"{type(exc).__name__}: {exc}")
         sample.start_offset_s = started
         sample.end_offset_s = time.monotonic() - start
         sample.scheduled_offset_s = scheduled
