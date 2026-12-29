@@ -719,6 +719,52 @@ def test_analyze_live_rejects_duplicate_seed(tmp_path: Path) -> None:
         bench.analyze_live([path, path])
 
 
+def test_simulation_records_code_and_runtime_provenance() -> None:
+    rows, metadata = bench.run_simulation(
+        preset="paper-5min", seeds=[0], policies=["keda"],
+        overrides={"duration": 1.0}, live_header=None,
+    )
+    assert rows and metadata["result_kind"] == "simulation"
+    provenance = metadata["provenance"]
+    assert len(provenance["source_sha256"]) == 64
+    assert provenance["python"] and provenance["platform"] and provenance["machine"]
+    assert provenance["git_commit"] is None or len(provenance["git_commit"]) == 40
+
+
+def test_source_fingerprint_tracks_code_edits_and_is_order_stable(tmp_path: Path) -> None:
+    from benchmark_provenance import source_fingerprint
+
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "src/autopilot").mkdir(parents=True)
+    (tmp_path / "scripts/b.py").write_text("print(1)")
+    (tmp_path / "src/autopilot/a.py").write_text("VALUE = 1")
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='x'\n")
+    first = source_fingerprint(tmp_path)
+    assert first == source_fingerprint(tmp_path)
+    (tmp_path / "src/autopilot/a.py").write_text("VALUE = 2")
+    assert first != source_fingerprint(tmp_path)
+
+
+def test_analyze_records_exact_input_hash_and_optional_provenance(tmp_path: Path) -> None:
+    import hashlib
+
+    metrics = {key: 0 for key in bench.REQUIRED_METRICS}
+    path = tmp_path / "run.json"
+    body = json.dumps({
+        "policy": "keda", "metrics": metrics,
+        "provenance": {"hardware": "H100", "runtime": "v1", "trace": "trace-a"},
+    }).encode()
+    path.write_bytes(body)
+    runs, sources = bench.collect_live_runs([path])
+    assert runs[0]["policy"] == "keda"
+    assert sources[0]["sha256"] == hashlib.sha256(body).hexdigest()
+    assert sources[0]["provenance"]["hardware"] == "H100"
+    assert "trace-a" in bench.analyze_live([path])
+    path.write_text(json.dumps({"policy": "keda", "metrics": metrics, "provenance": "oops"}))
+    with pytest.raises(ValueError, match="provenance must be an object"):
+        bench.analyze_live([path])
+
+
 def test_cli_simulate_and_analyze_write_reports(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -785,6 +831,10 @@ def test_cli_simulate_and_analyze_write_reports(
         == 0
     )
     assert "Live-cluster results" in (out_live / "report.md").read_text()
+    live_result = json.loads((out_live / "results.json").read_text())
+    assert live_result["result_kind"] == "externally_measured"
+    assert len(live_result["runs"]) == len(live_result["sources"]) == 2
+    assert all(len(source["sha256"]) == 64 for source in live_result["sources"])
     assert "Autoscaler benchmark" in capsys.readouterr().out
 
 

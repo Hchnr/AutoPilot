@@ -85,7 +85,12 @@ _ROOT = _SCRIPT_DIR.parent
 if str(_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(_ROOT / "src"))
 
-from benchmark_analysis import analyze_live, load_live_run  # noqa: E402
+from benchmark_analysis import (  # noqa: E402
+    analyze_live,
+    collect_live_runs,
+    load_live_run,
+    render_live,
+)  # noqa: E402
 from benchmark_model import (  # noqa: E402
     EXPECTED_INPUT_TOKENS,
     PAPER_GPU_PROFILE,
@@ -340,7 +345,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "analyze":
         try:
-            report = analyze_live(args.inputs)
+            runs, sources = collect_live_runs(args.inputs)
+            report = render_live(runs, sources)
         except ValueError as exc:
             parser.error(str(exc))
         print(report)
@@ -348,6 +354,14 @@ def main(argv: list[str] | None = None) -> int:
             out = Path(args.out)
             out.mkdir(parents=True, exist_ok=True)
             (out / "report.md").write_text(report, encoding="utf-8")
+            (out / "results.json").write_text(
+                json.dumps({
+                    "result_kind": "externally_measured",
+                    "sources": sources,
+                    "runs": runs,
+                    "aggregate": aggregate_runs(runs),
+                }, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
         return 0
     parser.error("unknown command")
     return 2
