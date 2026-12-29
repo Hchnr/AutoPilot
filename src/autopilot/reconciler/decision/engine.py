@@ -16,7 +16,10 @@ from autopilot.reconciler.decision import actions
 from autopilot.reconciler.decision.advisory import record_advisories
 from autopilot.reconciler.decision.context import DecisionContext
 from autopilot.reconciler.decision.context_builder import build_context
-from autopilot.reconciler.decision.forecast import generate_forecast_candidate
+from autopilot.reconciler.decision.forecast import (
+    generate_forecast_candidate,
+    generate_scale_from_zero_candidate,
+)
 from autopilot.reconciler.decision.latency import generate_latency_candidates
 from autopilot.reconciler.decision.low_util import generate_scale_down_candidate
 from autopilot.reconciler.decision.memory import (
@@ -93,6 +96,13 @@ def decide_actions(
         ctx.consecutive_low,
     )
 
+    if plan.replicas == 0:
+        # Latency and utilization from previously serving replicas cannot
+        # guide reconfigurations while the plan is scaled to zero.
+        generate_forecast_candidate(ctx)
+        generate_scale_from_zero_candidate(ctx)
+        return _select_action(ctx) if ctx.buffer.candidates else []
+
     generate_oom_candidates(ctx)
     generate_kv_critical_candidate(ctx)
     generate_latency_candidates(ctx)
@@ -153,12 +163,13 @@ def _select_action(ctx: DecisionContext) -> list[ReconcileAction]:
     # error-rate gate are written too -- otherwise the streak count only exists
     # inside the discarded action.reason and readers can't see how long the
     # violation has lasted (asymmetric with the 1-2 window disclosure).
-    if ttft_violations > 0:
-        analysis["pending_ttft_violations"] = ttft_violations
-    if itl_violations > 0:
-        analysis["pending_itl_violations"] = itl_violations
-    if consecutive_low > 0:
-        analysis["pending_low_util_windows"] = consecutive_low
+    if ctx.plan.replicas > 0:
+        if ttft_violations > 0:
+            analysis["pending_ttft_violations"] = ttft_violations
+        if itl_violations > 0:
+            analysis["pending_itl_violations"] = itl_violations
+        if consecutive_low > 0:
+            analysis["pending_low_util_windows"] = consecutive_low
     if safeguard.blocked_by_cooldown and safeguard.blocked_action is not None:
         for index, candidate in enumerate(candidates):
             if candidate is safeguard.blocked_action and index < len(origins):

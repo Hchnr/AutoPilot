@@ -34,6 +34,7 @@ UNRESOLVED_SIGNAL_KEYS: tuple[str, ...] = (
     "error_rate_rising",
     "oom_historical",
     "predictive_scale_up_blocked",
+    "zero_replica_status",
 )
 
 
@@ -662,6 +663,11 @@ def _note_predictive_scale_up_blocked(analysis: dict, has_actions: bool) -> list
     return notes
 
 
+def _note_zero_replica_status(analysis: dict, has_actions: bool) -> list[str]:
+    status = analysis.get("zero_replica_status")
+    return [f"**Zero serving replicas.** {status}\n"] if status else []
+
+
 def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
     """Render anomaly signals "not resolved by this cycle's actions" as note paragraphs.
 
@@ -693,6 +699,7 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         _note_pending_latency,
         _note_pending_low_util,
         _note_predictive_scale_up_blocked,
+        _note_zero_replica_status,
     ):
         notes.extend(builder(analysis, has_actions))
     return notes

@@ -48,8 +48,8 @@ class TelemetryRecord(StrictInputModel):
     #: per-replica throughput for historical windows instead of assuming the
     #: current plan replica count for every past window. Optional so existing
     #: telemetry files remain valid; callers fall back to the plan replica
-    #: count when omitted.
-    replicas: int | None = Field(default=None, ge=1)
+    #: count when omitted. Zero records a window without serving replicas.
+    replicas: int | None = Field(default=None, ge=0)
 
     p95_ttft_ms: float = Field(ge=0)
     p95_itl_ms: float = Field(ge=0)
