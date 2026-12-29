@@ -324,7 +324,10 @@ def main(argv: list[str] | None = None) -> int:
             (out / "report.md").write_text(report, encoding="utf-8")
         return 0
     if args.command == "analyze":
-        report = analyze_live(args.inputs)
+        try:
+            report = analyze_live(args.inputs)
+        except ValueError as exc:
+            parser.error(str(exc))
         print(report)
         if args.out:
             out = Path(args.out)

@@ -71,7 +71,7 @@ class _PolicyStats:
     """Mutable statistics gathered while one policy runs one seed."""
 
     ttft_ms: list[float] = field(default_factory=list)
-    itl_samples: list[tuple[float, int]] = field(default_factory=list)
+    itl_samples: list[tuple[float, float]] = field(default_factory=list)
     requests: int = 0
     replica_seconds: float = 0.0
     events: list[tuple[float, int]] = field(default_factory=list)
@@ -300,7 +300,7 @@ class AutoPilotPolicy:
         self._elapsed = 0.0
         self._arrivals = 0
         self._ttft: list[float] = []
-        self._itl: list[tuple[float, int]] = []
+        self._itl: list[tuple[float, float]] = []
         self._queue_samples: list[float] = []
         self._busy_samples: list[float] = []
         self._ticks = 0

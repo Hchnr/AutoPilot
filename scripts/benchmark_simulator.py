@@ -10,6 +10,7 @@ import random
 import statistics
 import sys
 from collections import deque
+from heapq import heappop, heappush
 from pathlib import Path
 from typing import Any
 
@@ -46,10 +47,60 @@ from benchmark_policies import (  # noqa: E402
     _Request,
 )
 
-# ---------------------------------------------------------------------------
-# Policies
-# ---------------------------------------------------------------------------
 
+def _serve_interval(
+    start: float,
+    end: float,
+    ready: int,
+    waiting: deque[_Request],
+    active: list[_Active],
+    profile: CapacityProfile,
+    pending_ttfts: list[tuple[float, float]],
+    stats: _PolicyStats,
+    tick_itl: list[tuple[float, float]],
+) -> float:
+    """Admit arrived requests and advance the fleet until the next arrival."""
+    duration = end - start
+    if duration <= 0.0 or ready == 0:
+        return 0.0
+
+    free_slots = max(0, ready * profile.slots - len(active))
+    for _ in range(min(free_slots, len(waiting))):
+        request = waiting.popleft()
+        active.append(_Active(request, float(request.input_tokens), float(request.output_tokens)))
+    if not active:
+        return 0.0
+
+    # Share the fleet's work evenly throughout this interval. Reassign the
+    # shares at the next boundary when the set of active requests may change.
+    replica_share = ready / len(active)
+    work_budget = replica_share * duration
+    used_work = 0.0
+    still_active = []
+    for item in active:
+        prefill_work = min(work_budget, item.prefill_left / profile.prefill_tps)
+        used_work += prefill_work
+        item.prefill_left -= prefill_work * profile.prefill_tps
+        if not item.decoding and item.prefill_left <= 1e-9:
+            item.prefill_left = 0.0
+            first_token_time = start + prefill_work / replica_share + profile.base_ttft_ms / 1000.0
+            ttft_ms = (first_token_time - item.request.arrival) * 1000.0
+            item.request.ttft_ms = ttft_ms
+            item.decoding = True
+            stats.ttft_ms.append(ttft_ms)
+            heappush(pending_ttfts, (first_token_time, ttft_ms))
+
+        decode_budget = work_budget - prefill_work
+        decoded = min(item.decode_left, decode_budget * profile.decode_tps)
+        if item.decoding and decoded > 0.0:
+            itl_ms = 1000.0 / (replica_share * profile.decode_tps) + profile.base_itl_ms
+            tick_itl.append((itl_ms, decoded))
+            item.decode_left -= decoded
+            used_work += decoded / profile.decode_tps
+        if not item.decoding or item.decode_left > 1e-6:
+            still_active.append(item)
+    active[:] = still_active
+    return used_work
 
 
 def simulate(
@@ -70,11 +121,12 @@ def simulate(
     stats = _PolicyStats()
     recent_ttfts: deque[tuple[float, float]] = deque()
     recent_arrivals: deque[tuple[float, int]] = deque()
+    pending_ttfts: list[tuple[float, float]] = []
     last_arrivals = 0
     last_input = 0
     last_output = 0
     last_ttfts: list[float] = []
-    last_itl: list[tuple[float, int]] = []
+    last_itl: list[tuple[float, float]] = []
     last_busy = 0.0
 
     peak_required = 1
@@ -99,26 +151,9 @@ def simulate(
         if t >= spec.duration and not waiting and not active:
             break
 
-        # 2. Arrivals for [t, t+dt).
-        lam = offered_qps(spec, t)
-        arrivals_this_tick = _poisson(rng, lam * dt) if lam > 0 else 0
-        arrivals_input = 0
-        arrivals_output = 0
-        for _ in range(arrivals_this_tick):
-            input_tokens = _sample_input_tokens(rng, spec)
-            waiting.append(
-                _Request(
-                    arrival=t + rng.random() * dt,
-                    input_tokens=input_tokens,
-                    output_tokens=spec.output_tokens,
-                )
-            )
-            arrivals_input += input_tokens
-            arrivals_output += spec.output_tokens
-            stats.requests += 1
-
-        # 3. Build the view (metrics from the previous tick, current queue) and
-        #    ask the policy for a replica count.
+        tick_end = min(t + dt, max_time)
+        # 2. Read observed state and ask the policy before scheduling future
+        # arrivals. The previous tick's metrics are complete at this point.
         cutoff = t - 30.0
         while recent_ttfts and recent_ttfts[0][0] < cutoff:
             recent_ttfts.popleft()
@@ -148,7 +183,7 @@ def simulate(
         )
         desired = max(1, min(spec.max_replicas, int(policy.on_tick(view))))
 
-        # 4. Apply the desired replica count.
+        # 3. Apply the desired replica count.
         if desired > allocated:
             starting.append([t + spec.startup_delay, desired - allocated])
             stats.events.append((t, desired))
@@ -166,72 +201,45 @@ def simulate(
             stats.events.append((t, desired))
         allocated = ready + int(sum(item[1] for item in starting))
 
-        # 5. Admit waiting requests into free slots (FIFO).
-        free_slots = max(0, ready * profile.slots - len(active))
-        while free_slots > 0 and waiting:
-            request = waiting.popleft()
-            active.append(
-                _Active(
-                    request=request,
-                    prefill_left=float(request.input_tokens),
-                    decode_left=float(request.output_tokens),
-                )
+        # 4. Sample arrivals for the portion of the tick inside the trace.
+        # The trace RNG is independent of service and uses the same draw order
+        # in every arm. Sorting preserves arrival order for FIFO admission.
+        arrival_span = max(0.0, min(tick_end, spec.duration) - t)
+        lam = offered_qps(spec, t)
+        arrivals_this_tick = _poisson(rng, lam * arrival_span) if lam > 0 else 0
+        new_requests = []
+        for _ in range(arrivals_this_tick):
+            input_tokens = _sample_input_tokens(rng, spec)
+            new_requests.append(
+                _Request(t + rng.random() * arrival_span, input_tokens, spec.output_tokens)
             )
-            free_slots -= 1
 
-        # 6. Fluid service over this tick. One replica contributes dt
-        #    replica-seconds of work, shared equally among active requests;
-        #    each request spends its share on prefill first, then decode.
-        tick_ttfts: list[float] = []
-        tick_itl: list[tuple[float, int]] = []
-        tick_busy = 0.0
-        if ready > 0 and active:
-            share = ready * dt / len(active)  # replica-seconds per request
-            finished: list[_Active] = []
-            used_work = 0.0
-            for item in active:
-                remaining_share = share
-                if item.prefill_left > 0 and remaining_share > 0:
-                    work_needed = item.prefill_left / profile.prefill_tps
-                    if work_needed <= remaining_share + 1e-12:
-                        finish_t = t + (work_needed / share) * dt
-                        ttft_ms = max(
-                            0.0,
-                            (finish_t - item.request.arrival) * 1000.0
-                            + profile.base_ttft_ms,
-                        )
-                        item.request.ttft_ms = ttft_ms
-                        stats.ttft_ms.append(ttft_ms)
-                        tick_ttfts.append(ttft_ms)
-                        recent_ttfts.append((t, ttft_ms))
-                        item.prefill_left = 0.0
-                        item.decoding = True
-                        used_work += work_needed
-                        remaining_share -= work_needed
-                    else:
-                        item.prefill_left -= remaining_share * profile.prefill_tps
-                        used_work += remaining_share
-                        remaining_share = 0.0
-                if item.decoding and item.decode_left > 0 and remaining_share > 0:
-                    rate = (remaining_share / dt) * profile.decode_tps
-                    itl_ms = 1000.0 / rate + profile.base_itl_ms
-                    done = min(item.decode_left, remaining_share * profile.decode_tps)
-                    used_work += done / profile.decode_tps
-                    weight = int(round(done))
-                    if weight > 0:
-                        stats.itl_samples.append((itl_ms, weight))
-                        tick_itl.append((itl_ms, weight))
-                    item.decode_left -= done
-                    if item.decode_left <= 1e-6:
-                        item.decode_left = 0.0
-                        finished.append(item)
-            for item in finished:
-                active.remove(item)
-            tick_busy = max(0.0, min(1.0, used_work / (ready * dt)))
+        # 5. Process only work present in each interval, then enqueue the next
+        # arrival. Finish the tick before publishing metrics to the controller.
+        tick_itl: list[tuple[float, float]] = []
+        cursor = t
+        used_work = 0.0
+        for request in sorted(new_requests, key=lambda request: request.arrival):
+            used_work += _serve_interval(
+                cursor, request.arrival, ready, waiting, active, profile, pending_ttfts, stats, tick_itl
+            )
+            waiting.append(request)
+            cursor = request.arrival
+        used_work += _serve_interval(
+            cursor, tick_end, ready, waiting, active, profile, pending_ttfts, stats, tick_itl
+        )
+        tick_ttfts = []
+        while pending_ttfts and pending_ttfts[0][0] <= tick_end:
+            observed_at, value = heappop(pending_ttfts)
+            recent_ttfts.append((observed_at, value))
+            tick_ttfts.append(value)
+        stats.itl_samples.extend(tick_itl)
+        capacity_work = ready * (tick_end - t)
+        tick_busy = min(1.0, used_work / capacity_work) if capacity_work > 0 else 0.0
 
-        # 7. Bookkeeping: cost, capacity gap, recent arrivals.
+        # 6. Bookkeeping: cost, capacity gap, recent arrivals.
         if t < spec.duration:
-            stats.replica_seconds += allocated * dt
+            stats.replica_seconds += allocated * arrival_span
             required = required_replicas(offered_qps(spec, t), profile, spec)
             if required >= peak_required and stats.cross_t is None:
                 stats.cross_t = t
@@ -242,16 +250,17 @@ def simulate(
             ):
                 stats.ready_capacity_t = t
             if ready < required:
-                stats.capacity_gap_seconds += dt
+                stats.capacity_gap_seconds += arrival_span
 
         recent_arrivals.append((t, arrivals_this_tick))
+        stats.requests += arrivals_this_tick
         last_busy = tick_busy
         last_arrivals = arrivals_this_tick
-        last_input = arrivals_input
-        last_output = arrivals_output
+        last_input = sum(request.input_tokens for request in new_requests)
+        last_output = arrivals_this_tick * spec.output_tokens
         last_ttfts = tick_ttfts
         last_itl = tick_itl
-        t += dt
+        t = tick_end
 
     # Requests still unserved at the drain limit: count their lower-bound wait
     # as TTFT. Only happens for severely underprovisioned arms.
