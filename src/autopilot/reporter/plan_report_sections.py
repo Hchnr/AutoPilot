@@ -16,6 +16,8 @@ from autopilot.reporter.plan_report_helpers import (
     _exceeds_p99_budget,
     _format_formula_operand,
     context_window_warning,
+    pipeline_estimate_warning,
+    profile_calibration_note,
     scale_out_allowance,
 )
 
@@ -382,26 +384,8 @@ def _render_estimated_latency(lines, result, workload, slo, model, backends, clu
             f"budget. {remedy}"
             "raise p99_e2e_ms if the budget was never meant to bind"
         )
-    # Profile keys are (gpu_type, backend, precision, tp) with no pp dimension:
-    # a PP>1 plan gets a "single-card single-stage" profile whose TTFT/ITL/
-    # throughput exclude pipeline bubbles (docs/key-considerations.md records a
-    # loss of about (PP-1)/PP). Without declaring this, readers would treat the
-    # 55.5% capacity headroom and the 433ms TTFT as measured extrapolations of
-    # the PP=2 topology, when they are just a direct reuse of a single-stage
-    # profile.
     if plan.pipeline_parallel > 1:
-        lines.append(
-            "- ⚠️ **PP="
-            f"{plan.pipeline_parallel} was never measured**: profiles are keyed by "
-            f"(GPU, backend, precision, TP={plan.tensor_parallel}) and carry no pipeline "
-            "dimension, so the TTFT/ITL above and the capacity headroom come from a "
-            "single-stage profile of the same GPU. Pipeline bubbles (≈"
-            f"{format_percent((plan.pipeline_parallel - 1) / plan.pipeline_parallel)} efficiency loss "
-            "in the worst case, far less with many micro-batches in flight) are not "
-            "modeled, so the capacity headroom is an upper bound; measure per-token "
-            "latency and throughput on the target deployment before sizing replicas "
-            "from it"
-        )
+        lines.append(f"- ⚠️ {pipeline_estimate_warning(plan.pipeline_parallel)}")
     lines.append("")
 
 
@@ -452,21 +436,9 @@ def _render_confidence(lines, result, workload, slo, model, backends, cluster, p
     # Confidence Assessment
     lines.append("## Confidence Assessment\n")
     if level == "exact":
-        # "exact" only means the (gpu, backend, precision, TP) cell has a
-        # measured profile; for PP>1 that profile describes a single-stage
-        # deployment, and writing "for this configuration" would suggest the
-        # PP=2 topology is also calibrated (measured: a PP=2 plan labeled High
-        # confidence 1.00).
-        suffix = (
-            f", but it describes the TP={plan.tensor_parallel} single-stage topology: "
-            f"PP={plan.pipeline_parallel} pipeline behaviour is not separately calibrated "
-            "(see Estimated Latency)"
-            if plan.pipeline_parallel > 1
-            else ""
-        )
         lines.append(
-            f"- **High confidence** ({plan.confidence:.2f}): Profile data available for "
-            f"this configuration{suffix}"
+            f"- **High confidence** ({plan.confidence:.2f}): Exact profile match on GPU, "
+            "backend, precision and TP"
         )
     elif level == "interpolated":
         lines.append(
@@ -488,6 +460,9 @@ def _render_confidence(lines, result, workload, slo, model, backends, cluster, p
         lines.append(
             f"- **Low confidence** ({plan.confidence:.2f}): Limited profile data, using conservative estimates"
         )
+    if plan.profile_provenance is not None:
+        note = profile_calibration_note(plan.profile_provenance, plan.pipeline_parallel)
+        lines.append(f"- {note}")
     lines.append("")
 
 

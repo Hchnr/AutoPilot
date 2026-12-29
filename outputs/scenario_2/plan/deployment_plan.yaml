@@ -30,6 +30,12 @@ planned_avg_rps: 0.08394442543258661
 planned_peak_rps: 0.18333333333333332
 precision: fp8
 prefill_chunk_size: 1024
+profile_provenance:
+  backend_version_requirement: '>=0.6.0'
+  calibration_backend: null
+  calibration_model: null
+  planned_model: qwen3-32b
+  source: exact
 rationale:
   max_num_seqs: Estimated concurrency too low (4.7); the batch derived from "concurrency
     x 1.5" falls below the floor 16 (a smaller concurrency cap drags down single-replica

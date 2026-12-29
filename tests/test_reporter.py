@@ -215,21 +215,12 @@ class TestPlanReporter:
         assert "Peak concurrency" not in report
 
     def test_pp_plan_discloses_unmeasured_pipeline(self):
-        """Regression: for PP>1 the latency/throughput come from a TP profile; the report must state that pipeline bubbles are not modeled.
-
-        Profile keys are (gpu, backend, precision, tp) with no pipeline
-        dimension. A 70B model that only fits PP=2 got a report reading "P95 TTFT
-        433ms, capacity headroom 55.54%, High confidence (1.00): Profile data
-        available for this configuration" — readers take that as a calibrated
-        PP=2 topology, while both numbers are a direct reuse of a single-stage
-        profile.
-        """
+        """A profile match estimates TTFT, ITL and throughput independently of PP."""
         report = self._render(_plan(pipeline_parallel=2))
-        assert "⚠️ **PP=2 was never measured**" in report
-        assert "carry no pipeline dimension" in report
-        assert "efficiency loss" in report
-        assert "the capacity headroom is an upper bound" in report
-        assert "PP=2 pipeline behaviour is not separately calibrated" in report
+        assert "⚠️ PP=2 has no separate calibration lookup" in report
+        assert "Profile keys cover GPU, backend, precision and TP" in report
+        assert "about 50% efficiency loss" in report
+        assert "Measure latency and throughput on the target topology" in report
 
     def test_fractional_constraint_and_pipeline_loss_keep_precision(self):
         """Regression: the plan report's percentages must not truncate user-declared
@@ -258,12 +249,11 @@ class TestPlanReporter:
         assert "Required minimum: 12%" not in report
 
     def test_pp1_plan_has_no_pipeline_note(self):
-        """Control: with PP=1 the profile describes this topology by itself, so no extra warning line."""
+        """PP=1 has no overhead from pipeline bubbles."""
         report = self._render(_plan())
-        assert "was never measured" not in report
-        assert "not separately calibrated" not in report
+        assert "no separate calibration lookup" not in report
         assert any(
-            line.endswith("Profile data available for this configuration")
+            line.endswith("Exact profile match on GPU, backend, precision and TP")
             for line in report.splitlines()
         )
 

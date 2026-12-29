@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from autopilot.models.backend import VALID_KV_CACHE_DTYPES, VALID_PRECISIONS
 from autopilot.models.base import StrictInputModel
+from autopilot.models.profile import ProfileProvenance
 
 
 class DeploymentPlan(StrictInputModel):
@@ -75,8 +76,8 @@ class DeploymentPlan(StrictInputModel):
     # Memory headroom = (gpu_memory - peak_memory) / gpu_memory; higher is safer
     estimated_memory_headroom: float = Field(default=0.0, ge=0, le=1)
     # The **per-sequence context length** assumed when estimating KV cache /
-    # peak memory. KV is reserved for the trace's P99 context
-    # (`min(input_p99 + output_p99, max_model_len)`), while the model itself
+    # peak memory. KV is reserved for the P99 of per-request token totals,
+    # rounded up and capped at max_model_len, while the model itself
     # can accept requests up to max_model_len. If the output only gives
     # "bytes per token" and "peak memory X GB", the reader cannot tell what
     # context length that peak corresponds to, and thus cannot see that
@@ -106,6 +107,7 @@ class DeploymentPlan(StrictInputModel):
     # Score
     score: float = Field(default=0.0, ge=0, le=1)
     confidence: float = Field(default=1.0, ge=0, le=1)
+    profile_provenance: ProfileProvenance | None = None
 
     # Rationale for the decision
     rationale: dict[str, str] = {}

@@ -132,11 +132,37 @@ profiles:
       pcie: 1.30
 ```
 
+## Declare Calibration Scope
+
+An existing `runtime_profiles.yaml` can add a `calibration` block next to
+`profiles`. Record the measured model, backend version, and observed pipeline
+parallel widths when they are known.
+
+```yaml
+calibration:
+  model_name: qwen3-32b
+  backends:
+    vllm:
+      version: "0.6.9"
+      pipeline_parallel_values: [1]
+```
+
+`deployment_plan.yaml` and `alternatives.json` record the lookup source and
+the declared scope as `profile_provenance`. The terminal and decision report
+show mismatches against the planned model and PP. Omitted metadata has unknown
+coverage. The backend version in the calibration scope comes from the profile
+file. The backend specification's version is a separate requirement.
+
+Scope describes the file's measurements at the model and backend level.
+Estimates still look up profiles by GPU type, backend, precision, and TP.
+Calibrate the target deployment when its model or topology falls outside that
+scope.
+
 ## How Profile Availability Affects Plan Quality
 
 | Profile availability | Confidence | Impact |
 |---------------|--------|------|
-| Exact match | 1.0 | Latency estimates are reliable; scoring is trustworthy |
+| Exact match | 1.0 | Matches GPU type, backend, precision, and TP. Consult calibration scope for the model, backend version, and PP. |
 | Same GPU/backend, different TP | 0.7 | Interpolated, reasonable accuracy |
 | Different GPU type | 0.5 | Conservative scaling; plan is marked medium confidence |
 | No relevant profile | 0.3 | Default assumptions; plan is marked low confidence with verification recommendations |

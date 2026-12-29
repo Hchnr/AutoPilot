@@ -1,8 +1,8 @@
 """Historical runtime profiles."""
 
-from typing import get_args
+from typing import Annotated, Literal, get_args
 
-from pydantic import ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field, PositiveInt, StringConstraints, field_validator
 
 from autopilot.models.backend import VALID_PRECISIONS
 from autopilot.models.base import StrictInputModel
@@ -17,6 +17,39 @@ VALID_TOPOLOGIES = frozenset(get_args(Topology))
 # reference it, avoiding the same concept having three different numbers
 # (1.35/1.5/1.2) across layers.
 DEFAULT_COMMUNICATION_PENALTY: dict[str, float] = {"nvlink": 1.0, "pcie": 1.35}
+
+ProfileSource = Literal["exact", "interpolated", "scaled", "default"]
+_CalibrationName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class BackendCalibration(StrictInputModel):
+    """Version and pipeline widths documented for measurements on a backend."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: _CalibrationName | None = None
+    pipeline_parallel_values: list[PositiveInt] | None = Field(default=None, min_length=1)
+
+
+class ProfileCalibration(StrictInputModel):
+    """Optional scope documented for the profile file as a whole."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model_name: _CalibrationName | None = None
+    backends: dict[_CalibrationName, BackendCalibration] = Field(default_factory=dict)
+
+
+class ProfileProvenance(StrictInputModel):
+    """The profile lookup source and declared scope used at plan time."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: ProfileSource
+    planned_model: str
+    backend_version_requirement: str | None = None
+    calibration_model: str | None = None
+    calibration_backend: BackendCalibration | None = None
 
 
 class RuntimeProfile(StrictInputModel):
@@ -118,6 +151,7 @@ class ProfilesConfig(StrictInputModel):
     model_config = ConfigDict(extra="forbid")
 
     profiles: list[RuntimeProfile]
+    calibration: ProfileCalibration | None = None
 
     @field_validator("profiles")
     @classmethod

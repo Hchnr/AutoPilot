@@ -20,7 +20,7 @@ from autopilot.reporter.reconcile_reporter import UNRESOLVED_SIGNAL_KEYS
 #: Confidence tier → description of the profile provenance in the terminal
 #: summary (same criteria as the report's Confidence section)
 _CONFIDENCE_NOTES = {
-    "exact": "exactly matched calibrated profile",
+    "exact": "exact profile match on GPU, backend, precision and TP",
     "interpolated": "profile interpolated/extrapolated from measured tiers on the same GPU",
     "scaled": "profile scaled from measured values on another GPU type with a conservative factor",
     "default": "no calibrated profile available; estimates use conservative defaults",

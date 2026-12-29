@@ -298,7 +298,7 @@ class SafeguardEngine:
 
 > Both latency estimates are computed against **peak concurrency** (`workload.peak_concurrency`): an SLO is a promise to every request, including those at the peak, and capacity headroom is already estimated with `peak_rps`. Under bursty traffic the report writes both average concurrency and `Peak concurrency: N at peak RPS` in the Workload Summary — writing only average concurrency makes readers take it as the SLO evaluation's denominator and miss that concurrency at the peak is an order of magnitude higher (per-replica concurrency beyond the batch ceiling requires multiple queuing rounds).
 >
-> With `PP>1` this section gains one more ⚠️: the runtime profile key is `(gpu_type, backend, precision, tp)` with no `pp` dimension, so a PP=2 plan's TTFT/ITL and capacity headroom all come from a **single-stage profile**; the pipeline bubble (worst case `(PP-1)/PP` efficiency loss) is unmodeled, so that headroom is an upper bound — measure per-token latency and throughput on the target deployment first before sizing replicas from it. `Confidence Assessment`'s `High confidence ... for this configuration` also adds "it describes a single-stage TP topology".
+> With `PP>1`, the report explains that the profile lookup has no PP dimension and the estimator leaves pipeline bubbles unmodeled. The Confidence Assessment shows the profile file's declared model, backend version, and PP calibration scope.
 
 ## Alternatives
 | # | GPU Pool | Backend | TP | PP | Precision | KV Dtype | Replicas | Cost/hr | Score | Trade-off |

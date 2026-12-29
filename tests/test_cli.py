@@ -373,16 +373,7 @@ class TestCli:
         assert any("fp8 KV cache" in m for m in messages)
 
     def test_plan_flags_unmeasured_pipeline_parallel(self, tmp_path):
-        """Regression: with PP>1 the terminal must state that "confidence 1.00" only
-        covers a single pipeline stage.
-
-        runtime_profiles keys are (gpu, backend, precision, tp) with no pipeline
-        dimension: PP=2 TTFT/ITL and capacity headroom are copied straight from the
-        TP=4 single-stage profile, without bubble. The report carries this ⚠️, but
-        the terminal printed "confidence 1.00 (exactly matched calibrated profile)",
-        reading as if this topology had been measured. Setting GPU unit price to 0
-        is the shortest path to push PP=2 to the top.
-        """
+        """The terminal warns that an exact profile lookup is independent of PP."""
         cluster_text = (EYAMPLES / "cluster.yaml").read_text(encoding="utf-8")
         cluster_path = tmp_path / "cluster.yaml"
         cluster_path.write_text(
@@ -395,15 +386,15 @@ class TestCli:
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
         assert "PP=2" in result.output
-        assert "PP=2 was never measured" in result.output
-        assert "the confidence above only covers the single-stage profile" in result.output
+        assert "PP=2 has no separate calibration lookup" in result.output
+        assert "Profile keys cover GPU, backend, precision and TP" in result.output
         assert "50% efficiency loss" in result.output
 
     def test_plan_no_pp_note_when_pipeline_is_one(self, tmp_path):
-        """Control: with PP=1 the "never measured" pipeline warning must not appear."""
+        """PP=1 has no overhead from pipeline bubbles."""
         result = CliRunner().invoke(main, _plan_args(str(tmp_path / "plan")))
         assert result.exit_code == 0, result.output
-        assert "was never measured" not in result.output
+        assert "no separate calibration lookup" not in result.output
 
     def test_plan_warns_when_gpu_price_is_zero(self, tmp_path):
         """Regression: when the unit price is 0 the terminal must state that cost is
@@ -824,7 +815,42 @@ class TestCli:
         result = CliRunner().invoke(main, _plan_args(str(out)))
         assert result.exit_code == 0, result.output
         # the example scenario recommended combo (H800-80GB/vllm/fp8 tp=4) has an exact profile
-        assert "Recommended plan confidence: 1.00 (exactly matched calibrated profile)" in result.output
+        assert (
+            "Recommended plan confidence: 1.00 (exact profile match on GPU, backend, precision and TP)"
+            in result.output
+        )
+        assert "model undeclared, backend version undeclared, and PP values undeclared" in result.output
+
+    def test_plan_records_declared_profile_scope(self, tmp_path):
+        original = yaml.safe_load((EYAMPLES / "runtime_profiles.yaml").read_text())
+        original["calibration"] = {
+            "model_name": "historical-model",
+            "backends": {"vllm": {"version": "0.6.9", "pipeline_parallel_values": [2]}},
+        }
+        profiles = tmp_path / "profiles.yaml"
+        profiles.write_text(yaml.safe_dump(original), encoding="utf-8")
+        out = tmp_path / "plan"
+        args = _plan_args(str(out))
+        args[args.index("--profiles") + 1] = str(profiles)
+        result = CliRunner().invoke(main, args)
+        assert result.exit_code == 0, result.output
+        report = (out / "decision_report.md").read_text(encoding="utf-8")
+        for text in (result.output, report):
+            assert "model historical-model, backend version 0.6.9, and PP values 2" in text
+            assert "planned model qwen3-32b differs from calibration" in text
+            assert "planned PP=1 is outside the declared scope" in text
+
+        artifact = yaml.safe_load((out / "deployment_plan.yaml").read_text(encoding="utf-8"))
+        assert artifact["profile_provenance"] == {
+            "source": "exact",
+            "planned_model": "qwen3-32b",
+            "backend_version_requirement": ">=0.6.0",
+            "calibration_model": "historical-model",
+            "calibration_backend": {"version": "0.6.9", "pipeline_parallel_values": [2]},
+        }
+        alternatives = json.loads((out / "alternatives.json").read_text(encoding="utf-8"))
+        assert alternatives
+        assert all(alt["profile_provenance"]["planned_model"] == "qwen3-32b" for alt in alternatives)
 
     def test_plan_flags_degraded_confidence(self, tmp_path):
         """Regression: when the Recommended plan rests on a scaled/default profile, the
@@ -851,7 +877,7 @@ class TestCli:
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
         assert "Recommended plan confidence: " in result.output
-        assert "exactly matched calibrated profile" not in result.output
+        assert "exact profile match on GPU, backend, precision and TP" not in result.output
         assert "validate on the target GPU before rollout" in result.output
 
     def test_reconcile_runs(self, tmp_path):
