@@ -23,6 +23,7 @@ from autopilot.planner.candidate_generator import (
     _fit_max_num_seqs,
     generate_candidates,
 )
+from autopilot.planner.scorer import score_and_rank
 
 
 def _backends_without_chunked_prefill() -> BackendsConfig:
@@ -579,7 +580,8 @@ class TestReplicasSizedByCapacityDemand:
                 "a single replica's capacity headroom is negative and would be eliminated at scoring"
             )
 
-    def test_default_profile_fallback_keeps_concurrency_based_replicas(
+    @pytest.mark.parametrize(("pool_size", "budget"), [(8, 8), (8, 7), (7, 8)])
+    def test_default_profile_sizes_to_capacity_within_limits(
         self,
         model,
         cluster,
@@ -587,16 +589,25 @@ class TestReplicasSizedByCapacityDemand:
         slo,
         long_input_low_concurrency,
         unmatched_profiles,
+        pool_size,
+        budget,
     ):
-        """Without a profile, replica count must not be scaled up by a conservative guess (it inflates cost)."""
+        """Two replicas can pass on default estimates, if both limits allow them."""
+        cluster.gpu_pools[0].count = pool_size
+        slo.constraints.maximum_gpu_count = budget
+        slo.constraints.p95_ttft_ms = 2000
+        workload = long_input_low_concurrency.model_copy(
+            update={"avg_rps": 2.0, "peak_rps": 2.0}
+        )
+        lookup = ProfileLookup(profiles=unmatched_profiles)
         candidates = generate_candidates(
             model,
             cluster,
             backends,
-            long_input_low_concurrency,
+            workload,
             MemoryEstimator(model=model),
             slo,
-            ProfileLookup(profiles=unmatched_profiles),
+            lookup,
         )
         targets = [
             c
@@ -606,11 +617,17 @@ class TestReplicasSizedByCapacityDemand:
             and c.precision == "bf16"
             and c.tensor_parallel == 4
             and c.pipeline_parallel == 1
+            and c.kv_cache_dtype == "auto"
         ]
-        assert targets
-        for c in targets:
-            # Concurrency interpretation: int(8 x 1.2 x 1.0 / 16) + 1 = 1
-            assert c.replicas == 1
+        (target,) = targets
+        assert target.replicas == min(pool_size, budget) // 4
+        ranked = score_and_rank(targets, workload, slo, lookup, cluster)
+        if pool_size == budget == 8:
+            assert ranked[0].confidence == 0.3
+            assert ranked[0].estimated_capacity_headroom == pytest.approx(0.20)
+            assert ranked[0].estimated_hourly_cost == pytest.approx(28.0)
+        else:
+            assert ranked == []
 
     def test_headroom_close_to_one_requires_proportional_replicas(
         self, long_input_low_concurrency, measured_profiles

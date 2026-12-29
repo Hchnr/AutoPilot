@@ -584,13 +584,11 @@ def _required_replicas_by_capacity(
     the fix it is TP=4/2 replicas (score 0.732, confidence 1.00, estimated
     TTFT 269ms vs 338ms) at the same total price.
 
-    Only enabled with measured data or data interpolated/scaled from
-    measurements: ``source == "default"`` is a conservative guess (prefill at
-    only 5000 tok/s); scaling up replicas by a guessed value would inflate the
-    cost of GPUs without a profile. That case is left to the scoring stage,
-    which judges capacity headroom with the same guessed profile.
+    The scorer applies the same throughput floor to conservative defaults.
+    Sizing with those estimates lets low-confidence candidates reach the
+    scorer at a potentially feasible replica count within pool and GPU limits.
     """
-    if profile_result is None or profile_result.source == "default":
+    if profile_result is None:
         return 1
     profile = profile_result.profile
     decode_capacity = profile.maximum_decode_tokens_per_second
