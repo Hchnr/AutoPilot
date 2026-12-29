@@ -841,6 +841,45 @@ def forecast_backtest_command(telemetry_path, period_windows, window_seconds, ho
         raise click.ClickException(str(exc)) from exc
 
 
+@main.command("kubernetes-apply")
+@click.option("--plan", "plan_path", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--actions", "actions_path", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--deployment", required=True)
+@click.option("--namespace", required=True)
+@click.option("--journal", "journal_path", required=True, type=click.Path(dir_okay=False))
+@click.option("--context")
+@click.option("--timeout-seconds", type=click.FloatRange(min=0), default=0.0, show_default=True)
+def kubernetes_apply(plan_path, actions_path, deployment, namespace, journal_path, context, timeout_seconds):
+    """Apply one replica action to a Deployment using a recoverable journal."""
+    import json
+
+    from autopilot.integrations.kubernetes import KubernetesError, apply_scale
+
+    try:
+        result = apply_scale(
+            plan_path, actions_path, name=deployment, namespace=namespace,
+            journal_path=journal_path, context=context, timeout_seconds=timeout_seconds,
+        )
+    except (KubernetesError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(result, indent=2))
+
+
+@main.command("kubernetes-rollback")
+@click.option("--journal", "journal_path", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--timeout-seconds", type=click.FloatRange(min=0), default=0.0, show_default=True)
+def kubernetes_rollback(journal_path, timeout_seconds):
+    """Restore a replica count if the recorded operation still owns it."""
+    import json
+
+    from autopilot.integrations.kubernetes import KubernetesError, rollback_scale
+
+    try:
+        result = rollback_scale(journal_path, timeout_seconds=timeout_seconds)
+    except (KubernetesError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(result, indent=2))
+
 
 if __name__ == "__main__":
     main()
