@@ -130,6 +130,17 @@ where:
   out), but the report must state this in `## Estimated Latency` and `Confidence Assessment`, and treat capacity
   headroom as an "upper bound", not measured extrapolation.
 
+The profile model estimates latency from prefill throughput, fixed overhead,
+communication and per-replica load. Calibrate profiles with measurements from
+the target deployment. The [local verification guide](local-verification.md)
+covers measuring TTFT and ITL on a running server.
+
+The planner treats `p99_e2e_ms` as an advisory budget. It estimates P99
+end-to-end latency as `P95 TTFT + P95 ITL × max(P99 output tokens − 1, 0)`.
+When that estimate exceeds an explicitly declared budget, both the terminal
+summary and `decision_report.md` warn. Candidate filtering uses the TTFT and
+ITL limits and retains candidates with an end-to-end warning.
+
 ### Capacity headroom
 
 Capacity headroom considers both the prefill and decode bottlenecks, taking the tighter side:
@@ -153,7 +164,9 @@ headroom_score = min(capacity_headroom, 1.0)       # larger headroom → higher 
 latency_score  = (ttft_margin + itl_margin) / 2    # larger SLO margin → higher score
 ```
 
-The final weighted score depends on the optimization objective:
+The final score is `w_cost × cost_score + w_headroom × headroom_score +
+w_latency × latency_score + w_conf × confidence`. The optimization objective
+sets the weights.
 
 | Objective | cost | headroom | latency | confidence |
 |------|------|----------|---------|------------|
@@ -166,6 +179,19 @@ and `secondary=maximize_goodput` prefers the one with more headroom.
 
 > Latency-sensitive workloads (`is_latency_sensitive`) shift 0.05 from the cost weight to latency
 > (only when the cost weight > 0), so the effective weights may differ slightly from the table.
+
+### Spot pricing
+
+Set `pricing_model: spot` on a pool in `cluster.yaml`. Cost scoring uses
+the pool's `hourly_cost_per_gpu`. If the recommended pool uses spot capacity,
+the plan report discloses reclamation risk and lists any on-demand fallback
+pools in the cluster.
+
+Spot reclamation can interrupt in-flight requests and discard their KV state.
+For the decode pool in a prefill-heavy workload, the disaggregation advisory
+prefers on-demand capacity unless the lowest spot rate is below the lowest
+on-demand rate divided by `1.10`. For a decode-heavy workload, it prefers
+on-demand capacity among pools tied for the largest per-GPU memory.
 
 ### Ranking and deduplication
 

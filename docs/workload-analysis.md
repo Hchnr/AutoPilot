@@ -71,7 +71,10 @@ The initial value is only a coarse tier by memory **capacity**; the real KV foot
 
 ### Time pattern detection
 
-Observation windows are bucketed into 5-minute buckets, **using only buckets fully covered by [min_ts, max_ts]** (avoiding under-counting partial first/last buckets as valleys), and checks whether the peak-valley RPS difference exceeds 50% of the mean **and the absolute difference exceeds 1 record** (below that floor it is a quantization artifact of whole-window rounding; uniform traffic must not be flagged). With fewer than 3 full windows there are not enough samples to judge, so no time pattern is reported. Note the criterion counts only **fully covered windows**, not non-empty buckets: when two bursts are separated by complete idle periods (e.g., a batch at 10:00 and one at 10:20 with 3 windows of 0 RPS in between), there are only 2 non-empty buckets but 4 full windows and the valley truly is 0, so a time pattern should still be detected. A time pattern suggests the system might benefit from time-based scaling policies (not implemented in the current version, but flagged for operators).
+Observation windows are bucketed into 5-minute buckets, **using only buckets fully covered by [min_ts, max_ts]** (avoiding under-counting partial first/last buckets as valleys), and checks whether the peak-valley RPS difference exceeds 50% of the mean **and the absolute difference exceeds 1 record** (below that floor it is a quantization artifact of whole-window rounding; uniform traffic must not be flagged). With fewer than 3 full windows there are not enough samples to judge, so no time pattern is reported. Note the criterion counts only **fully covered windows**, not non-empty buckets: when two bursts are separated by complete idle periods (e.g., a batch at 10:00 and one at 10:20 with 3 windows of 0 RPS in between), there are only 2 non-empty buckets but 4 full windows and the valley truly is 0, so a time pattern should still be detected.
+
+This flag describes variation in the planning trace. For repeated patterns in
+runtime telemetry, reconcile can also use [opt-in seasonal forecasting](seasonality.md#opt-in-reconcile-integration).
 
 ### Load classification
 

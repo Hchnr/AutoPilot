@@ -2,93 +2,81 @@
 
 ## Overview
 
-AutoPilot is composed of a set of composable modules, each with a single responsibility:
+`plan` explores deployment configurations offline using static inputs. `reconcile`
+uses runtime telemetry to recommend adjustments to a plan. Both workflows use the
+same typed data models. The [CLI guide](cli.md) also covers applying, rolling back,
+and locally verifying a plan.
+
+## Project Structure
 
 ```
 src/autopilot/
-├── cli.py                     # Click CLI — parses arguments, invokes the orchestrator
-├── orchestrator.py            # Chains modules to complete the plan/reconcile workflows
-├── loader.py                  # Deserializes YAML/JSONL into Pydantic models
-├── models/                    # Pydantic v2 data contracts
-│   ├── model_spec.py          # Large model architecture definitions
-│   ├── cluster.py             # GPU resource pool specs
-│   ├── backend.py             # Inference backend capability definitions
-│   ├── traffic.py             # Per-request traffic records + WorkloadSummary
-│   ├── profile.py             # Runtime profiles
-│   ├── slo.py                 # SLO objectives and constraints
-│   ├── plan.py                # Deployment plan + PlanResult
-│   └── telemetry.py           # Runtime metrics + ReconcileAction/Result
+├── cli.py                      # Click command entry points
+├── orchestrator.py             # Public imports for plan_workflow and reconcile_workflow
+├── loader.py                   # Load and validate YAML and JSONL inputs
+├── models/                     # Pydantic v2 input and result models
+├── workflows/
+│   ├── plan.py                 # Planning and artifact writing
+│   └── reconcile.py            # Telemetry analysis, decisions, and artifact writing
 ├── analyzer/
-│   └── workload.py            # Traffic → WorkloadSummary
+│   ├── workload.py             # Analyze request logs
+│   ├── capacity.py             # Estimate per-replica serving capacity
+│   └── seasonality.py          # Detect and forecast repeating traffic patterns
 ├── estimator/
-│   ├── memory.py              # Architecture → GPU memory requirements
-│   └── profile_lookup.py      # Configuration → latency estimates (with multi-level fallback)
+│   ├── memory.py               # Estimate per-GPU memory requirements
+│   └── profile_lookup.py       # Match runtime profiles or select fallbacks
 ├── planner/
-│   ├── candidate_generator.py # Exhaustive search of the space + pruning
-│   └── scorer.py              # Multi-objective scoring and ranking
+│   ├── candidate_generator.py  # Search and prune deployment configurations
+│   └── scorer.py               # Estimate latency, score, and rank candidates
 ├── reconciler/
-│   ├── analyzer.py            # Telemetry → trend summary
-│   ├── decision_engine.py     # Trends → adjustment actions
-│   ├── safeguards.py          # Oscillation prevention controls
-│   └── state.py               # Cross-cycle state persistence (cooldown windows)
-└── reporter/
-    ├── plan_reporter.py       # PlanResult → decision_report.md
-    └── reconcile_reporter.py  # ReconcileResult → decision_log.md
+│   ├── analyzer.py             # Summarize telemetry trends
+│   ├── decision_engine.py      # Public imports for the decision engine
+│   ├── decision/               # Signal detection and action selection
+│   ├── safeguards.py           # Cooldown and per-cycle action limits
+│   ├── state.py                # Persist cooldown across reconcile runs
+│   └── executor.py             # Apply and roll back plan file changes
+├── reporter/                   # Format console messages, reports, and metrics
+└── verifier/                   # Launch local backends and measure serving latency
 ```
 
 ## Data Flow — Plan
 
 ```
-model.yaml ─────────┐
-cluster.yaml ───────┤
-backends.yaml ──────┤──→ loader.py ──→ typed models
-traffic.jsonl ──────┤                      │
-profiles.yaml ──────┤                      ▼
-slo.yaml ───────────┘              orchestrator.plan_workflow()
-                                           │
-                    ┌──────────────────────┼───────────────────────┐
-                    ▼                      ▼                       ▼
-           workload.analyze()    memory.MemoryEstimator    profile_lookup.ProfileLookup
-                    │                      │                       │
-                    └──────────────────────┼───────────────────────┘
-                                           ▼
-                              candidate_generator.generate_candidates()
-                                           │
-                                           ▼
-                              scorer.score_and_rank()
-                                           │
-                                           ▼
-                              PlanResult (recommended plan + alternatives)
-                                           │
-                                           ▼
-                              reporter → deployment_plan.yaml
-                                        → alternatives.json
-                                        → decision_report.md
+model.yaml ────────────┐
+cluster.yaml ──────────┤
+backends.yaml ─────────┤
+traffic.jsonl ─────────┤
+runtime_profiles.yaml ─┤
+slo.yaml ──────────────┘
+           │
+           ▼
+     Load typed inputs → Analyze workload
+           │
+           ▼
+     Generate feasible candidates with memory estimates and runtime profiles
+           │
+           ▼
+     Estimate latency, score, and rank candidates
+           │
+           ▼
+     Write deployment_plan.yaml, alternatives.json, and decision_report.md
 ```
 
 ## Data Flow — Reconcile
 
 ```
 deployment_plan.yaml ──┐
-telemetry.jsonl ───────┘──→ loader.py ──→ typed models
-                                              │
-                                              ▼
-                                   orchestrator.reconcile_workflow()
-                                              │
-                              ┌────────────────┼────────────────┐
-                              ▼                                 ▼
-                   analyzer.analyze_telemetry()      decision_engine.decide_actions()
-                              │                                 │
-                              └────────────────┬────────────────┘
-                                               ▼
-                                    safeguards.is_allowed()
-                                               │
-                                               ▼
-                                    ReconcileResult (action list)
-                                               │
-                                               ▼
-                                    reporter → actions.json
-                                             → decision_log.md
+telemetry.jsonl ────────┘
+           │
+           ▼
+     Load typed inputs and resolve SLO constraints
+           │
+           ▼
+     Analyze telemetry → Propose actions → Check safeguards
+           │
+           ▼
+     Write actions.json, decision_log.md, and metrics.txt
+     Persist reconcile_state.json when an action is recommended
 ```
 
 ## Design Principles
@@ -97,4 +85,4 @@ telemetry.jsonl ───────┘──→ loader.py ──→ typed mode
 2. **Determinism** — identical inputs always produce identical outputs (no randomness in scoring)
 3. **Explicit confidence** — every estimate carries a confidence score (0-1) that states data quality
 4. **Safe degradation** — when profile data is missing, conservative estimates are used and flagged with low confidence
-5. **Separation of concerns** — the Plan phase is purely offline; the Reconcile phase is purely reactive; models are shared but state is not
+5. **Scoped state** — offline planning and telemetry-driven reconciliation share data models. Reconcile stores cooldown state across runs.
