@@ -435,6 +435,11 @@ def write_telemetry(
         ok = [s for s in bucket if s.error is None]
         ttfts = [s.ttft_ms for s in ok if s.ttft_ms is not None]
         itls = [v for s in ok for v in s.itl_ms]
+        if not ttfts or not itls:
+            raise BenchError(
+                f"telemetry window {i} has no measured TTFT or per-token ITL; "
+                "cannot emit reconcile telemetry without inventing a latency value"
+            )
         errors = sum(1 for s in bucket if s.error is not None)
         queue_depth = (
             int(round(sum(m.queue_depth for m in metrics_bucket) / len(metrics_bucket)))

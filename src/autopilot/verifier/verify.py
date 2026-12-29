@@ -175,8 +175,7 @@ def run_verification(
             f" {adapter.name} /metrics; gpu_utilization is the busy-slot ratio"
             " requests_processing / total parallel slots — the harness does not read"
             " a GPU compute utilization ratio, so treat 0.0 from an unsampled window"
-            " as unknown; token ITL is unavailable for stream chunks, so an emitted"
-            " ITL value of 0.0 is unknown; a window shorter than reconcile's 300s window will be"
+            " as unknown; a window shorter than reconcile's 300s window will be"
             " merged into one record by reconcile)"
         )
 

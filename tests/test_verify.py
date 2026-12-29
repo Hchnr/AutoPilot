@@ -665,8 +665,9 @@ class TestBench:
             # window 0: fast and slow ttft (p95 must reflect 100 only)
             RequestSample(ttft_ms=50.0, itl_ms=[5.0], output_tokens=2, end_offset_s=10.0),
             RequestSample(ttft_ms=100.0, itl_ms=[5.0], output_tokens=2, end_offset_s=20.0),
-            # window 1: nothing but an error
+            # window 1: one error and a successful measured request
             RequestSample(error="HTTP 500: boom", end_offset_s=310.0),
+            RequestSample(ttft_ms=120.0, itl_ms=[8.0], output_tokens=2, end_offset_s=311.0),
             # window 2: violating ttft
             RequestSample(ttft_ms=900.0, itl_ms=[40.0], output_tokens=2, end_offset_s=620.0),
         ]
@@ -683,8 +684,8 @@ class TestBench:
         assert records[0].kv_cache_utilization == 0.4
         assert records[0].gpu_utilization == 0.0  # no metrics samples/total_slots
         assert records[0].error_rate == 0.0
-        assert records[1].p95_ttft_ms == 0.0  # error-only window has no successful sample
-        assert records[1].error_rate == 1.0
+        assert records[1].p95_ttft_ms == 120.0
+        assert records[1].error_rate == 0.5
         assert records[2].p95_ttft_ms == 900.0
         assert records[2].p95_itl_ms == 40.0
         # timestamps step by exactly one window so reconcile sees consecutive windows
@@ -761,7 +762,7 @@ slo_snapshot:
             output_dir=out,
             slo_path=slo,
             ready_timeout=10,
-            emit_telemetry=True,
+            emit_telemetry=False,
             telemetry_window_seconds=1.0,
         )
         assert passed is False
@@ -777,9 +778,23 @@ slo_snapshot:
         assert metrics["kv_cache_usage_ratio"] == 0.25
         unmapped = {f["field"] for f in metrics["unmapped_plan_fields"]}
         assert "precision" in unmapped
-        assert (out / "telemetry.jsonl").exists()
-        assert "gpu_utilization is the busy-slot ratio" in report
+        assert not (out / "telemetry.jsonl").exists()
         assert "- Utilization (busy slots):" in report
+
+    def test_verify_refuses_missing_token_itl_telemetry(self, tmp_path, fake_binary):
+        plan, _ = self._expected(tmp_path)
+        out = tmp_path / "out"
+        with pytest.raises(BenchError, match="no measured TTFT or per-token ITL"):
+            run_verification(
+                plan, tmp_path / "m.gguf", binary=str(fake_binary), port=18926,
+                ngl=0, requests=2, concurrency=1, max_tokens=4, prompt="hi",
+                output_dir=out, emit_telemetry=True, telemetry_window_seconds=1.0,
+            )
+        assert not (out / "telemetry.jsonl").exists()
+        from autopilot.loader import InputLoadError, load_telemetry
+
+        with pytest.raises(InputLoadError, match="telemetry.jsonl"):
+            load_telemetry(out / "telemetry.jsonl")
 
     def test_tight_slo_fails_with_reason(self, tmp_path, fake_binary):
         plan, slo = self._expected(
