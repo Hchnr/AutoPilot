@@ -97,3 +97,20 @@ A source disappearing entirely from Prometheus cannot be detected by
 `min(timestamp(...))` alone; compare expected and discovered targets in the
 monitoring system. Reconcile's JSONL format does not encode unknown values, so
 no output is produced when required measurements are absent.
+
+## Optional Prometheus engine integration test
+
+To test actual PromQL evaluation against a local Prometheus executable, set
+`AUTOPILOT_PROMETHEUS_BINARY` to its path and run:
+
+```bash
+AUTOPILOT_PROMETHEUS_BINARY=/path/to/prometheus \
+  python -m pytest tests/test_prometheus_real_integration.py -q -rs
+```
+
+The test is skipped unless the binary is explicitly provided. It starts an
+isolated Prometheus and a synthetic metrics exporter on loopback using temporary
+storage, then checks histogram aggregation, source-window quality, missing
+series rejection and process cleanup. All input is synthetic; this does not
+validate any real vLLM, GPU exporter, Kubernetes cluster, or production metric
+configuration. The test has bounded startup and cleanup waits.
