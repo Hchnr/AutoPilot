@@ -48,6 +48,7 @@ from benchmark_policies import (  # noqa: E402
     _PolicyStats,
     _Request,
 )
+from benchmark_provenance import code_provenance  # noqa: E402
 
 
 def _serve_interval(
@@ -451,6 +452,8 @@ def run_simulation(
             runs.append(simulate(policy, profile, spec))
     rows = aggregate_runs(runs)
     metadata = {
+        "result_kind": "simulation",
+        "provenance": code_provenance(),
         "preset": preset,
         "description": (
             f"{trace_spec.shape} workload, {trace_spec.duration:g} s, "

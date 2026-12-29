@@ -154,6 +154,22 @@ For cost-saver numbers, repeat the first three commands with
 `--policies autopilot --autopilot-cost-mode cost_saver` and a distinct
 output directory.
 
+## Reproducibility and result provenance
+
+Simulation `results.json` records the complete effective trace and capacity
+profile, per-policy per-seed runs, Python/platform details, the Git commit,
+whether tracked files were modified, and a SHA-256 fingerprint of the benchmark
+scripts, AutoPilot Python sources, and project configuration. The fingerprint
+captures local code edits even when a Git revision exists. Data-dependent
+external inputs should be retained alongside the result.
+
+`analyze --out` saves `results.json` with each original externally measured
+run, its SHA-256 input file hash, optional input `provenance` metadata, and
+the aggregate. Include runtime and model versions, hardware, load-generator
+configuration, warm-up and trace identity in `provenance`; these fields are
+provided by the operator and are not independently verified. Missing
+provenance is explicitly labeled in the report.
+
 ## Live-cluster results
 
 To compare actual deployed binaries instead of reference implementations, run

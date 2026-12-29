@@ -6,6 +6,7 @@ contract as ``simulate`` and renders the same markdown table.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sys
@@ -23,10 +24,10 @@ _COUNT_METRICS = {"requests", "replica_oscillations", "scale_up_events", "scale_
 _OPTIONAL_METRICS = {"cost_per_1k_requests", "capacity_gap_seconds", "scale_up_events", "scale_down_events"}
 
 
-def load_live_run(path: Path) -> dict[str, Any]:
+def load_live_run(path: Path, *, raw: bytes | None = None) -> dict[str, Any]:
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+        payload = json.loads(path.read_bytes() if raw is None else raw)
+    except (OSError, ValueError, UnicodeError) as exc:
         raise ValueError(f"{path}: cannot read benchmark results: {exc}") from exc
     if not isinstance(payload, dict) or "metrics" not in payload or "policy" not in payload:
         raise ValueError(f"{path}: expected keys 'policy' and 'metrics'")
@@ -66,27 +67,63 @@ def load_live_run(path: Path) -> dict[str, Any]:
     return payload
 
 
-def analyze_live(inputs: list[Path]) -> str:
+def collect_live_runs(inputs: list[Path]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Load live results and record a hash and optional provenance for each input."""
     runs = []
+    sources = []
     seen = set()
     for path in inputs:
-        run = load_live_run(path)
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            raise ValueError(f"{path}: cannot read benchmark results: {exc}") from exc
+        run = load_live_run(path, raw=raw)
         key = (run["policy"], run["seed"])
         if key in seen:
             raise ValueError(f"{path}: duplicate result for policy {key[0]!r}, seed {key[1]}")
         seen.add(key)
         runs.append(run)
+        provenance = run.get("provenance")
+        if provenance is not None and not isinstance(provenance, dict):
+            raise ValueError(f"{path}: provenance must be an object")
+        sources.append({
+            "input": str(path),
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "policy": run["policy"],
+            "seed": run["seed"],
+            "provenance": provenance,
+        })
+    return runs, sources
+
+
+def analyze_live(inputs: list[Path]) -> str:
+    runs, sources = collect_live_runs(inputs)
+    return render_live(runs, sources)
+
+
+def render_live(runs: list[dict[str, Any]], sources: list[dict[str, Any]]) -> str:
     rows = aggregate_runs(runs)
     schema = (
         '{"policy": "...", "metrics": {'
         + ", ".join(f'"{key}"' for key in REQUIRED_METRICS)
         + "}}"
     )
-    return render_markdown(
+    report = render_markdown(
         rows,
         "Live-cluster results (externally measured; not reproducible from this "
         f"repository alone). Schema per arm: {schema}.",
     )
+    lines = [
+        "\n## Input provenance\n",
+        "Input hashes identify the supplied files. User-provided provenance is not independently verified.\n",
+    ]
+    for source in sources:
+        detail = json.dumps(source["provenance"], sort_keys=True, ensure_ascii=False)
+        lines.append(
+            f"- {source['policy']} seed {source['seed']}: SHA-256 "
+            f"`{source['sha256']}`; provenance {detail if source['provenance'] is not None else 'not supplied'}"
+        )
+    return report + "\n".join(lines) + "\n"
 
 
 # ---------------------------------------------------------------------------
