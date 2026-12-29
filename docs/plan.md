@@ -960,3 +960,70 @@ the specified bytes, including in an unstable scenario. The report includes
 its assumptions and never claims source declarations were independently
 validated. A realistic comparison requires measuring a collocated baseline
 under the same traffic; this tool does not model or choose that baseline.
+
+
+## Multi-Model Shared Budget What-If
+
+Run `autopilot multi-model-budget --scenario budget.yaml` to evaluate
+existing model plans against declared pool quotas. This command produces
+JSON advisory output. It assumes every model replica uses dedicated integer
+GPUs, with TP × PP GPUs per replica. It does not schedule workloads or
+establish whether different models can share a GPU.
+
+Paths in the scenario are resolved relative to the scenario file.
+
+```yaml
+currency: USD
+pools:
+  - id: h800-sxm
+    gpu_type: H800-80GB
+    gpu_capacity: 8
+    hourly_cost_per_gpu: 3.5
+    source: measured
+    version: cluster-snapshot-2026-12-29
+    shared_resources:
+      cpu_cores: 32
+      host_memory_gib: 128
+      network_gbps: 20
+services:
+  - name: model-a
+    plan: model-a/deployment_plan.yaml
+    target_replicas: 1
+    source: assumed
+    version: service-config-v1
+    resources_per_replica:
+      cpu_cores: 8
+      host_memory_gib: 32
+      network_gbps: 2
+  - name: model-b
+    plan: model-b/deployment_plan.yaml
+    target_replicas: 2
+    source: assumed
+    resources_per_replica:
+      cpu_cores: 6
+      host_memory_gib: 16
+      network_gbps: 3
+```
+
+Each plan's GPU pool ID determines its pool. GPU type comparisons use exact
+strings and do not resolve aliases. Set pool and service `source` to
+`measured`, `assumed`, `mixed`, or `unknown`. These are user declarations.
+Optional versions help record their provenance. Each service output also
+records the plan's SHA-256 revision and its per-GPU memory estimate, which
+may be stale if the plan has been edited after planning.
+
+GPU, CPU, host memory, and network budgets report the known demand, missing
+service inputs and status. A known demand above a declared capacity is
+`exceeded`, including when other service demand is unknown. A missing
+capacity or nonzero service's missing demand is `unknown`. A pool whose
+declared GPU type differs from an active plan is `incompatible`, unless
+a capacity exceedance is already known. A pool without a declared GPU type
+has unknown compatibility. An aggregate `within_budget` result needs all
+capacities, per-replica values and matching GPU types. An unused service
+has no resource demand.
+
+Hourly cost sums only the declared GPU unit prices multiplied by requested
+GPU counts. Missing prices make the overall total unknown when GPUs are
+requested. CPU, RAM, networking and storage are excluded. Pool-level budget
+fit is not evidence that node-level GPU availability, placement topology,
+other running workloads or multi-model memory isolation are feasible.
