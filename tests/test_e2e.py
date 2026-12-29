@@ -643,18 +643,26 @@ class TestGoldenOutputs:
             output_dir=str(gen / "reconcile"),
         )
 
-        # Compare file-by-file (using the committed snapshot as the baseline so every committed artifact is covered).
-        # Skip local temp/system files (.DS_Store, reconcile_state.json) — they
-        # are gitignored and won't appear in a clean CI checkout; treating them
-        # as the baseline would cause spurious local test failures.
+        # Local state and macOS metadata are outside the committed snapshot.
         ignored_names = {".DS_Store", "reconcile_state.json"}
-        for golden_file in sorted(golden.rglob("*")):
-            if not golden_file.is_file() or golden_file.name in ignored_names:
-                continue
-            rel = golden_file.relative_to(golden)
-            gen_file = gen / rel
-            assert gen_file.exists(), f"{out_name} missing generated file: {rel}"
-            assert filecmp.cmp(golden_file, gen_file, shallow=False), (
+        golden_files = {
+            path.relative_to(golden)
+            for path in golden.rglob("*")
+            if path.is_file() and path.name not in ignored_names
+        }
+        generated_files = {
+            path.relative_to(gen)
+            for path in gen.rglob("*")
+            if path.is_file() and path.name not in ignored_names
+        }
+        assert golden_files, f"{out_name} has no committed golden files"
+        assert generated_files == golden_files, (
+            f"{out_name} artifact set differs: "
+            f"missing generated files {sorted(golden_files - generated_files)}; "
+            f"missing golden files {sorted(generated_files - golden_files)}"
+        )
+        for rel in sorted(golden_files):
+            assert filecmp.cmp(golden / rel, gen / rel, shallow=False), (
                 f"{out_name}/{rel} differs from the committed snapshot (golden drift)"
             )
 

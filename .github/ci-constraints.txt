@@ -1,0 +1,20 @@
+# Reproducible CI runtime and test tooling. The dependency compatibility job
+# installs from pyproject.toml without these constraints.
+annotated-types==0.6.0
+ast-serialize==0.13.1
+click==8.5.1
+coverage==7.14.3
+iniconfig==2.1.0
+librt==0.17.0
+mypy==2.4.1
+mypy-extensions==1.2.0
+packaging==24.2
+pathspec==1.1.1
+pluggy==1.5.0
+pydantic==2.10.3
+pydantic-core==2.27.1
+pytest==8.3.5
+pytest-cov==7.1.0
+pyyaml==6.0.2
+ruff==0.15.15
+typing-extensions==4.16.0
