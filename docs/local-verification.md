@@ -117,8 +117,9 @@ and blocks scale-down until measured ITL is available.
 
 The supported adapters write `verify_report.md` and `verify_metrics.json` to `--output`.
 TTFT starts just before sending the HTTP request and ends at the first text
-chunk, so it includes the wait for response headers. ITL measures the gaps
-between successive text chunks in each request. A stream that ends before
+chunk, so it includes the wait for response headers. Inter-chunk gaps are
+reported separately from ITL: chunks are not necessarily individual tokens,
+so ITL is unavailable unless token gaps can be verified. A stream that ends before
 `[DONE]` or finishes without text counts as an error.
 
 | Verdict | Meaning |
@@ -294,3 +295,25 @@ autopilot reconcile \
   --slo examples/scenario_4_local_llamacpp/predictive_slo.yaml \
   --output /tmp/predictive/reconcile/
 ```
+
+### Review profile calibration evidence
+
+`autopilot profile-candidate --plan deployment_plan.yaml --metrics verify_metrics.json`
+prints JSON evidence for human review, including successful and failed request
+counts, observed aggregate throughput and latency percentiles, measurement
+methods, and unavailable fields. Redirect stdout to save the report. It is not
+an importable runtime profile and never changes existing profiles. New verify
+runs bind the evidence to the exact plan bytes with a SHA-256 digest; a mismatch
+is rejected. Older metrics lack the digest, sample counts and measurement-method
+metadata, so their plan association and method are explicitly unverified.
+Neither the digest nor the plan verifies actual hardware or runtime settings.
+
+The recorded throughput includes all replicas, and is not maximum decode
+capacity. Percentiles collected under load are not baseline latencies. Verify
+does not measure peak prefill throughput or runtime memory overhead, and does
+not currently detect the running backend version or input token counts; these
+are reported as missing, never filled with guesses. A version requirement in
+the plan is not an observed version. The existing profile schema defaults
+memory overhead to 7 GB, which is an assumption, not a measurement. Obtain
+appropriate calibration measurements and manually review the configuration,
+workload and all required fields before preparing a profile for import.
