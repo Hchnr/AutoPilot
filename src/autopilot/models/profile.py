@@ -1,5 +1,6 @@
 """Historical runtime profiles."""
 
+from datetime import datetime
 from typing import Annotated, Literal, get_args
 
 from pydantic import ConfigDict, Field, PositiveInt, StringConstraints, field_validator
@@ -40,6 +41,29 @@ class ProfileCalibration(StrictInputModel):
     backends: dict[_CalibrationName, BackendCalibration] = Field(default_factory=dict)
 
 
+class ProfileMeasurement(StrictInputModel):
+    """Metadata supplied by the author for an individual profile measurement."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["measured", "estimated"]
+    measured_at: datetime | None = None
+    sample_count: int | None = Field(default=None, ge=1)
+    concurrency: int | None = Field(default=None, ge=1)
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+    pipeline_parallel: int | None = Field(default=None, ge=1)
+    kv_cache_dtype: _CalibrationName | None = None
+    dataset_id: _CalibrationName | None = None
+
+    @field_validator("measured_at")
+    @classmethod
+    def require_timezone(cls, value: datetime | None) -> datetime | None:
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("measured_at must include a timezone")
+        return value
+
+
 class ProfileProvenance(StrictInputModel):
     """The profile lookup source and declared scope used at plan time."""
 
@@ -73,6 +97,7 @@ class RuntimeProfile(StrictInputModel):
     backend: str
     precision: str
     tp: int = Field(ge=1)
+    measurement: ProfileMeasurement | None = None
 
     # Throughput (must be positive, otherwise downstream latency/capacity
     # estimation would divide by zero or produce negative values)
