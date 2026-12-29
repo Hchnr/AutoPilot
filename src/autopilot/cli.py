@@ -897,5 +897,26 @@ def kubernetes_rollback(journal_path, timeout_seconds):
     click.echo(json.dumps(result, indent=2))
 
 
+@main.command("multi-model-budget")
+@click.option("--scenario", required=True, type=click.Path(exists=True, dir_okay=False))
+def multi_model_budget(scenario):
+    """Compare existing model plans against declared shared pool budgets."""
+    import json
+    from pathlib import Path
+
+    from autopilot.loader import load_yaml
+    from autopilot.planner.multi_model_budget import (
+        MultiModelScenario,
+        estimate_multi_model_budget,
+    )
+
+    try:
+        spec = MultiModelScenario.model_validate(load_yaml(scenario))
+        report = estimate_multi_model_budget(spec, Path(scenario).parent)
+        click.echo(json.dumps(report, indent=2, allow_nan=False))
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
 if __name__ == "__main__":
     main()
