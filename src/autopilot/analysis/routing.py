@@ -7,12 +7,11 @@ import math
 from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import (
     ConfigDict,
     Field,
-    StrictBool,
     StringConstraints,
     field_validator,
     model_validator,
@@ -36,7 +35,9 @@ class EndpointSnapshot(StrictInputModel):
     observed_at: datetime
     window_start: datetime
     window_end: datetime
-    ready: StrictBool
+    ready: bool | None
+    source_status: Literal["provided", "ok", "failed"] = "provided"
+    source_scraped_at: datetime | None = None
     active_requests: int | None = Field(default=None, ge=0)
     queued_requests: int | None = Field(default=None, ge=0)
     kv_utilization: float | None = Field(default=None, ge=0, le=1)
@@ -46,10 +47,17 @@ class EndpointSnapshot(StrictInputModel):
     failed_requests_delta: int | None = Field(default=None, ge=0)
     p95_ttft_ms: float | None = Field(default=None, ge=0)
 
-    @field_validator("observed_at", "window_start", "window_end", mode="before")
+    @field_validator("ready", mode="before")
+    @classmethod
+    def strict_readiness(cls, value: object) -> object:
+        if value is not None and not isinstance(value, bool):
+            raise ValueError("ready must be a boolean or null")
+        return value
+
+    @field_validator("observed_at", "window_start", "window_end", "source_scraped_at", mode="before")
     @classmethod
     def iso_timestamp_only(cls, value: object) -> object:
-        if isinstance(value, datetime):
+        if value is None or isinstance(value, datetime):
             return value
         if not isinstance(value, str):
             raise ValueError("timestamps must be ISO 8601 strings with a timezone")
@@ -58,9 +66,11 @@ class EndpointSnapshot(StrictInputModel):
         except ValueError as exc:
             raise ValueError("timestamps must be ISO 8601 strings with a timezone") from exc
 
-    @field_validator("observed_at", "window_start", "window_end")
+    @field_validator("observed_at", "window_start", "window_end", "source_scraped_at")
     @classmethod
-    def timezone_required(cls, value: datetime) -> datetime:
+    def timezone_required(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("timestamps must include a timezone")
         return value.astimezone(UTC)
@@ -69,6 +79,10 @@ class EndpointSnapshot(StrictInputModel):
     def validate_window(self) -> EndpointSnapshot:
         if self.window_start >= self.window_end or self.window_end > self.observed_at:
             raise ValueError("require window_start < window_end <= observed_at")
+        if self.source_scraped_at and not self.window_start <= self.source_scraped_at <= self.observed_at:
+            raise ValueError("source_scraped_at must fall within the collection interval")
+        if self.source_status == "failed" and self.ready is not None:
+            raise ValueError("failed source readiness must be null")
         for numerator, denominator in (
             (self.prefix_hits_delta, self.prefix_lookups_delta),
             (self.failed_requests_delta, self.completed_requests_delta),
@@ -156,10 +170,11 @@ def _analyze_pool(
     stale = [
         item for item in items
         if item.observed_at <= as_of
-        and (as_of - item.window_end).total_seconds() > max_age_seconds
+        and (as_of - (item.source_scraped_at or item.window_end)).total_seconds() > max_age_seconds
     ]
     fresh = [item for item in items if item not in future and item not in stale]
-    ready = [item for item in fresh if item.ready]
+    ready = [item for item in fresh if item.ready is True]
+    unknown_ready = [item for item in fresh if item.ready is None]
     windows = {(item.window_start, item.window_end) for item in ready}
     aligned = len(windows) == 1
     fields = (
@@ -176,7 +191,7 @@ def _analyze_pool(
     }
 
     def complete(*names: str) -> bool:
-        return bool(ready) and not stale and not future and aligned and all(
+        return bool(ready) and not stale and not future and not unknown_ready and aligned and all(
             coverage[name]["available"] == len(ready) for name in names
         )
 
@@ -198,6 +213,11 @@ def _analyze_pool(
     kv = distribution("kv_utilization")
     ttft = distribution("p95_ttft_ms")
     recommendations = []
+    if unknown_ready:
+        recommendations.append({
+            "code": "verify_endpoint_readiness",
+            "message": "Obtain fresh endpoint readiness before evaluating the whole pool.",
+        })
     if future or stale:
         recommendations.append({
             "code": "refresh_snapshots",
@@ -230,7 +250,9 @@ def _analyze_pool(
         "observed_endpoints": len(items),
         "fresh_endpoints": len(fresh),
         "fresh_ready_endpoints": len(ready),
-        "fresh_not_ready_endpoints": sum(not item.ready for item in fresh),
+        "fresh_not_ready_endpoints": sum(item.ready is False for item in fresh),
+        "fresh_unknown_ready_endpoints": sorted(item.endpoint for item in unknown_ready),
+        "failed_source_endpoints": sorted(item.endpoint for item in items if item.source_status == "failed"),
         "stale_endpoints": sorted(item.endpoint for item in stale),
         "future_endpoints": sorted(item.endpoint for item in future),
         "aligned_windows": aligned if ready else None,

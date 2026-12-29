@@ -221,3 +221,48 @@ InterceptorRoute and ScaledObject. The [integration guide](keda-http-zero.md)
 covers rendering, ownership, installation dependencies and cold-start tests.
 `autopilot keda-http-observe` reads the route's in-flight request metric from
 Prometheus with source freshness checks.
+## Collect llm-d routing observations
+
+`autopilot collect-llmd-routing --inventory llmd.yaml --output endpoints.jsonl`
+reads the listed endpoints directly and produces JSONL for `analyze-routing`.
+The inventory is authoritative for pool membership and endpoint identity; use
+individual model-server `/metrics` URLs, not a load-balanced service URL.
+
+```yaml
+bearer_token_env: LLMD_METRICS_TOKEN # omit for unauthenticated endpoints
+timeout_seconds: 5
+max_collection_seconds: 60
+max_readiness_age_seconds: 60
+targets:
+  - pool: chat
+    endpoint: pod-a
+    url: https://pod-a.example:8000/metrics
+    ready: true
+    readiness_observed_at: '2026-12-29T12:00:00Z'
+```
+
+Provide a recently observed Kubernetes readiness value and its timestamp for
+each endpoint, or omit both. Unknown, stale, future-dated or failed-scrape
+readiness becomes null and blocks pool-wide aggregation. Successful scrape is
+not a readiness check. Each row records `source_status` and
+`source_scraped_at`. The common window is the scrape collection interval;
+these values are instantaneous gauges, not interval averages. Collection fails
+if its duration exceeds `max_collection_seconds`, and analysis uses each
+scrape timestamp for freshness. Multiple model/engine series, inconsistent
+labels or malformed gauge values are left unknown instead of aggregated.
+Duplicate target URLs and endpoint identities are rejected. Redirects and URL
+credentials, queries and fragments are refused; bearer credentials are read
+from the named environment variable and are sent to every listed URL, so use
+HTTPS and only trusted targets when configuring a token.
+
+This adapter targets the vLLM metrics described in [llm-d 0.10 metrics](https://llm-d.ai/docs/0.10/operations/observability/metrics)
+and [vLLM 0.10.2 metrics](https://docs.vllm.ai/en/v0.10.2/design/metrics.html):
+`vllm:num_requests_running`, `vllm:num_requests_waiting`, and
+`vllm:kv_cache_usage_perc`. Confirm these metrics and the target membership
+against the deployed version; other backends and versions are not assumed
+compatible. The vLLM per-engine labels include `model_name` and `engine`;
+this adapter accepts only one series with consistent labels per endpoint and
+never discovers or infers pool membership from labels. Prefix cache counters
+count tokens and are cumulative. This one-scrape adapter cannot verify a
+window, a reset, or token-to-request equivalence, so prefix deltas, failure
+rates, and latency remain null even if similarly named metrics are exposed.
