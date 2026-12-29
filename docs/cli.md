@@ -148,3 +148,5 @@ to retries.
 Use `autopilot keda-http-render` to generate a KEDA HTTP Add-on 0.16
 InterceptorRoute and ScaledObject. The [integration guide](keda-http-zero.md)
 covers rendering, ownership, installation dependencies and cold-start tests.
+`autopilot keda-http-observe` reads the route's in-flight request metric from
+Prometheus with source freshness checks.

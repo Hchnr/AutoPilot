@@ -154,3 +154,69 @@ def render_zero_path(
         },
     }
     return [interceptor_route, scaled_object]
+
+
+def observe_demand(
+    url: str, *, route: str, namespace: str, at: int,
+    window_seconds: int = 300, max_source_age_seconds: int = 60,
+    min_source_samples: int = 2, timeout_seconds: float = 10,
+    bearer_token_env: str | None = None,
+) -> dict:
+    """Read route-level HTTP interceptor concurrency without modifying a cluster."""
+    import json
+    from datetime import UTC, datetime
+
+    from pydantic import ValidationError
+
+    from autopilot.telemetry.prometheus import (
+        PrometheusClient,
+        PrometheusConnection,
+        PrometheusError,
+    )
+
+    _subdomain(route, "route")
+    _name(namespace, "namespace")
+    for value, label in (
+        (at, "at"), (window_seconds, "window_seconds"),
+        (max_source_age_seconds, "max_source_age_seconds"),
+        (min_source_samples, "min_source_samples"),
+    ):
+        if type(value) is not int or value < 1:
+            raise KedaHttpError(f"{label} must be a positive integer")
+    try:
+        connection = PrometheusConnection(
+            url=url, timeout_seconds=timeout_seconds, bearer_token_env=bearer_token_env
+        )
+        client = PrometheusClient(connection)
+        selector = (
+            "interceptor_request_concurrency"
+            f"{{route_name={json.dumps(route)},route_namespace={json.dumps(namespace)}}}"
+        )
+        oldest = client.query(f"min(timestamp({selector}))", at, field="source_timestamp")
+        age = at - oldest
+        if age < 0 or age > max_source_age_seconds:
+            raise KedaHttpError(
+                f"interceptor metric is stale or in the future (source age {age:g}s)"
+            )
+        samples = client.query(
+            f"min(count_over_time({selector}[{window_seconds}s]))", at, field="source_samples"
+        )
+        if samples < min_source_samples:
+            raise KedaHttpError(
+                f"interceptor source scrape count {samples:g} below minimum {min_source_samples}"
+            )
+        in_flight = client.query(f"sum({selector})", at, field="in_flight")
+    except (PrometheusError, ValidationError) as exc:
+        raise KedaHttpError(str(exc)) from exc
+    if in_flight < 0 or not in_flight.is_integer():
+        raise KedaHttpError("interceptor concurrency must be a non-negative integer")
+    return {
+        "source": "keda-http-add-on-0.16",
+        "route": route,
+        "namespace": namespace,
+        "observed_at": datetime.fromtimestamp(at, UTC).isoformat(),
+        "in_flight_requests": int(in_flight),
+        "source_age_seconds": age,
+        "min_source_samples": samples,
+        "window_seconds": window_seconds,
+    }

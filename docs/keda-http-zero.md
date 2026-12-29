@@ -60,3 +60,32 @@ backend startup time or GPU availability.
 KEDA's [v0.16 guide](https://keda.sh/http-add-on/0.16/user-guide/autoscale-an-app/)
 and [InterceptorRoute reference](https://keda.sh/http-add-on/0.16/reference/interceptorroute/)
 describe the API fields and installation requirements.
+
+## Observe in-flight requests
+
+The interceptor can expose route-level metrics to Prometheus independently of
+the model replicas. With KEDA HTTP Add-on 0.16 metrics scraped, run:
+
+```bash
+autopilot keda-http-observe --prometheus-url http://localhost:9090 \
+  --route my-model --namespace inference --window-seconds 300 \
+  --max-source-age-seconds 60 --min-source-samples 2
+```
+
+The command sums `interceptor_request_concurrency` across the matching
+`route_name` and `route_namespace` series and reports in-flight requests.
+It checks the oldest returned raw sample timestamp and the minimum number of
+scrapes per returned series. Add `--bearer-token-env` to name an environment
+variable holding a Prometheus bearer token, and `--at` for a historical Unix
+timestamp.
+
+In-flight requests include requests being served as well as requests held
+during cold starts. This measurement is not a count of queued requests or a
+request-rate measurement. A missing, stale, non-finite or under-sampled
+series is an error rather than an idle result. The query cannot establish that
+every expected interceptor replica was scraped; compare Prometheus targets
+with the actual interceptor fleet separately. This read-only command does not
+create a reconcile action, change the workload or verify ingress routing.
+
+See the [v0.16 metrics reference](https://keda.sh/http-add-on/0.16/reference/metrics/)
+for the metric name and labels.

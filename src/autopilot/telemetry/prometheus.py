@@ -59,17 +59,20 @@ class Queries(BaseModel):
     p95_itl_ms: HistogramQuery
 
 
-class PrometheusConfig(BaseModel):
+class PrometheusConnection(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     url: str
+    timeout_seconds: float = Field(default=10, gt=0, le=120, allow_inf_nan=False)
+    bearer_token_env: str | None = None
+
+
+class PrometheusConfig(PrometheusConnection):
     window_seconds: int = Field(default=300, ge=1)
     windows: int = Field(default=5, ge=1, le=100)
     max_source_age_seconds: int = Field(default=60, ge=1)
     min_latency_samples: int = Field(default=20, ge=1)
     min_source_samples: int = Field(default=2, ge=1)
-    timeout_seconds: float = Field(default=10, gt=0, le=120, allow_inf_nan=False)
-    bearer_token_env: str | None = None
     queries: Queries
 
 
@@ -78,20 +81,7 @@ def load_config(path: str | Path) -> PrometheusConfig:
         config = PrometheusConfig.model_validate(load_yaml(path))
     except ValidationError as exc:
         raise PrometheusError(f"invalid Prometheus configuration: {exc}") from exc
-    parsed = urllib.parse.urlsplit(config.url)
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.hostname
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise PrometheusError("Prometheus url must be an http(s) URL without credentials, query, or fragment")
-    if config.bearer_token_env is not None and not re.fullmatch(
-        r"[A-Za-z_][A-Za-z0-9_]*", config.bearer_token_env
-    ):
-        raise PrometheusError("bearer_token_env must be an environment variable name")
+    validate_connection(config)
     for name in type(config.queries).model_fields:
         query = getattr(config.queries, name)
         if "[{{window}}]" not in query.source_samples:
@@ -118,13 +108,32 @@ def load_config(path: str | Path) -> PrometheusConfig:
     return config
 
 
+
+def validate_connection(config: PrometheusConnection) -> None:
+    parsed = urllib.parse.urlsplit(config.url)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise PrometheusError("Prometheus url must be an http(s) URL without credentials, query, or fragment")
+    if config.bearer_token_env is not None and not re.fullmatch(
+        r"[A-Za-z_][A-Za-z0-9_]*", config.bearer_token_env
+    ):
+        raise PrometheusError("bearer_token_env must be an environment variable name")
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise PrometheusError("Prometheus redirects are not supported")
 
 
 class PrometheusClient:
-    def __init__(self, config: PrometheusConfig):
+    def __init__(self, config: PrometheusConnection):
+        validate_connection(config)
         self.config = config
         self.url = config.url.rstrip("/") + "/api/v1/query"
         self.headers = {"Content-Type": "application/x-www-form-urlencoded"}

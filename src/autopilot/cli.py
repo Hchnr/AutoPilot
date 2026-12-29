@@ -979,5 +979,40 @@ def keda_http_render(plan_path, route, namespace, deployment, service, service_p
         raise click.ClickException(str(exc)) from exc
 
 
+
+@main.command("keda-http-observe")
+@click.option("--prometheus-url", required=True)
+@click.option("--route", required=True)
+@click.option("--namespace", required=True)
+@click.option("--window-seconds", type=click.IntRange(min=1), default=300, show_default=True)
+@click.option("--max-source-age-seconds", type=click.IntRange(min=1), default=60, show_default=True)
+@click.option("--min-source-samples", type=click.IntRange(min=1), default=2, show_default=True)
+@click.option("--timeout-seconds", type=click.FloatRange(min=0, min_open=True, max=120), default=10.0, show_default=True)
+@click.option("--bearer-token-env")
+@click.option("--at", type=click.IntRange(min=1), help="Historical Unix timestamp")
+def keda_http_observe(prometheus_url, route, namespace, window_seconds,
+                      max_source_age_seconds, min_source_samples, timeout_seconds,
+                      bearer_token_env, at):
+    """Observe KEDA HTTP interceptor in-flight requests for one route."""
+    import json
+    import time
+
+    from autopilot.integrations.keda_http import KedaHttpError, observe_demand
+
+    now = int(time.time())
+    if at is not None and at > now:
+        raise click.ClickException("observation time cannot be in the future")
+    try:
+        result = observe_demand(
+            prometheus_url, route=route, namespace=namespace, at=at or now,
+            window_seconds=window_seconds, max_source_age_seconds=max_source_age_seconds,
+            min_source_samples=min_source_samples, timeout_seconds=timeout_seconds,
+            bearer_token_env=bearer_token_env,
+        )
+    except (KedaHttpError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(result, indent=2))
+
+
 if __name__ == "__main__":
     main()
