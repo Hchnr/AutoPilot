@@ -899,3 +899,64 @@ pytest tests/ --cov=src/autopilot --cov-report=term-missing
 ---
 
 The plan is ready, all issues to be confirmed have been clarified, and the verification strategy is complete — implementation can begin.
+
+
+## P/D Disaggregation What-If
+
+`autopilot pd-what-if --scenario pd-scenario.yaml` analyzes one
+user-supplied split. It prints a JSON advisory and does not launch a workload
+or alter the recommended deployment plan. Start from measurements on the
+target model, hardware, backend, and topology. The workload's request rate,
+per-worker service times, KV transfer size, effective per-lane bandwidth, and
+transfer setup time must describe the same workload. Each section's
+`source` is an author declaration and may be `measured`, `assumed`,
+`mixed`, or `unknown`. Costs have a separate `cost_source`.
+
+```yaml
+currency: USD
+demand:
+  request_rate_rps: 2
+  source: measured
+prefill:
+  replicas: 1
+  mean_service_ms: 100
+  hourly_cost_per_replica: 2
+  source: measured
+  cost_source: assumed
+decode:
+  replicas: 1
+  mean_service_ms: 200
+  hourly_cost_per_replica: 3
+  source: measured
+  cost_source: assumed
+transfer:
+  kv_bytes_per_request: 100000000
+  bandwidth_bytes_per_second: 1000000000
+  fixed_latency_ms: 0
+  parallel_transfers: 1
+  cost_per_gb: 0.1
+  source: measured
+  cost_source: assumed
+```
+
+Service times are mean per-request times on a single worker, excluding any
+queue. Transfer time is KV bytes divided by effective bandwidth per
+independent lane, plus setup latency. The model uses a steady-state M/M/c
+queue at each stage with Poisson arrivals and independent exponential service
+times, and adds the resulting mean queue and service times. It assumes all
+requests traverse all three stages, with no shared-link contention, batching,
+cache hits, errors, or service-time change under load. The total is an
+expected mean response time, not TTFT, ITL, P95, or an SLO guarantee. If a
+stage's offered utilization reaches 100%, its mean wait and the total mean
+are unavailable and the result is `unstable`.
+
+The tool enumerates missing performance inputs and reports
+`insufficient_data` rather than filling them with guessed numbers. Cost
+inputs can be omitted independently; cost then remains unavailable.
+Replica prices are per-provisioned-replica per hour, including any hardware
+or other component the author chooses to include. Network price is per
+decimal GB transferred. Hourly transfer cost assumes every arrival transfers
+the specified bytes, including in an unstable scenario. The report includes
+its assumptions and never claims source declarations were independently
+validated. A realistic comparison requires measuring a collocated baseline
+under the same traffic; this tool does not model or choose that baseline.

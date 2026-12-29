@@ -85,6 +85,20 @@ def profile_validate(profiles, cases):
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(json.dumps(report, indent=2, ensure_ascii=False))
+@main.command("pd-what-if")
+@click.option("--scenario", required=True, type=click.Path(exists=True, dir_okay=False))
+def pd_what_if(scenario):
+    """Estimate disaggregated serving capacity, mean latency and cost."""
+    import json
+
+    from autopilot.loader import load_yaml
+    from autopilot.planner.pd_what_if import PDScenario, estimate_pd_scenario
+
+    try:
+        report = estimate_pd_scenario(PDScenario.model_validate(load_yaml(scenario)))
+        click.echo(json.dumps(report, indent=2, allow_nan=False))
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 @main.command("profile-coverage")
