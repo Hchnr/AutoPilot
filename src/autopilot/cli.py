@@ -65,6 +65,40 @@ def main(verbose: int):
     )
 
 
+@main.command("analyze-routing")
+@click.option("--snapshot", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--as-of", default=None, help="ISO 8601 evaluation time with timezone (default: now UTC)")
+@click.option("--max-age-seconds", type=float, default=300.0, show_default=True)
+@click.option("--imbalance-ratio", type=float, default=0.5, show_default=True)
+@click.option("--minimum-load", type=click.IntRange(min=1), default=10, show_default=True)
+@click.option("--output", type=click.Path(dir_okay=False), help="Write JSON to a file")
+def analyze_routing_command(snapshot, as_of, max_age_seconds, imbalance_ratio, minimum_load, output):
+    """Analyze endpoint snapshots and report routing observations as JSON."""
+    from datetime import UTC, datetime
+
+    from autopilot.analysis.routing import analyze_routing, load_snapshots
+
+    try:
+        if output and Path(output).resolve() == Path(snapshot).resolve():
+            raise ValueError("output must be different from the input snapshot")
+        instant = datetime.fromisoformat(as_of.replace("Z", "+00:00")) if as_of else datetime.now(UTC)
+        result = analyze_routing(
+            load_snapshots(snapshot), as_of=instant,
+            max_age_seconds=max_age_seconds, imbalance_ratio=imbalance_ratio,
+            minimum_load=minimum_load,
+        )
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    text = json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    if output:
+        try:
+            Path(output).write_text(text, encoding="utf-8")
+        except OSError as exc:
+            raise click.ClickException(str(exc)) from exc
+    else:
+        click.echo(text, nl=False)
+
+
 @main.command("profile-validate")
 @click.option("--profiles", required=True, type=click.Path(exists=True, dir_okay=False))
 @click.option(
