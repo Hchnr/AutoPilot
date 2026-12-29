@@ -191,6 +191,29 @@ controller could be created after the check and before the Deployment patch.
 Use Kubernetes RBAC and admission policy to enforce a single owner throughout
 the operation.
 
+### Synchronizing a completed Kubernetes operation
+
+After `kubernetes-apply` reports `ready`, synchronize the same local plan
+before the next reconcile:
+
+```bash
+autopilot kubernetes-sync-plan --journal operations/change-001.json \
+  --plan deployment_plan.yaml
+```
+
+The command reads the Deployment again and requires the same UID, operation
+annotation and generation, and matching observed, ready, updated and
+available replica counts. It changes the local plan's `replicas` field after
+checking the original plan revision, preserving the plan's other fields. A
+journaled plan update can be retried after interruption. New local edits or a
+newer Deployment generation cause the command to refuse the sync.
+
+After `kubernetes-rollback` reports `rolled_back`, run the same sync command
+again to record the restored replica count. A cancelled operation has not
+changed the plan and cannot be synced. The Deployment can change after this
+point-in-time observation; use a fresh preview before the next mutation and
+coordinate external plan editors with the executor.
+
 ## KEDA HTTP Scale-to-Zero
 
 Use `autopilot keda-http-render` to generate a KEDA HTTP Add-on 0.16

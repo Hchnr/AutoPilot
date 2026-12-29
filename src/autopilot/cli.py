@@ -1052,5 +1052,23 @@ def keda_http_observe(prometheus_url, route, namespace, window_seconds,
     click.echo(json.dumps(result, indent=2))
 
 
+
+@main.command("kubernetes-sync-plan")
+@click.option("--journal", "journal_path", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--plan", "plan_path", required=True, type=click.Path(exists=True, dir_okay=False))
+def kubernetes_sync_plan(journal_path, plan_path):
+    """Synchronize a local plan with a completed Kubernetes operation."""
+    import json
+
+    from autopilot.integrations.kubernetes import KubernetesError
+    from autopilot.integrations.kubernetes_sync import sync_plan
+
+    try:
+        result = sync_plan(journal_path, plan_path)
+    except KubernetesError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(result, indent=2))
+
+
 if __name__ == "__main__":
     main()
