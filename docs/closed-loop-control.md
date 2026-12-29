@@ -117,9 +117,9 @@ Scale-up at limit → when maximum_gpu_count / pool capacity is reached, escalat
 >
 > **The batch-reduction floor must share a source with the planner.** The OOM branch once hardcoded a floor of 8, while the planner's `MIN_MAX_NUM_SEQS = 16` (below it, "better to change TP/PP or add GPUs"): with a plan's `max_num_seqs=16`, it would suggest `16 → 9`. But the planner never produces configurations below 16, and the next plan run would push it back to ≥16, producing an OOM→9→16→OOM oscillation; meanwhile the same engine's KV-critical branch would escalate to lower-KV precision / pool change in the same situation — two safety-critical branches behaving inconsistently. Now the OOM, KV-critical, and TTFT branches all share `MIN_MAX_NUM_SEQS`, and with concurrency already at the floor they escalate the mitigation directly.
 >
-> **Scale-down must leave KV headroom.** Scale-down compresses the same concurrency onto fewer replicas, roughly amplifying per-replica KV usage by `replicas/(replicas-1)` (2→1 doubles it). Measured with 2 replicas, GPU at 15% for 6 consecutive windows, and KV at 92% (dtype already int4), the old implementation suggested `scale_replicas 2 → 1` (risk=low) while stating in `## Unresolved Signals` "KV 92%, manually evaluate scale-up" — follow it and per-replica KV reaches ~184%, turning "about to OOM" into "OOM immediately". This also contradicts the same file's `_relieves_kv_pressure` criterion (scale-down raises per-GPU usage and was never counted as relief). Now scale-down requires both the latest window and the average to stay at or below `KV_CACHE_HIGH_THRESHOLD`; otherwise `low_util_blocked_by_kv` is set and the report states "the cost saving is deferred, projected usage 184%, reduce max_num_seqs or move to a larger-memory pool first".
+> **Scale-down must leave KV headroom.** After damping, the controller projects per-replica KV usage as `max(latest_kv, average_kv) × current_replicas / target_replicas`. If the projection exceeds 90%, it retains the smallest larger target that stays within the threshold. If every smaller replica count exceeds the threshold, it records `low_util_blocked_by_kv` and reports the projection for the requested target. At a target of zero, the per-replica projection is unavailable and current KV pressure can still prevent shutdown.
 >
-> **Scale-down's cost is not just KV — it is capacity too.** Scale-down also cuts supply: the planned headroom collapses as `headroom' = 1 − (1 − headroom) × replicas/(replicas−1)`. Measured with the plan at 2 replicas and `estimated_capacity_headroom = 0.21` (just above `minimum_capacity_headroom = 0.20`), telemetry showing GPU 15%, KV 30%, and healthy latency for 6 consecutive windows, the output was a single line `scale_replicas 2 → 1 (risk=low, confidence=0.70)` — yet compressing the same planned traffic onto 1 replica leaves headroom at **−58%**, i.e., 1.58× overload at the planned peak. When load is genuinely low, scaling down is correct, so the action is **not blocked** here; only the projection is written into `analysis_summary.scale_down_capacity_shortfall`: both the CLI and the report state "21% at plan time → −58% after scale-down (floor 20%); if traffic returns to the planned peak this configuration no longer holds — re-run plan with the measured rates first". With ample headroom (0.92 → 0.84) this notice does not appear.
+> **Scale-down reduces capacity at the planned peak.** The projection uses the final target, `1 − (1 − planned_headroom) × current_replicas / final_target`. For example, scaling from four to two replicas reduces a planned 60% headroom to 20%. If that falls below `minimum_capacity_headroom`, `analysis_summary.scale_down_capacity_shortfall` records the projection and the report explains the risk if traffic returns to the planned peak. This advisory can accompany a scale-down recommendation during lower observed demand.
 
 ### Early Scale-Up Signals
 
@@ -132,10 +132,15 @@ Scale-up at limit → when maximum_gpu_count / pool capacity is reached, escalat
 Proportional scale-up starts at `ceil(replicas × latency ratio)`, with a
 minimum increase of one replica and a maximum of 4× the current count. On the
 severe fast path with a growing queue, it uses the larger of the TTFT ratio and
-the queue-to-baseline ratio capped at 2×. The GPU pool and budget cap the
-reactive scale-up target. If a TTFT prediction or sustained GPU utilization
-signal calls for more capacity and no extra replica fits,
-`analysis_summary.predictive_scale_up_blocked` records the signal for review.
+the queue-to-baseline ratio capped at 2×. Every scale-up path, including
+prediction during a mild TTFT breach, caps the target at the number of whole
+replicas that fit the recorded pool capacity and SLO GPU budget. When both
+bounds are available, the smaller one wins. Each replica requires
+`tensor_parallel × pipeline_parallel` GPUs. When this
+reduces a predicted target, the action reason identifies the limiting resource.
+If a TTFT prediction or sustained GPU utilization signal calls for more capacity
+and no extra replica fits, `analysis_summary.predictive_scale_up_blocked` records
+the signal for review.
 
 ### Scale-to-Zero
 
@@ -143,6 +148,21 @@ Set `minimum_replicas: 0` under `constraints` in `slo.yaml` to let reconcile
 recommend dropping the final replica after sustained low utilization. The
 default floor is one replica. The action reason states that serving stops at
 zero replicas and resuming requires a cold start.
+
+At zero replicas, current requests or a nonempty queue can trigger a
+recommendation to start one replica. A meaningful seasonal upturn can trigger
+the same recommendation when forecasting is enabled. The first replica must
+fit the GPU limits and the recommendation is subject to cooldown. Without a
+demand signal, the controller records that it is waiting. If one replica
+cannot fit, it reports what blocked resumption.
+
+Telemetry accepts `replicas: 0`, and a missing count inherits the current plan
+count. Zero-replica windows retain their request rates for demand forecasting
+and are excluded from capacity estimation. Estimation requires at least three
+usable serving windows with positive request rates, an empty queue, and p95
+TTFT at most 90% of the SLO. Usable utilization readings of at least 5% are
+used to normalize capacity. The single-replica resume path can operate with
+no capacity estimate.
 
 ### Priority
 
@@ -180,8 +200,9 @@ forecast move becomes 1→2:
 - scale-down raw target comes from the proportional low-utilization rule, then
   the step is limited by `scale_down_damping_factor` (default `0.5`); multi-replica
   reclaims become progressive and disclose
-  `analysis_summary.scale_down_damped` (requested target, actual target,
+  `analysis_summary.scale_down_damped` (requested target, damped target,
   factor, replicas) plus a "(damped step toward N replicas)" reason suffix.
+  The KV guard runs after damping and can retain more replicas.
 - forecast sizing keeps its rise/direction guards and peak lookahead, then
   limits the step from the current count by `forecast_damping_factor` (default `0.5`);
   `forecast_sizing` discloses `raw_target_replicas` and `damping_factor`, and

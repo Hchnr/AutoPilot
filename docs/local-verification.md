@@ -43,8 +43,20 @@ autopilot verify \
 ## Reports and backend compatibility
 
 Both backends write `verify_report.md` and `verify_metrics.json` to `--output`.
-With `--slo`, `verify` reports PASS or FAIL and exits with a nonzero status on
-failure. Without `--slo`, it reports the measurements alone.
+TTFT starts just before sending the HTTP request and ends at the first text
+chunk, so it includes the wait for response headers. ITL measures the gaps
+between successive text chunks in each request. A stream that ends before
+`[DONE]` or finishes without text counts as an error.
+
+| Verdict | Meaning |
+| --- | --- |
+| `PASS` | The supplied TTFT and ITL limits were both met and all requests completed successfully. |
+| `FAIL` | A request failed or a measured latency exceeded the supplied limit. |
+| `INCONCLUSIVE` | A required latency could not be measured, such as ITL when every successful response contains only one text chunk. |
+| `MEASURED` | The load run succeeded without a supplied SLO. |
+
+Missing measurements appear as `n/a` in the report and `null` in the metrics JSON.
+`FAIL` and `INCONCLUSIVE` produce a nonzero exit status.
 
 The [backend adapters](../src/autopilot/verifier/backend_adapter.py) launch
 `llama-server` or `vllm serve` and send requests to the OpenAI-compatible
@@ -66,7 +78,10 @@ enforce under **Unverified Assumptions**.
   ports starting at `--port`. Requests are distributed round-robin. The
   processes share the host's devices and memory, including any contention.
 
-## Local vLLM measurements
+## Historical local vLLM measurements
+
+The experiments below predate request-start TTFT timing. Their TTFT values
+describe the earlier measurement method.
 
 A local end-to-end run on Apple Silicon (M4, 16 GB) used the vLLM Metal plugin
 (`vllm-metal` wheels for vLLM 0.35.0) and `Qwen/Qwen3-0.6B`. The harness streamed
