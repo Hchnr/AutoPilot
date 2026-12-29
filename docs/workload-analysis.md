@@ -103,7 +103,7 @@ exact workload summary. Peak RSS is the process high-water mark, including
 Python and dependencies, and is available on macOS and Linux. Each invocation
 should run in a fresh process. The digest is computed before timing.
 
-A local macOS ARM64/Python 3.12.9 sample using evenly spaced synthetic records
+Before streaming validation, a local macOS ARM64/Python 3.12.9 sample using evenly spaced synthetic records
 with timestamp_ms, input_tokens, output_tokens and priority measured the following. These figures
 depend on the machine and input distribution.
 
@@ -118,3 +118,10 @@ The 10-million-record case was not run in this environment because the
 one-million case already reached approximately 1.3 GB peak process memory.
 For representative production sizing, run the script on a suitably provisioned
 host and include bursty and out-of-order traces.
+
+After switching the loader to validate one JSONL record at a time, a single
+repeat on the same one-million-record trace used 711 MB peak RSS, 4.03 s for
+loading and 0.61 s for analysis. The earlier run used 1,283 MB, 7.70 s and
+0.67 s respectively. Trace hashes and exact workload summaries matched.
+These single-run measurements show the benefit on this input, and the
+validated records and sorting data still scale with trace size.
