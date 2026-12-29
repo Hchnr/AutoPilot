@@ -414,6 +414,90 @@ class TestBench:
         assert summary["output_tokens"] is None
         assert summary["throughput_tps"] is None
 
+    def test_open_loop_trace_queues_without_delaying_arrivals(self, monkeypatch):
+        import time
+
+        from autopilot.verifier.bench import ReplayRequest
+
+        observed = []
+        def post(url, payload, timeout):
+            observed.append(payload)
+            if payload["messages"][0]["content"] == "first":
+                time.sleep(0.12)
+            return RequestSample(ttft_ms=5.0)
+
+        monkeypatch.setattr("autopilot.verifier.bench._post_stream", post)
+        monkeypatch.setattr("autopilot.verifier.bench.scrape_metrics", lambda *a, **kw: None)
+        trace = [
+            ReplayRequest(0.0, "first", 10),
+            ReplayRequest(0.01, "second", 20),
+            ReplayRequest(0.02, "third", 30),
+        ]
+        result = run_benchmark(
+            "http://localhost", prompt="ignored", max_tokens=1,
+            requests=1, concurrency=1, replay=trace,
+        )
+        assert [item["messages"][0]["content"] for item in observed] == [
+            "first", "second", "third"
+        ]
+        assert [item["max_tokens"] for item in observed] == [10, 20, 30]
+        assert [item.scheduled_offset_s for item in result.samples] == [0.0, 0.01, 0.02]
+        assert result.samples[1].start_offset_s - 0.01 >= 0.08
+        assert result.samples[2].start_offset_s - 0.02 >= 0.07
+
+    def test_replay_worker_exception_does_not_drop_following_requests(self, monkeypatch):
+        from autopilot.verifier.bench import ReplayRequest
+
+        def post(url, payload, timeout):
+            if payload["messages"][0]["content"] == "second":
+                raise RuntimeError("client failed")
+            return RequestSample(ttft_ms=5.0)
+
+        monkeypatch.setattr("autopilot.verifier.bench._post_stream", post)
+        monkeypatch.setattr("autopilot.verifier.bench.scrape_metrics", lambda *a, **kw: None)
+        result = run_benchmark(
+            "http://localhost", prompt="unused", max_tokens=1,
+            requests=1, concurrency=1, replay=[
+                ReplayRequest(0.0, "first", 1),
+                ReplayRequest(0.0, "second", 1),
+                ReplayRequest(0.0, "third", 1),
+            ],
+        )
+        assert len(result.samples) == 3
+        assert result.error_count == 1
+        assert [sample.replay_index for sample in result.samples] == [0, 1, 2]
+        assert result.samples[1].error == "RuntimeError: client failed"
+        assert _verdict(summarize(result), None)[0] == "FAIL"
+
+    @pytest.mark.parametrize("bad_line", [
+        '{"offset_seconds": -1, "prompt": "hi"}',
+        '{"offset_seconds": true, "prompt": "hi"}',
+        '{"offset_seconds": 1, "prompt": ""}',
+        '{"offset_seconds": 1, "prompt": "hi", "max_tokens": 0}',
+        '{"offset_seconds": 1, "prompt": "hi", "extra": 2}',
+        'not json',
+    ])
+    def test_replay_rejects_invalid_records(self, tmp_path, bad_line):
+        from autopilot.verifier.bench import load_replay
+
+        path = tmp_path / "trace.jsonl"
+        path.write_text(bad_line + "\n", encoding="utf-8")
+        with pytest.raises(BenchError, match="trace.jsonl:1"):
+            load_replay(path, 8)
+
+    def test_replay_requires_sorted_offsets_and_supports_default_limit(self, tmp_path):
+        from autopilot.verifier.bench import load_replay
+
+        path = tmp_path / "trace.jsonl"
+        path.write_text(
+            '{"offset_seconds": 1, "prompt": "first"}\n'
+            '{"offset_seconds": 0, "prompt": "second"}\n', encoding="utf-8",
+        )
+        with pytest.raises(BenchError, match="trace.jsonl:2.*ascending"):
+            load_replay(path, 8)
+        path.write_text('{"offset_seconds": 0, "prompt": "first"}\n', encoding="utf-8")
+        assert load_replay(path, 8)[0].max_tokens == 8
+
     def test_error_responses_are_recorded_not_raised(self, fake_binary, tmp_path, monkeypatch):
         monkeypatch.setenv("FAKE_LLAMA_MODE", "fail")
         port = 18902
@@ -1147,6 +1231,38 @@ class TestCliVerify:
         assert "Local Verification Report" in result.output
         assert (out / "verify_report.md").exists()
         assert (out / "verify_metrics.json").exists()
+
+    def test_cli_replays_trace_and_records_dispatch_quality(self, tmp_path, fake_binary):
+        from click.testing import CliRunner
+
+        from autopilot.cli import main
+
+        plan = tmp_path / "plan.yaml"
+        plan.write_text(TestRunVerification._PLAN_YAML, encoding="utf-8")
+        model = tmp_path / "m.gguf"
+        model.write_bytes(b"")
+        trace = tmp_path / "trace.jsonl"
+        trace.write_text(
+            '{"offset_seconds": 0, "prompt": "first", "max_tokens": 3}\n'
+            '{"offset_seconds": 0.02, "prompt": "second"}\n', encoding="utf-8"
+        )
+        out = tmp_path / "out"
+        result = CliRunner().invoke(main, [
+            "verify", "--plan", str(plan), "--model", str(model),
+            "--binary", str(fake_binary), "--port", "18927",
+            "--trace", str(trace), "--concurrency", "1", "--output", str(out),
+        ])
+        assert result.exit_code == 0, result.output
+        assert "Open-loop replay" in result.output
+        data = json.loads((out / "verify_metrics.json").read_text(encoding="utf-8"))
+        assert data["summary"]["requests"] == 2
+        assert data["replay"]["scheduled_requests"] == 2
+        assert data["replay"]["completed_requests"] == 2
+        assert data["replay"]["p95_dispatch_delay_ms"] >= 0
+        rows = data["replay"]["requests"]
+        assert [row["index"] for row in rows] == [0, 1]
+        assert [row["scheduled_offset_s"] for row in rows] == [0.0, 0.02]
+        assert all(row["arrival_to_first_content_ms"] >= row["ttft_ms"] for row in rows)
 
     def test_cli_missing_binary_is_clean_error(self, tmp_path):
         from click.testing import CliRunner
