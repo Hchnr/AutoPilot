@@ -177,6 +177,20 @@ journal stores the kubectl context name. Coordinate external writers such as
 HPA or other controllers and retain the journal on durable storage accessible
 to retries.
 
+### Explicit staged rollout
+
+Add `--steps 2` (up to 1000) to split a change of at least two replicas into
+at most that many distinct replica targets. Each invocation makes at most one
+Deployment patch. `stage_submitted` means the current target is not yet ready;
+retry the same command to observe it. `stage_ready` means the current stage is
+ready: a subsequent explicit invocation rechecks readiness and advances one
+stage. A completed rollout reports `ready`. Always reuse the same plan,
+actions, journal and `--steps` value for retries. The plan can be synchronized
+only after the final stage or a completed rollback. Rollback from an intermediate
+stage returns to the original replica count, with the same ownership checks and
+journal recovery as a single-step action. These are explicit operator steps,
+not automatic progression or traffic-based canary analysis.
+
 ### Replica-controller ownership
 
 Kubernetes preview reports HPA and KEDA ScaledObject resources that target the

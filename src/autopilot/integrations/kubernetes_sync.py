@@ -54,11 +54,11 @@ def sync_plan(
             target = journal["target_replicas"]
             if mode == "ready":
                 expected_replicas = target
-                expected_generation = journal["initial_generation"] + (target != original)
+                expected_generation = journal.get("applied_generation", journal["initial_generation"] + (target != original))
                 expected_marker = journal["operation_id"]
             else:
                 expected_replicas = original
-                expected_generation = journal["initial_generation"] + 2 * (target != original)
+                expected_generation = journal.get("rollback_generation", journal["initial_generation"] + 2 * (target != original))
                 expected_marker = journal["operation_id"] + ":rollback"
             if (
                 current != expected_replicas
