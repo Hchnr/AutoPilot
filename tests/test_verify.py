@@ -880,6 +880,21 @@ slo_snapshot:
         with pytest.raises(InputLoadError, match="telemetry.jsonl"):
             load_telemetry(out / "telemetry.jsonl")
 
+    def test_verify_opt_in_itl_proxy_emits_labeled_telemetry(self, tmp_path, fake_binary):
+        plan, _ = self._expected(tmp_path)
+        out = tmp_path / "out"
+        passed, report = run_verification(
+            plan, tmp_path / "m.gguf", binary=str(fake_binary), port=18929,
+            ngl=0, requests=2, concurrency=1, max_tokens=4, prompt="hi",
+            output_dir=out, emit_telemetry=True, telemetry_window_seconds=1.0,
+            allow_itl_proxy=True,
+        )
+        assert passed
+        assert "MEASURED" in report
+        assert "inter-chunk gap" in report
+        rows = [json.loads(line) for line in (out / "telemetry.jsonl").read_text().splitlines()]
+        assert rows[0]["itl_quality"] == "chunk_proxy"
+
     def test_tight_slo_fails_with_reason(self, tmp_path, fake_binary):
         plan, slo = self._expected(
             tmp_path,
@@ -1263,6 +1278,31 @@ class TestCliVerify:
         assert [row["index"] for row in rows] == [0, 1]
         assert [row["scheduled_offset_s"] for row in rows] == [0.0, 0.02]
         assert all(row["arrival_to_first_content_ms"] >= row["ttft_ms"] for row in rows)
+
+    def test_cli_opt_in_itl_proxy_generates_labeled_telemetry(self, tmp_path, fake_binary):
+        from click.testing import CliRunner
+
+        from autopilot.cli import main
+
+        plan = tmp_path / "plan.yaml"
+        plan.write_text(TestRunVerification._PLAN_YAML, encoding="utf-8")
+        model = tmp_path / "m.gguf"
+        model.write_bytes(b"")
+        out = tmp_path / "out"
+        result = CliRunner().invoke(main, [
+            "verify", "--plan", str(plan), "--model", str(model),
+            "--binary", str(fake_binary), "--port", "18930", "--requests", "2",
+            "--output", str(out), "--emit-telemetry", "--allow-itl-proxy",
+        ])
+        assert result.exit_code == 0, result.output
+        data = json.loads((out / "telemetry.jsonl").read_text().splitlines()[0])
+        assert data["itl_quality"] == "chunk_proxy"
+        rejected = CliRunner().invoke(main, [
+            "verify", "--plan", str(plan), "--model", str(model),
+            "--output", str(out), "--allow-itl-proxy",
+        ])
+        assert rejected.exit_code != 0
+        assert "requires --emit-telemetry" in rejected.output
 
     def test_cli_missing_binary_is_clean_error(self, tmp_path):
         from click.testing import CliRunner

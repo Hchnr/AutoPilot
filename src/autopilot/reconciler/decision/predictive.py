@@ -172,7 +172,11 @@ def generate_predictive_candidates(ctx: DecisionContext) -> None:
                         f"GPU utilization averaging above {_format_percent(headroom_threshold)} "
                         f"over {HEADROOM_WINDOWS} windows "
                         f"(latest {_format_percent(gpu_utils[-1])}) with "
-                        "latency below SLO — scaling up early to protect headroom"
+                        + (
+                            "TTFT below SLO — scaling up early to protect headroom"
+                            if any(r.itl_quality != "measured" for r in telemetry[-HEADROOM_WINDOWS:])
+                            else "latency below SLO — scaling up early to protect headroom"
+                        )
                     ),
                     confidence=HEADROOM_SCALE_UP_CONFIDENCE,
                 )

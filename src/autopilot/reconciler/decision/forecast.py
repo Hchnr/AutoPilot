@@ -98,9 +98,15 @@ def generate_forecast_candidate(ctx: DecisionContext) -> None:
             1 for r in telemetry if r.replicas is not None
         )
         observations: list[CapacityObservation] = []
+        zero_windows = 0
+        unverified_itl_windows = 0
         for record in telemetry:
             replicas = plan.replicas if record.replicas is None else record.replicas
             if replicas == 0:
+                zero_windows += 1
+                continue
+            if record.itl_quality != "measured":
+                unverified_itl_windows += 1
                 continue
             observations.append(
                 CapacityObservation(
@@ -164,7 +170,8 @@ def generate_forecast_candidate(ctx: DecisionContext) -> None:
             "assumed_replicas": plan.replicas,
             "replica_history_windows": observed_replica_windows,
             "telemetry_windows": len(telemetry),
-            "zero_replica_windows": len(telemetry) - len(observations),
+            "zero_replica_windows": zero_windows,
+            **({"unverified_itl_windows": unverified_itl_windows} if unverified_itl_windows else {}),
             "capacity_used_utilization": capacity.used_utilization,
         }
         if (

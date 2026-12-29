@@ -102,6 +102,10 @@ def generate_reconcile_report(result: ReconcileResult) -> str:
                 f"- ITL: avg={format_number(itl.get('avg', 0))}ms, "
                 f"max={format_number(itl.get('max', 0))}ms, "
                 f"trend={itl.get('trend', 'unknown')}"
+                + (
+                    f" (measured windows only: {itl['measured_windows']})"
+                    if 'measured_windows' in itl else ""
+                )
             )
         if "gpu_utilization" in analysis:
             gpu = analysis["gpu_utilization"]

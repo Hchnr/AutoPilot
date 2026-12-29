@@ -709,6 +709,11 @@ def rollback(output):
     " gpu_utilization is a busy-slot proxy from /metrics requests_processing, 0.0 when unsampled)",
 )
 @click.option(
+    "--allow-itl-proxy",
+    is_flag=True,
+    help="Tag chunk-gap ITL or missing ITL when emitting telemetry",
+)
+@click.option(
     "--telemetry-window-seconds",
     type=click.FloatRange(min=1.0),
     default=300.0,
@@ -730,6 +735,7 @@ def verify(
     output,
     emit_telemetry,
     telemetry_window_seconds,
+    allow_itl_proxy,
 ):
     """Launch the plan's configuration locally (llama.cpp or vLLM) and measure real TTFT/ITL."""
     from pathlib import Path
@@ -738,6 +744,8 @@ def verify(
     from autopilot.verifier.plan_mapper import VerifyError
     from autopilot.verifier.verify import DEFAULT_PROMPT, run_verification
 
+    if allow_itl_proxy and not emit_telemetry:
+        raise click.UsageError("--allow-itl-proxy requires --emit-telemetry")
     try:
         passed, report = run_verification(
             Path(plan_path),
@@ -753,6 +761,7 @@ def verify(
             slo_path=Path(slo_path) if slo_path else None,
             emit_telemetry=emit_telemetry,
             telemetry_window_seconds=telemetry_window_seconds,
+            allow_itl_proxy=allow_itl_proxy,
             trace_path=Path(trace_path) if trace_path else None,
         )
     except (VerifyError, BenchError) as e:

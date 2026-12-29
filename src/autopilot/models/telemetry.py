@@ -1,6 +1,7 @@
 """Production telemetry data."""
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -53,6 +54,9 @@ class TelemetryRecord(StrictInputModel):
 
     p95_ttft_ms: float = Field(ge=0)
     p95_itl_ms: float = Field(ge=0)
+    # Older inputs are assumed to provide measured ITL. New producers must
+    # mark chunk gaps and missing token timings explicitly.
+    itl_quality: Literal["measured", "chunk_proxy", "missing"] = "measured"
 
     gpu_utilization: float = Field(ge=0, le=1)
     kv_cache_utilization: float = Field(ge=0, le=1)
