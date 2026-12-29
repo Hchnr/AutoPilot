@@ -658,7 +658,7 @@ def verify(
 
     click.echo(report)
     if not passed:
-        raise click.ClickException("verification FAILED against the supplied SLO")
+        raise click.ClickException("verification did not pass; see the report for details")
 
 
 

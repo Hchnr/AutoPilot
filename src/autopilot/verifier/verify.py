@@ -4,6 +4,7 @@ import json
 import time
 from pathlib import Path
 
+from autopilot.formatting import format_number
 from autopilot.loader import load_deployment_plan, load_slo
 from autopilot.models.slo import (
     DEFAULT_P95_ITL_MS,
@@ -13,6 +14,7 @@ from autopilot.models.slo import (
 from autopilot.verifier.backend_adapter import get_backend_adapter
 from autopilot.verifier.bench import (
     BenchResult,
+    BenchSummary,
     run_benchmark,
     scrape_kv_usage,
     summarize,
@@ -32,36 +34,48 @@ def _load_slo_optional(path: Path | None) -> SloConfig | None:
     return load_slo(str(path))
 
 
-def _verdict(
-    summary: dict, slo: SloConfig | None, error_rate: float
-) -> tuple[bool, list[str]]:
-    """Compare measured p95s against the SLO; returns (pass, notes)."""
+def _verdict(summary: BenchSummary, slo: SloConfig | None) -> tuple[str, list[str]]:
+    """Distinguish a passed SLO from inconclusive and measurement-only runs."""
     notes: list[str] = []
-    if error_rate > 0:
+    if summary["errors"]:
         notes.append(
-            f"{summary['errors']}/{summary['requests']} requests errored — the verdict"
-            " describes only the successful ones"
+            f"{summary['errors']}/{summary['requests']} requests errored. "
+            "Latency measurements describe successful requests only."
         )
-        return False, notes
+        return "FAIL", notes
+    ttft = summary["p95_ttft_ms"]
+    itl = summary["p95_itl_ms"]
     if slo is None:
         notes.append(
             "no SLO supplied: reporting measurements only (defaults are"
             f" p95 TTFT ≤ {DEFAULT_P95_TTFT_MS:.0f}ms, p95 ITL ≤ {DEFAULT_P95_ITL_MS:.0f}ms)"
         )
-        return True, notes
-    ttft_ok = summary["p95_ttft_ms"] <= slo.constraints.p95_ttft_ms
-    itl_ok = summary["p95_itl_ms"] <= slo.constraints.p95_itl_ms
-    if not ttft_ok:
-        notes.append(
-            f"p95 TTFT {summary['p95_ttft_ms']:.0f}ms exceeds the SLO's"
-            f" {slo.constraints.p95_ttft_ms:.0f}ms"
-        )
-    if not itl_ok:
-        notes.append(
-            f"p95 ITL {summary['p95_itl_ms']:.0f}ms exceeds the SLO's"
-            f" {slo.constraints.p95_itl_ms:.0f}ms"
-        )
-    return ttft_ok and itl_ok, notes
+        if ttft is None:
+            notes.append("p95 TTFT unavailable: no successful response provided text content")
+            return "INCONCLUSIVE", notes
+        return "MEASURED", notes
+    missing = False
+    exceeded = False
+    for name, measured, target in (
+        ("TTFT", ttft, slo.constraints.p95_ttft_ms),
+        ("ITL", itl, slo.constraints.p95_itl_ms),
+    ):
+        if measured is None:
+            notes.append(f"p95 {name} unavailable: no successful {name} samples")
+            missing = True
+        elif measured > target:
+            notes.append(
+                f"p95 {name} {format_number(measured, reference=target)}ms exceeds the SLO's "
+                f"{format_number(target, reference=measured)}ms"
+            )
+            exceeded = True
+    if exceeded:
+        return "FAIL", notes
+    return ("INCONCLUSIVE" if missing else "PASS"), notes
+
+
+def _format_latency(measured: float | None) -> str:
+    return f"{format_number(measured)}ms" if measured is not None else "n/a"
 
 
 def run_verification(
@@ -81,7 +95,7 @@ def run_verification(
     emit_telemetry: bool = False,
     telemetry_window_seconds: float = 300.0,
 ) -> tuple[bool, str]:
-    """Run the full loop and write the report; returns (passed, report text)."""
+    """Write the report and return whether the run passed or measured successfully."""
     plan = load_deployment_plan(plan_path)
     adapter = get_backend_adapter(plan.backend)
     launch_binary = binary or adapter.default_binary
@@ -119,7 +133,7 @@ def run_verification(
         pool.stop()
 
     summary = summarize(result)
-    passed, verdict_notes = _verdict(summary, slo, result.error_count / max(1, len(result.samples)))
+    verdict, verdict_notes = _verdict(summary, slo)
 
     metrics_path = output_dir / "verify_metrics.json"
     metrics_path.write_text(
@@ -131,7 +145,7 @@ def run_verification(
                 "base_urls": pool.base_urls,
                 "summary": summary,
                 "kv_cache_usage_ratio": kv_usage,
-                "verdict": "PASS" if passed else "FAIL",
+                "verdict": verdict,
                 "verdict_notes": verdict_notes,
                 "unmapped_plan_fields": [
                     {"field": f, "reason": r} for f, r in mapping.unmapped
@@ -190,7 +204,7 @@ def run_verification(
     lines = [
         "# Local Verification Report",
         "",
-        f"- Verdict: **{'PASS' if passed else 'FAIL'}**",
+        f"- Verdict: **{verdict}**",
         f"- Plan: `{plan_path}` (backend `{plan.backend}`, replicas {plan.replicas},"
         f" max_num_seqs {plan.max_num_seqs})",
         f"- Replicas launched: {plan.replicas} {adapter.launch_label} process(es) at"
@@ -201,10 +215,12 @@ def run_verification(
         "",
         "## Measured",
         "",
-        f"- p50 / p95 TTFT: {summary['p50_ttft_ms']:.0f}ms / {summary['p95_ttft_ms']:.0f}ms",
-        f"- p50 / p95 ITL: {summary['p50_itl_ms']:.0f}ms / {summary['p95_itl_ms']:.0f}ms"
+        f"- p50 / p95 TTFT: {_format_latency(summary['p50_ttft_ms'])}"
+        f" / {_format_latency(summary['p95_ttft_ms'])}",
+        f"- p50 / p95 ITL: {_format_latency(summary['p50_itl_ms'])}"
+        f" / {_format_latency(summary['p95_itl_ms'])}"
         f" ({len(itls_all)} token gaps across"
-        f" {sum(s.output_tokens for s in result.successful)} generated tokens)",
+        f" {summary['output_tokens']} generated tokens)",
         f"- Throughput: {summary['throughput_tps']:.1f} tok/s"
         f" ({summary['errors']} errored requests)",
         f"- KV cache usage at end of run:"
@@ -225,4 +241,4 @@ def run_verification(
     lines += ["", f"Raw measurements: `{metrics_path}`{telemetry_note}", ""]
     report = "\n".join(lines)
     (output_dir / "verify_report.md").write_text(report, encoding="utf-8")
-    return passed, report
+    return verdict in ("PASS", "MEASURED"), report

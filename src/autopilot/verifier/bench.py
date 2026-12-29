@@ -17,7 +17,9 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from http.client import HTTPException
 from pathlib import Path
+from typing import TypedDict
 
 
 class BenchError(RuntimeError):
@@ -65,21 +67,31 @@ class BenchResult:
 
 
 def _p95(values: list[float]) -> float:
-    """95th percentile, nearest-rank (never extrapolates past the max).
+    """95th percentile of nonempty samples, using nearest rank.
 
     Verify measures reality: an interpolating estimator
     (``statistics.quantiles``) can return a value above the largest observed
     sample when the list is short (two samples would report 1.4x the slower
     one), which then reads as an SLO violation that never happened.
     """
-    if not values:
-        return 0.0
     ordered = sorted(values)
-    index = max(0, math.ceil(0.95 * len(ordered)) - 1)
+    index = math.ceil(0.95 * len(ordered)) - 1
     return ordered[index]
 
 
-def summarize(result: BenchResult) -> dict:
+class BenchSummary(TypedDict):
+    requests: int
+    errors: int
+    wall_seconds: float
+    p50_ttft_ms: float | None
+    p95_ttft_ms: float | None
+    p50_itl_ms: float | None
+    p95_itl_ms: float | None
+    output_tokens: int
+    throughput_tps: float
+
+
+def summarize(result: BenchResult) -> BenchSummary:
     """Aggregate per-request samples into report-ready summary numbers."""
     ok = result.successful
     ttfts = [s.ttft_ms for s in ok if s.ttft_ms is not None]
@@ -89,10 +101,10 @@ def summarize(result: BenchResult) -> dict:
         "requests": len(result.samples),
         "errors": result.error_count,
         "wall_seconds": round(result.wall_seconds, 3),
-        "p50_ttft_ms": round(statistics.median(ttfts), 2) if ttfts else 0.0,
-        "p95_ttft_ms": round(_p95(ttfts), 2),
-        "p50_itl_ms": round(statistics.median(itls), 2) if itls else 0.0,
-        "p95_itl_ms": round(_p95(itls), 2),
+        "p50_ttft_ms": statistics.median(ttfts) if ttfts else None,
+        "p95_ttft_ms": _p95(ttfts) if ttfts else None,
+        "p50_itl_ms": statistics.median(itls) if itls else None,
+        "p95_itl_ms": _p95(itls) if itls else None,
         "output_tokens": total_output,
         "throughput_tps": round(total_output / result.wall_seconds, 2)
         if result.wall_seconds > 0
@@ -109,33 +121,57 @@ def _post_stream(url: str, payload: dict, timeout: float) -> RequestSample:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
+    start = time.monotonic()
+    previous_content_at = None
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            prev = time.monotonic()
-            first = True
             for raw in resp:
-                line = raw.decode("utf-8", errors="replace").strip()
-                if not line.startswith("data: "):
+                line = raw.decode("utf-8").rstrip("\r\n")
+                if not line.startswith("data:"):
                     continue
-                data = line[len("data: "):]
+                data = line[len("data:"):].strip()
                 if data == "[DONE]":
-                    break
-                delta = json.loads(data)["choices"][0]["delta"].get("content", "")
-                if delta == "":
+                    if sample.output_tokens == 0:
+                        return RequestSample(error="stream completed without text content")
+                    return sample
+                content = _stream_content(data)
+                if not content:
                     continue
                 now = time.monotonic()
-                if first:
-                    sample.ttft_ms = (now - prev) * 1000.0
-                    first = False
+                if previous_content_at is None:
+                    sample.ttft_ms = (now - start) * 1000.0
                 else:
-                    sample.itl_ms.append((now - prev) * 1000.0)
-                prev = now
+                    sample.itl_ms.append((now - previous_content_at) * 1000.0)
+                previous_content_at = now
                 sample.output_tokens += 1
     except urllib.error.HTTPError as e:
-        sample.error = f"HTTP {e.code}: {e.read().decode(errors='replace')[:200]}"
-    except (urllib.error.URLError, OSError, json.JSONDecodeError, KeyError, IndexError) as e:
-        sample.error = f"{type(e).__name__}: {e}"
-    return sample
+        with e:
+            try:
+                detail = e.read(200).decode(errors="replace")
+            except (OSError, HTTPException):
+                detail = e.reason
+        return RequestSample(error=f"HTTP {e.code}: {detail}")
+    except (OSError, HTTPException, ValueError) as e:
+        return RequestSample(error=f"{type(e).__name__}: {e}")
+    return RequestSample(error="stream ended before [DONE]")
+
+
+def _stream_content(data: str) -> str | None:
+    """Extract a text delta from an OpenAI-compatible SSE data line."""
+    event = json.loads(data)
+    choices = event.get("choices") if isinstance(event, dict) else None
+    if not isinstance(choices, list):
+        raise ValueError("expected a streaming choices list")
+    if not choices:
+        # The optional usage event carries an empty choices list.
+        return None
+    delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
+    if not isinstance(delta, dict):
+        raise ValueError("expected a streaming delta object")
+    content = delta.get("content")
+    if content is not None and not isinstance(content, str):
+        raise ValueError("expected streaming content to be text")
+    return content
 
 
 def run_benchmark(
@@ -400,8 +436,8 @@ def write_telemetry(
             ),
             request_rate=round(len(bucket) / window_seconds, 4),
             queue_depth=queue_depth,
-            p95_ttft_ms=round(_p95(ttfts), 2),
-            p95_itl_ms=round(_p95(itls), 2),
+            p95_ttft_ms=round(_p95(ttfts), 2) if ttfts else 0.0,
+            p95_itl_ms=round(_p95(itls), 2) if itls else 0.0,
             gpu_utilization=round(gpu_utilization, 4),
             kv_cache_utilization=round(kv_value, 4) if kv_value is not None else 0.0,
             error_rate=round(errors / len(bucket), 4) if bucket else 0.0,
