@@ -139,6 +139,20 @@ def profile_validate(profiles, cases):
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(json.dumps(report, indent=2, ensure_ascii=False))
+@main.command("moe-memory-what-if")
+@click.option("--scenario", required=True, type=click.Path(exists=True, dir_okay=False))
+def moe_memory_what_if(scenario):
+    """Review declared MoE placement and per-device memory evidence."""
+    from autopilot.loader import load_yaml
+    from autopilot.planner.moe_memory import MoEScenario, evaluate_moe_memory
+
+    try:
+        report = evaluate_moe_memory(MoEScenario.model_validate(load_yaml(scenario)))
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False))
+
+
 @main.command("pd-what-if")
 @click.option("--scenario", required=True, type=click.Path(exists=True, dir_okay=False))
 def pd_what_if(scenario):

@@ -1,0 +1,49 @@
+# Illustrative values only: these are assumptions, not real measurements.
+model: example-moe
+model_revision: example-revision
+backend: example-runtime
+backend_version: example-version
+precision: bf16
+kv_dtype: bf16
+tensor_parallel: 1
+pipeline_parallel: 1
+expert_parallel: 2
+rank_count: 2
+context_tokens: 2048
+concurrency: 4
+placement_mode: whole_experts_per_rank
+expert_layers:
+  - layer: 0
+    expert_count: 2
+    experts_per_token: 1
+ranks:
+  - rank: 0
+    node: node-a
+    gpu: device-0
+    gpu_type: example-gpu
+    gpu_memory_gib: 80
+    reserve_gib: 8
+    experts: [{layer: 0, expert: 0}]
+    memory:
+      source: assumed
+      component_sources: {weights_gib: assumed, kv_cache_gib: assumed, runtime_workspace_gib: assumed, other_gib: assumed}
+      weights_gib: 40
+      kv_cache_gib: 4
+      runtime_workspace_gib: 10
+      other_gib: 0
+      disjoint_components: true
+  - rank: 1
+    node: node-b
+    gpu: device-0
+    gpu_type: example-gpu
+    gpu_memory_gib: 80
+    reserve_gib: 8
+    experts: [{layer: 0, expert: 1}]
+    memory:
+      source: assumed
+      component_sources: {weights_gib: assumed, kv_cache_gib: assumed, runtime_workspace_gib: assumed, other_gib: assumed}
+      weights_gib: 40
+      kv_cache_gib: 4
+      runtime_workspace_gib: 10
+      other_gib: 0
+      disjoint_components: true
