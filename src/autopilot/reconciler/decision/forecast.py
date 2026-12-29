@@ -20,6 +20,7 @@ from autopilot.reconciler.decision.constants import (
 from autopilot.reconciler.decision.context import DecisionContext
 from autopilot.reconciler.decision.signals import (
     _exceeds_latency_slo,
+    _scale_up_gpu_limit,
     resolve_forecast_horizon_windows,
 )
 
@@ -114,17 +115,9 @@ def generate_forecast_candidate(ctx: DecisionContext) -> None:
             ttft_slo_ms=ttft_slo,
         )
         max_replicas = max(1, int(plan.replicas * MAX_PROPORTIONAL_SCALE_FACTOR))
-        gpus_per_replica = max(plan.tensor_parallel * plan.pipeline_parallel, 1)
-        if constraints is not None and constraints.maximum_gpu_count is not None:
-            max_replicas = min(
-                max_replicas,
-                max(1, constraints.maximum_gpu_count // gpus_per_replica),
-            )
-        if plan.gpu_pool_capacity is not None:
-            max_replicas = min(
-                max_replicas, max(1, plan.gpu_pool_capacity // gpus_per_replica)
-            )
-        max_replicas = max(max_replicas, plan.replicas)
+        gpu_limit = _scale_up_gpu_limit(plan, constraints)
+        if gpu_limit is not None:
+            max_replicas = min(max_replicas, gpu_limit.replicas)
         desired = target_replicas_for_rate(
             forecast.predicted_rps,
             capacity,

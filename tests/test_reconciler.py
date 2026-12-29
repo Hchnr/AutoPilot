@@ -3379,6 +3379,39 @@ class TestPredictiveScaleUp:
         assert blocked["gpus_per_replica"] == 4
         assert blocked["queue_trend"] == "increasing"
 
+    @pytest.mark.parametrize(
+        ("pool", "budget", "limiting_resource"),
+        [(22, 80, "pool capacity"), (80, 22, "GPU budget")],
+    )
+    def test_mild_breach_predictive_target_respects_gpu_limits(
+        self, current_plan, pool, budget, limiting_resource
+    ):
+        plan = current_plan.model_copy(
+            update={
+                "replicas": 10,
+                "tensor_parallel": 1,
+                "pipeline_parallel": 2,
+                "gpu_pool_capacity": pool,
+            }
+        )
+        telemetry = [
+            record.model_copy(update={"p95_ttft_ms": ttft, "queue_depth": queue})
+            for record, ttft, queue in zip(
+                _make_telemetry(count=2, gpu_util=0.6, kv_util=0.3),
+                (500, 960),
+                (0, 3),
+                strict=True,
+            )
+        ]
+        analysis = analyze_telemetry(telemetry)
+        actions = decide_actions(
+            plan, telemetry, analysis, constraints=SloConstraints(maximum_gpu_count=budget)
+        )
+        assert len(actions) == 1
+        assert actions[0].action == "scale_replicas"
+        assert actions[0].to_value == 11
+        assert f"{limiting_resource} of 22 GPUs" in actions[0].reason
+
     def test_headroom_scale_up_blocked_by_pool_capacity_discloses(self):
         # tp=4, replicas=2: one more replica needs 12 GPUs but the pool only
         # has 8. The headroom branch must disclose instead of silently doing

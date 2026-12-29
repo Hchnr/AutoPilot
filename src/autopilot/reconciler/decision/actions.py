@@ -13,7 +13,10 @@ from autopilot.reconciler.decision.constants import (
     _FP8_KV_BYTES,
     CONSECUTIVE_WINDOWS_SCALE_UP,
 )
-from autopilot.reconciler.decision.signals import _above_ratio_threshold
+from autopilot.reconciler.decision.signals import (
+    _above_ratio_threshold,
+    _scale_up_gpu_limit,
+)
 
 
 def _can_adjust_batch(plan: DeploymentPlan) -> bool:
@@ -242,30 +245,14 @@ def _append_scale_up(
     - Cap reached -> suggest switching to a smaller-TP / higher-compute GPU pool
       (high risk, manual confirmation required)
     """
-    gpus_per_replica = max(plan.tensor_parallel * plan.pipeline_parallel, 1)
-    next_total = (plan.replicas + 1) * gpus_per_replica
-    # There are two cap conventions: the SLO's maximum_gpu_count is the
-    # **budget**, the pool capacity recorded in the plan (gpu_pool_capacity) is
-    # the cluster's **physical** limit; take the smaller. Budget alone would
-    # suggest configs with no GPUs left in the pool: with an 8-GPU pool and a
-    # budget of 16, 2 replicas x TP4 (8 GPUs already used) would still be
-    # advised to scale to 3 replicas = 12 GPUs -- a suggestion unexecutable on
-    # this cluster.
-    limits: list[tuple[str, int]] = []
-    if constraints is not None:
-        limits.append(("GPU budget", constraints.maximum_gpu_count))
-    if plan.gpu_pool_capacity is not None:
-        limits.append(("pool capacity", plan.gpu_pool_capacity))
-    limit = min(limits, key=lambda item: item[1]) if limits else None
-
-    if limit is None or next_total <= limit[1]:
+    limit = _scale_up_gpu_limit(plan, constraints)
+    if limit is None or limit.replicas > plan.replicas:
         desired = (
             target_replicas if target_replicas is not None else plan.replicas + 1
         )
         desired = max(plan.replicas + 1, desired)
         if limit is not None:
-            max_affordable = limit[1] // gpus_per_replica
-            desired = min(desired, max(plan.replicas + 1, max_affordable))
+            desired = min(desired, limit.replicas)
         candidates.append(
             ReconcileAction(
                 action="scale_replicas",
@@ -282,8 +269,8 @@ def _append_scale_up(
     # reconfiguration suggestion
     # With TP already minimal (1), TP cannot go lower; suggest a
     # higher-compute / larger-memory GPU pool instead
-    limit_name, max_gpus = limit
-    usage = plan.replicas * gpus_per_replica
+    limit_name, max_gpus = limit.name, limit.gpu_count
+    usage = plan.replicas * limit.gpus_per_replica
     # "Cap reached" covers two very different situations, previously both
     # written as "scaled to X (N/M GPUs used)":
     # - N == M: the cap is genuinely fully used; scale-up is not viable;
