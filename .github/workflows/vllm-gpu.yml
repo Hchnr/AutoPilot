@@ -12,6 +12,9 @@ on:
         default: vllm
         required: true
 
+permissions:
+  contents: read
+
 jobs:
   real-vllm:
     # Requires a self-hosted Linux GPU runner with vLLM installed. Kept out of
@@ -21,6 +24,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -31,14 +36,25 @@ jobs:
       - name: Resolve GPU capabilities and download model
         env:
           MODEL: ${{ inputs.model }}
+          VLLM_BINARY: ${{ inputs.vllm_binary }}
         run: |
-          if [ -d "$MODEL" ]; then
-            echo "AUTOPILOT_VLLM_MODEL=$MODEL" >> "$GITHUB_ENV"
-          else
-            hf download "$MODEL" --local-dir "$RUNNER_TEMP/vllm-model"
-            echo "AUTOPILOT_VLLM_MODEL=$RUNNER_TEMP/vllm-model" >> "$GITHUB_ENV"
+          for value in "$MODEL" "$VLLM_BINARY"; do
+            if [[ -z "$value" || "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
+              printf '%s\n' 'Model and vLLM binary must be non-empty single-line values' >&2
+              exit 1
+            fi
+          done
+          if ! binary="$(type -P -- "$VLLM_BINARY")" || [[ ! -f "$binary" || ! -x "$binary" ]]; then
+            printf 'No vLLM executable found for %s\n' "$VLLM_BINARY" >&2
+            exit 1
           fi
-          echo "AUTOPILOT_VLLM_BINARY=${{ inputs.vllm_binary }}" >> "$GITHUB_ENV"
+          if [[ -d "$MODEL" ]]; then
+            model_dir="$MODEL"
+          else
+            model_dir="$RUNNER_TEMP/vllm-model"
+            hf download --local-dir "$model_dir" -- "$MODEL"
+          fi
+          printf 'AUTOPILOT_VLLM_MODEL=%s\nAUTOPILOT_VLLM_BINARY=%s\n' "$model_dir" "$binary" >> "$GITHUB_ENV"
           python - <<'PY' >> "$GITHUB_ENV"
           import subprocess
 
