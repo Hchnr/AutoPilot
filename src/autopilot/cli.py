@@ -1,6 +1,10 @@
 """AutoPilot CLI - automated optimization system for LLM GPU inference deployments."""
 
+import hashlib
+import json
 import logging
+import time
+from pathlib import Path
 
 import click
 
@@ -32,6 +36,12 @@ from autopilot.reporter.plan_reporter import (
     assumed_constraints,
     scale_out_allowance,
 )
+from autopilot.telemetry.prometheus import (
+    PrometheusError,
+    collect,
+    load_config,
+)
+from autopilot.workflows.common import _atomic_write_text
 
 
 @click.group()
@@ -296,6 +306,44 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
         click.echo("dry-run: no files written")
     else:
         click.echo(f"Output directory: {output}")
+
+
+@main.command("collect-prometheus")
+@click.option(
+    "--config", required=True, type=click.Path(exists=True, dir_okay=False),
+    help="Prometheus connection and query YAML",
+)
+@click.option(
+    "--output", required=True, type=click.Path(dir_okay=False),
+    help="Destination telemetry JSONL",
+)
+@click.option(
+    "--end-time", type=click.IntRange(min=1), default=None,
+    help="Unix time at a completed window boundary (default: latest completed window)",
+)
+def collect_prometheus(config, output, end_time):
+    """Collect complete, quality-checked telemetry windows from Prometheus."""
+    try:
+        cfg = load_config(config)
+        now = int(time.time())
+        end = end_time if end_time is not None else now - now % cfg.window_seconds
+        if end > now:
+            raise PrometheusError("end time cannot be in the future")
+        records, quality = collect(cfg, end_time=end)
+        content = "".join(json.dumps(record.model_dump(), ensure_ascii=False) + "\n" for record in records)
+        quality["telemetry_sha256"] = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        target = Path(output)
+        quality_path = target.with_name(target.name + ".quality.json")
+        # Publish quality first, with a content hash. The telemetry is published
+        # only after every query and validation succeeds.
+        _atomic_write_text(quality_path, json.dumps(quality, indent=2) + "\n")
+        _atomic_write_text(target, content)
+    except (PrometheusError, ValueError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(
+        f"Collected {len(records)} complete {cfg.window_seconds}s windows to {target}; "
+        f"quality details: {quality_path}"
+    )
 
 
 @main.command()
