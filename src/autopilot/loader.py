@@ -1,7 +1,7 @@
 """Data loading utilities."""
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeVar
@@ -342,11 +342,10 @@ def _parse_yaml(text: str, path: Path) -> dict:
     return data
 
 
-def _iter_jsonl(path: str | Path) -> list[tuple[int, dict]]:
+def _iter_jsonl(path: str | Path) -> Iterator[tuple[int, dict]]:
     """Load a JSONL file, returning ``(line number, record)``; bad lines
     report errors with file/line numbers."""
     path = Path(path)
-    records: list[tuple[int, dict]] = []
     try:
         with open(path, encoding="utf-8-sig") as f:
             for lineno, line in enumerate(f, start=1):
@@ -369,7 +368,7 @@ def _iter_jsonl(path: str | Path) -> list[tuple[int, dict]]:
                         f"each JSONL line must be an object (dict): {path}:{lineno} "
                         f"(got {type(record).__name__})"
                     )
-                records.append((lineno, record))
+                yield lineno, record
     except UnicodeDecodeError as e:
         # Same as load_yaml: non-UTF-8 content raises UnicodeDecodeError while
         # decoding line by line; it must be converted to an InputLoadError
@@ -379,7 +378,6 @@ def _iter_jsonl(path: str | Path) -> list[tuple[int, dict]]:
         ) from e
     except OSError as e:
         raise InputLoadError(f"cannot read file: {path}: {e}") from e
-    return records
 
 
 def load_jsonl(path: str | Path) -> list[dict]:
