@@ -98,6 +98,27 @@ uses direct process termination and does not provide that group cleanup.
 A real SGLang model run has not yet been performed for this adapter; the test
 suite uses local stub servers.
 
+An opt-in real-server test is available when a compatible local checkpoint and
+SGLang installation are present. It is skipped in the normal test suite and
+requires both paths to be explicitly set:
+
+```bash
+export AUTOPILOT_SGLANG_PYTHON=/path/to/sglang-env/bin/python
+export AUTOPILOT_SGLANG_MODEL=/path/to/local-hf-checkpoint
+python -m pytest tests/test_sglang_integration.py -q -rs
+```
+
+The single-replica BF16 test starts SGLang through the verifier, sends four
+streaming requests, checks that the server process exits, and checks the
+measurement-quality contract. Missing KV metrics remain unknown. With an SLO,
+missing verified token ITL leads to `INCONCLUSIVE` even if the requests
+succeed. Content chunks are not counted as tokens. The test does not establish
+performance, GPU memory release by every descendant, model compatibility across
+versions, or production readiness. Run only on GPUs allocated for this test,
+with a model already present; the test sets Hugging Face offline mode. Record
+the SGLang version and hardware. This test has not yet been run on a real
+SGLang server.
+
 See the official [SGLang server arguments](https://docs.sglang.io/docs/advanced_features/server_arguments)
 for runtime-specific support.
 
