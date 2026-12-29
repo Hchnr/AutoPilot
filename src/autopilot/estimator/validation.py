@@ -111,8 +111,16 @@ def validation_report(
                 "verification_recorded_plan": recorded_plan,
                 "configuration": {
                     "gpu_type": plan.gpu_type,
+                    "model": (
+                        plan.profile_provenance.planned_model if plan.profile_provenance else None
+                    ),
                     "backend": plan.backend,
+                    "backend_version_requirement": (
+                        plan.profile_provenance.backend_version_requirement
+                        if plan.profile_provenance else None
+                    ),
                     "precision": plan.precision,
+                    "kv_cache_dtype": plan.kv_cache_dtype,
                     "tp": plan.tensor_parallel,
                     "pp": plan.pipeline_parallel,
                     "replicas": plan.replicas,
@@ -132,7 +140,8 @@ def validation_report(
     for result in results:
         config = result["configuration"]
         key = tuple(config[name] for name in (
-            "gpu_type", "backend", "precision", "tp", "pp", "replicas"
+            "gpu_type", "model", "backend", "backend_version_requirement",
+            "precision", "kv_cache_dtype", "tp", "pp", "replicas"
         ))
         groups.setdefault(key, []).append(result)
     per_configuration = [

@@ -237,7 +237,8 @@ Run `autopilot profile-validate --profiles runtime_profiles.yaml --cases
 cases.jsonl`. The JSON report gives per-case predicted and observed P95
 TTFT/ITL, absolute and signed relative error, the count of underestimated
 cases, sample counts and configuration details. The report groups errors by
-GPU, backend, precision, TP, PP and replica count as well as showing the
+GPU, model, backend version requirement, precision, KV dtype, TP, PP and
+replica count as well as showing the
 overall aggregate. A negative relative error
 means the estimate was below the observation. Missing measurements and a
 zero observed latency have no relative error. Successful requests determine
