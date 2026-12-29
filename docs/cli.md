@@ -24,7 +24,7 @@ Pass the current plan and telemetry JSONL to `autopilot reconcile`. It evaluates
 
 | File | Contents |
 | --- | --- |
-| `actions.json` | Proposed actions with confidence and risk level. Contains an empty list when there are no actions. |
+| `actions.json` | Proposed actions with confidence, risk level, and the revision of the plan used for the decision. Contains an empty list when there are no actions. |
 | `decision_log.md` | Telemetry analysis and decision rationale. |
 | `metrics.txt` | Active signals, utilization aggregates, and actions in Prometheus text exposition format. |
 | `reconcile_state.json` | Cooldown history written when the cycle proposes an action. |
@@ -45,17 +45,19 @@ autopilot apply \
   --dry-run
 ```
 
-Run the same command without `--dry-run` to update `deployment_plan.yaml` in place. When the action list contains `scale_replicas`, you can add `--canary-steps 3` to write the replica change in three validated stages. Other field changes are written in the final stage. These commands modify the plan file on disk.
+Run the same command without `--dry-run` to update `deployment_plan.yaml` in place. Add `--canary-steps 3` to write a replica change in three validated stages. Other fields change in the final stage. All stages run in one invocation and update the local plan file. Any rollout timing and health checks belong to the system that deploys the plan.
 
-`apply` validates the merged plan before writing. It accepts actions that change `replicas`, `max_num_seqs`, `tensor_parallel`, `kv_cache_dtype`, or `gpu_pool`, and rejects an empty action list, unknown actions, or field mismatches. It saves the original plan in `plan_before_apply.yaml` and records the applied actions and stage in `apply_log.json`. Use a distinct output directory for each apply to retain earlier backups.
+`apply` verifies each action's starting value and, for current reconcile output, the exact plan revision. Run `reconcile` again after editing or regenerating the plan. The executor validates all stages before writing and preserves the plan's SLO metadata and cold-start hint. Supported changes are `replicas`, `max_num_seqs`, `tensor_parallel`, `kv_cache_dtype`, and `gpu_pool`.
 
-Restore the plan from the corresponding apply directory.
+The executor saves a byte-exact copy of the original plan and records the backup filename and stage history in `apply_log.json`. It logs each proposed stage before atomically replacing the plan file. Use a distinct output directory per apply to retain each operation's log. Coordinate plan generation and edits from other tools separately from `apply` and `rollback`.
+
+Restore the plan from the corresponding apply directory, including after an interrupted apply.
 
 ```bash
 autopilot rollback --output outputs/scenario_1/apply/
 ```
 
-A successful rollback marks the operation as rolled back. A second rollback from the same log is rejected.
+Rollback checks that the plan is still at a revision recorded by the operation. It refuses to restore over a newer edit. If rollback is interrupted, run it again with the same output directory. Once the log marks the operation as rolled back, a second rollback is rejected.
 
 ## Verify
 
