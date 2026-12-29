@@ -1,5 +1,7 @@
 """Launch and health-check an inference server process for verification."""
 
+import os
+import signal
 import subprocess
 import tempfile
 import time
@@ -20,11 +22,14 @@ class ServerHandle:
         *,
         ready_timeout: float = 120.0,
         label: str = "llama-server",
+        isolate_process_group: bool = False,
     ) -> None:
         self._binary = binary
         self._args = args
         self._ready_timeout = ready_timeout
         self._label = label
+        self._isolate_process_group = isolate_process_group and os.name == "posix"
+        self._group_stopped = False
         self._proc: subprocess.Popen[bytes] | None = None
         self._port: int | None = None
         # stderr goes to a temp file, never a pipe: nothing drains a pipe
@@ -48,6 +53,7 @@ class ServerHandle:
                 [self._binary, *self._args],
                 stdout=subprocess.DEVNULL,
                 stderr=self._stderr,
+                start_new_session=self._isolate_process_group,
             )
         except FileNotFoundError as e:
             self._stderr.close()
@@ -97,14 +103,33 @@ class ServerHandle:
             " (model load too slow or stuck)"
         )
 
+    def _signal_group(self, signum: int) -> None:
+        assert self._proc is not None
+        try:
+            os.killpg(self._proc.pid, signum)
+        except ProcessLookupError:
+            pass
+
     def stop(self) -> None:
-        if self._proc is not None and self._proc.poll() is None:
-            self._proc.terminate()
-            try:
-                self._proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
-                self._proc.wait(timeout=10)
+        if self._proc is not None:
+            if self._isolate_process_group and not self._group_stopped:
+                self._signal_group(signal.SIGTERM)
+            elif not self._isolate_process_group and self._proc.poll() is None:
+                self._proc.terminate()
+            if self._proc.poll() is None:
+                try:
+                    self._proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    if not self._isolate_process_group:
+                        self._proc.kill()
+                    else:
+                        self._signal_group(signal.SIGKILL)
+                    self._proc.wait(timeout=10)
+            if self._isolate_process_group and not self._group_stopped:
+                # The entrypoint can exit before its children. Clean any
+                # processes left in the isolated group after it terminates.
+                self._signal_group(signal.SIGKILL)
+                self._group_stopped = True
         if self._stderr is not None:
             self._stderr.close()
             self._stderr = None

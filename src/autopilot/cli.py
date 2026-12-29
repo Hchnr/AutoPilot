@@ -701,7 +701,7 @@ def rollback(output):
     "plan_path",
     required=True,
     type=click.Path(exists=True),
-    help="Deployment plan YAML to verify locally (llama.cpp or vLLM backend)",
+    help="Deployment plan YAML to verify locally (llama.cpp, vLLM or SGLang backend)",
 )
 @click.option(
     "--model",
@@ -714,7 +714,7 @@ def rollback(output):
     "--binary",
     default=None,
     help="Path to the backend binary (default: llama-server for llama.cpp,"
-    " vllm for vLLM plans)",
+    " vllm for vLLM plans, Python interpreter for SGLang plans)",
 )
 @click.option("--port", default=8080, type=click.IntRange(min=1, max=65535), show_default=True, help="Local port for llama-server")
 @click.option(
@@ -771,7 +771,7 @@ def verify(
     telemetry_window_seconds,
     allow_itl_proxy,
 ):
-    """Launch the plan's configuration locally (llama.cpp or vLLM) and measure real TTFT/ITL."""
+    """Launch the plan's configuration locally and measure real TTFT/ITL."""
     from pathlib import Path
 
     from autopilot.verifier.bench import BenchError

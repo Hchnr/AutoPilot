@@ -9,6 +9,7 @@ contract: plan→argv mapping, rejections, SSE timing, verdict, outputs.
 """
 
 import json
+import os
 import stat
 from pathlib import Path
 
@@ -61,7 +62,17 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(b'{"status":"ok"}')
         elif self.path == "/metrics":
             self.send_response(200); self.end_headers()
-            if metrics_style == "vllm":
+            if metrics_style == "sglang":
+                body = (
+                    "# TYPE sglang:num_queue_reqs gauge\\n"
+                    'sglang:num_queue_reqs{model_name="fake"} %d\\n'
+                    "# TYPE sglang:num_running_reqs gauge\\n"
+                    'sglang:num_running_reqs{model_name="fake"} %d\\n'
+                    "# TYPE sglang:token_usage gauge\\n"
+                    'sglang:token_usage{model_name="fake"} 0.5\\n'
+                    % (deferred, processing)
+                )
+            elif metrics_style == "vllm":
                 body = (
                     "# TYPE vllm:num_requests_waiting gauge\\n"
                     'vllm:num_requests_waiting{engine="0",model_name="fake"} %d\\n'
@@ -85,6 +96,9 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(n) or b"{}")
+        if metrics_style == "sglang" and body.get("model") != os.environ.get("FAKE_SGLANG_MODEL"):
+            self.send_response(422); self.end_headers()
+            return
         if mode == "fail":
             self.send_response(500); self.end_headers()
             self.wfile.write(b"boom")
@@ -289,6 +303,47 @@ class TestServerHandle:
         with pytest.raises(VerifyError, match="did not become healthy"):
             server.wait_ready()
         assert server._proc is not None and server._proc.poll() is not None
+
+    @pytest.mark.skipif(os.name != "posix", reason="process groups require POSIX")
+    def test_failed_startup_terminates_isolated_descendants(self, tmp_path):
+        import subprocess
+        import time
+
+        pidfile = tmp_path / "child.pid"
+        server_script = _write_script(
+            tmp_path / "spawn-and-fail",
+            "#!/usr/bin/env python3\n"
+            "import subprocess,sys\n"
+            "from pathlib import Path\n"
+            "child = subprocess.Popen([sys.executable, '-c', "
+            "'import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)'], "
+            "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            f"Path({str(pidfile)!r}).write_text(str(child.pid))\n"
+            "sys.exit(2)\n",
+        )
+        handle = ServerHandle(
+            str(server_script), ["--port", "1"], ready_timeout=5,
+            isolate_process_group=True,
+        )
+        pool = ServerPool([handle])
+        pool.start()
+        try:
+            with pytest.raises(VerifyError, match="exited during startup"):
+                pool.wait_ready()
+            child_pid = int(pidfile.read_text())
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                status = subprocess.run(
+                    ["ps", "-o", "stat=", "-p", str(child_pid)],
+                    capture_output=True, text=True, check=False,
+                ).stdout.strip()
+                if not status or status.startswith("Z"):
+                    break
+                time.sleep(0.05)
+            else:
+                pytest.fail(f"child {child_pid} survived startup failure")
+        finally:
+            pool.stop()
 
     def test_heavy_stderr_does_not_block_startup(self, fake_binary, monkeypatch):
         # Regression: stderr used to be a PIPE nobody drained, so a long run
@@ -990,8 +1045,8 @@ slo_snapshot:
 
     def test_unsupported_plan_rejected_before_launch(self, tmp_path):
         plan = tmp_path / "plan.yaml"
-        plan.write_text(self._PLAN_YAML.replace("backend: llama.cpp", "backend: sglang"), encoding="utf-8")
-        with pytest.raises(VerifyError, match="does not support backend 'sglang' yet"):
+        plan.write_text(self._PLAN_YAML.replace("backend: llama.cpp", "backend: trtllm"), encoding="utf-8")
+        with pytest.raises(VerifyError, match="does not support backend 'trtllm' yet"):
             run_verification(
                 plan,
                 tmp_path / "m.gguf",
@@ -1004,6 +1059,29 @@ slo_snapshot:
                 prompt="hi",
                 output_dir=tmp_path / "out",
             )
+
+    def test_sglang_plan_launches_and_collects_metrics(self, tmp_path, fake_binary, monkeypatch):
+        monkeypatch.setenv("FAKE_METRICS_STYLE", "sglang")
+        monkeypatch.setenv("FAKE_SGLANG_MODEL", str(tmp_path / "model"))
+        plan = tmp_path / "plan.yaml"
+        plan.write_text(
+            self._PLAN_YAML.replace("backend: llama.cpp", "backend: sglang")
+            .replace("precision: int4", "precision: bf16")
+            .replace("kv_cache_dtype: int4", "kv_cache_dtype: fp8"),
+            encoding="utf-8",
+        )
+        out = tmp_path / "out"
+        passed, report = run_verification(
+            plan, tmp_path / "model", binary=str(fake_binary), port=18930,
+            ngl=0, requests=2, concurrency=1, max_tokens=4, prompt="hi",
+            output_dir=out, ready_timeout=10,
+        )
+        assert passed
+        assert "sglang" in report.lower()
+        metrics = json.loads((out / "verify_metrics.json").read_text())
+        assert metrics["summary"]["requests"] == 2
+        assert metrics["kv_cache_usage_ratio"] == 0.5
+        assert any(row["field"] == "kv_cache_dtype" for row in metrics["unmapped_plan_fields"])
 
     def test_vllm_plan_launches_with_mapped_argv(self, tmp_path, fake_binary, monkeypatch):
         monkeypatch.setenv("FAKE_METRICS_STYLE", "vllm")

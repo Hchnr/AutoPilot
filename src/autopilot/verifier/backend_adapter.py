@@ -2,7 +2,7 @@
 
 The planner is backend-agnostic, but ``verify`` must translate a
 :class:`~autopilot.models.plan.DeploymentPlan` into the command line of a real
-inference server. This module defines that contract and ships the two adapters
+inference server. This module defines that contract and ships the adapters
 the verifier can launch today:
 
 - :class:`LlamaCppAdapter` — delegates to the existing ``llama-server``
@@ -10,12 +10,15 @@ the verifier can launch today:
 - :class:`VllmAdapter` — maps plan knobs onto ``vllm serve`` and discloses
   every gap that vLLM cannot express instead of guessing a flag.
 
+- :class:`SglangAdapter` — starts SGLang with a Python interpreter.
+
 Every unsupported or approximated plan field must land in ``unmapped`` so the
 verify report's "Unverified Assumptions" section stays honest.
 """
 
 from __future__ import annotations
 
+import sys
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import ClassVar
@@ -62,6 +65,7 @@ class BackendAdapter(ABC):
     #: Health/metrics HTTP endpoints exposed by the runtime.
     health_path: ClassVar[str] = "/health"
     metrics_path: ClassVar[str] = "/metrics"
+    isolate_process_group: ClassVar[bool] = False
     #: Plan feature keys this runtime understands (``BackendSpec.features``).
     supported_features: ClassVar[frozenset[str]] = frozenset()
 
@@ -72,6 +76,10 @@ class BackendAdapter(ABC):
 
     def supports_feature(self, feature: str) -> bool:
         return feature in self.supported_features
+
+    def request_model(self, model_path: Path) -> str | None:
+        """Return the model field required by this backend's chat API."""
+        return None
 
     @abstractmethod
     def build_launch_spec(
@@ -260,7 +268,123 @@ class VllmAdapter(BackendAdapter):
         return PlanMapping(args=args, unmapped=unmapped, context_tokens=context)
 
 
-_ADAPTERS: tuple[BackendAdapter, ...] = (LlamaCppAdapter(), VllmAdapter())
+class SglangAdapter(BackendAdapter):
+    """Map a single-host plan onto the SGLang Python server entry point.
+
+    Flags are compatible with SGLang 0.4.6. Multiple local replicas share
+    visible devices. PP is rejected because that version lacks a PP flag.
+    """
+
+    name = "sglang"
+    default_binary = sys.executable
+    launch_label = "sglang"
+    isolate_process_group = True
+    supported_features = frozenset({"prefix_cache", "chunked_prefill"})
+
+    def request_model(self, model_path: Path) -> str | None:
+        # SGLang 0.4.6's OpenAI request schema requires this field, and the
+        # default served model name is the configured model path.
+        return str(model_path)
+
+    def build_launch_spec(
+        self,
+        plan: DeploymentPlan,
+        *,
+        model_path: Path,
+        port: int,
+        ngl: int,
+    ) -> PlanMapping:
+        _check_launchable(plan, port)
+        if plan.pipeline_parallel != 1:
+            raise VerifyError(
+                "SGLang verification currently requires pipeline_parallel=1; "
+                "pipeline parallel flags differ across supported versions"
+            )
+
+        unmapped: list[tuple[str, str]] = []
+        context = plan.kv_sizing_context_tokens or DEFAULT_CONTEXT_TOKENS
+        if plan.kv_sizing_context_tokens is None:
+            unmapped.append((
+                "context length",
+                f"plan has no kv_sizing_context_tokens; using {DEFAULT_CONTEXT_TOKENS}",
+            ))
+        args = [
+            "-m", "sglang.launch_server",
+            "--model-path", str(model_path),
+            "--host", "127.0.0.1",
+            "--port", str(port),
+            "--tensor-parallel-size", str(plan.tensor_parallel),
+            "--max-running-requests", str(plan.max_num_seqs),
+            "--max-prefill-tokens", str(plan.max_num_batched_tokens),
+            "--context-length", str(context),
+            "--enable-metrics",
+        ]
+        unmapped.append((
+            "max_num_batched_tokens",
+            "SGLang max-prefill-tokens bounds a prefill batch and may be raised "
+            "to context length; it is not equivalent to the plan's total batch budget.",
+        ))
+
+        if plan.precision in ("bf16", "fp16"):
+            args += ["--dtype", VLLM_DTYPE_MAP[plan.precision]]
+        elif plan.precision == "fp8":
+            args += ["--dtype", "auto", "--quantization", "fp8"]
+            unmapped.append((
+                "precision",
+                "FP8 uses --quantization fp8 with dtype auto; this depends on "
+                "the checkpoint, SGLang version and accelerator.",
+            ))
+        else:
+            args += ["--dtype", "auto"]
+            unmapped.append((
+                "precision",
+                f"Plan precision {plan.precision} requires a compatible quantized "
+                "checkpoint and runtime-specific quantization settings; dtype auto is used.",
+            ))
+
+        if plan.kv_cache_dtype == "fp8":
+            args += ["--kv-cache-dtype", "fp8_e4m3"]
+            unmapped.append((
+                "kv_cache_dtype",
+                "The generic fp8 plan dtype maps to fp8_e4m3; check hardware "
+                "support and KV scaling factors for this runtime and checkpoint.",
+            ))
+        elif plan.kv_cache_dtype == "auto":
+            args += ["--kv-cache-dtype", "auto"]
+        else:
+            args += ["--kv-cache-dtype", "auto"]
+            unmapped.append((
+                "kv_cache_dtype",
+                f"SGLang 0.4.6 has no generic {plan.kv_cache_dtype} KV flag; "
+                "using auto instead.",
+            ))
+        if not plan.enable_prefix_cache:
+            args.append("--disable-radix-cache")
+        args += [
+            "--chunked-prefill-size",
+            str(plan.prefill_chunk_size if plan.enable_chunked_prefill else -1),
+        ]
+        unmapped.append((
+            "gpu_memory_utilization / gpu_pool",
+            "SGLang uses its own device memory allocation and visible devices; "
+            "the plan's pool placement is not applied.",
+        ))
+        if plan.replicas > 1:
+            unmapped.append((
+                "replicas",
+                f"{plan.replicas} local SGLang processes share visible devices "
+                "and memory; contention is not modeled by the planner.",
+            ))
+        if ngl:
+            unmapped.append((
+                "ngl", f"--ngl={ngl} applies to llama.cpp and is ignored by SGLang.",
+            ))
+        return PlanMapping(args=args, unmapped=unmapped, context_tokens=context)
+
+
+_ADAPTERS: tuple[BackendAdapter, ...] = (
+    LlamaCppAdapter(), VllmAdapter(), SglangAdapter()
+)
 
 
 def get_backend_adapter(backend: str) -> BackendAdapter:

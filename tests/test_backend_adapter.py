@@ -7,6 +7,7 @@ import pytest
 from autopilot.models.plan import DeploymentPlan
 from autopilot.verifier.backend_adapter import (
     LlamaCppAdapter,
+    SglangAdapter,
     VllmAdapter,
     get_backend_adapter,
     supported_backends,
@@ -52,12 +53,13 @@ class TestAdapterRegistry:
         assert isinstance(get_backend_adapter("llama.cpp"), LlamaCppAdapter)
         assert isinstance(get_backend_adapter("llamacpp"), LlamaCppAdapter)
         assert isinstance(get_backend_adapter("llama_cpp"), LlamaCppAdapter)
-        assert supported_backends() == ("llama.cpp", "vllm")
+        assert isinstance(get_backend_adapter("SGLANG"), SglangAdapter)
+        assert supported_backends() == ("llama.cpp", "vllm", "sglang")
 
     def test_unknown_backend_lists_supported_ones(self):
-        with pytest.raises(VerifyError, match="does not support backend 'sglang'") as exc:
-            get_backend_adapter("sglang")
-        assert "llama.cpp, vllm" in str(exc.value)
+        with pytest.raises(VerifyError, match="does not support backend 'trtllm'") as exc:
+            get_backend_adapter("trtllm")
+        assert "llama.cpp, vllm, sglang" in str(exc.value)
 
     def test_adapter_metadata_and_features(self):
         vllm = VllmAdapter()
@@ -177,4 +179,51 @@ class TestVllmLaunchMapping:
                 model_path=Path(tmp_path / "m.gguf"),
                 port=1,
                 ngl=0,
+            )
+
+
+class TestSglangLaunchMapping:
+    def test_maps_supported_flags_and_discloses_approximations(self, tmp_path):
+        mapping = SglangAdapter().build_launch_spec(
+            _plan(backend="sglang", tensor_parallel=2),
+            model_path=tmp_path / "model", port=8089, ngl=4,
+        )
+        assert mapping.args[:2] == ["-m", "sglang.launch_server"]
+        flags = _args_dict(mapping.args)
+        assert flags["--model-path"] == str(tmp_path / "model")
+        assert flags["--tensor-parallel-size"] == "2"
+        assert flags["--context-length"] == "8192"
+        assert flags["--max-running-requests"] == "16"
+        assert flags["--max-prefill-tokens"] == "4096"
+        assert flags["--chunked-prefill-size"] == "1024"
+        assert flags["--dtype"] == "bfloat16"
+        assert flags["--kv-cache-dtype"] == "fp8_e4m3"
+        assert "--enable-metrics" in mapping.args
+        assert {"kv_cache_dtype", "max_num_batched_tokens", "ngl"} <= set(dict(mapping.unmapped))
+        assert _args_dict(args_for_port(mapping.args, 8090))["--port"] == "8090"
+
+    def test_disables_features_and_reports_unmapped_precision(self, tmp_path):
+        mapping = SglangAdapter().build_launch_spec(
+            _plan(backend="sglang", precision="int4", kv_cache_dtype="int4",
+                  enable_prefix_cache=False, enable_chunked_prefill=False,
+                  kv_sizing_context_tokens=None),
+            model_path=tmp_path / "model", port=1, ngl=0,
+        )
+        assert "--disable-radix-cache" in mapping.args
+        flags = _args_dict(mapping.args)
+        assert flags["--chunked-prefill-size"] == "-1"
+        assert flags["--dtype"] == "auto"
+        assert flags["--kv-cache-dtype"] == "auto"
+        assert {"precision", "kv_cache_dtype", "context length"} <= set(dict(mapping.unmapped))
+
+    def test_rejects_unmapped_pipeline_parallelism_and_bad_ports(self, tmp_path):
+        with pytest.raises(VerifyError, match="pipeline_parallel=1"):
+            SglangAdapter().build_launch_spec(
+                _plan(backend="sglang", pipeline_parallel=2),
+                model_path=tmp_path / "model", port=8089, ngl=0,
+            )
+        with pytest.raises(VerifyError, match="overruns"):
+            SglangAdapter().build_launch_spec(
+                _plan(backend="sglang", replicas=2),
+                model_path=tmp_path / "model", port=65535, ngl=0,
             )
