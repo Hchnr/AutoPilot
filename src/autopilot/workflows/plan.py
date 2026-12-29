@@ -56,7 +56,7 @@ def plan_workflow(
     slo = load_slo(slo_path)
 
     # 2. Workload analysis
-    workload = analyze_workload(traffic)
+    workload = analyze_workload(traffic, context_window_tokens=model.max_model_len)
 
     # 3. Initialize estimators
     memory_estimator = MemoryEstimator(model=model)

@@ -2,6 +2,7 @@
 
 import math
 import statistics
+from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Sequence
 
@@ -192,7 +193,9 @@ def _compute_time_pattern(
     }
 
 
-def analyze_workload(records: list[TrafficRecord]) -> WorkloadSummary:
+def analyze_workload(
+    records: list[TrafficRecord], *, context_window_tokens: int | None = None
+) -> WorkloadSummary:
     """Analyze traffic characteristics and produce a WorkloadSummary."""
     if not records:
         raise ValueError("traffic records are empty; nothing to analyze")
@@ -202,6 +205,7 @@ def analyze_workload(records: list[TrafficRecord]) -> WorkloadSummary:
     # 6 sorts instead of 2 — which dominated analyze_workload on large traces).
     input_tokens = sorted(r.input_tokens for r in records)
     output_tokens = sorted(r.output_tokens for r in records)
+    context_tokens = sorted(r.input_tokens + r.output_tokens for r in records)
     timestamps = [r.timestamp_ms for r in records]
 
     # RPS
@@ -257,6 +261,13 @@ def analyze_workload(records: list[TrafficRecord]) -> WorkloadSummary:
         output_tokens_p50=_percentile_sorted(output_tokens, 50),
         output_tokens_p90=_percentile_sorted(output_tokens, 90),
         output_tokens_p99=_percentile_sorted(output_tokens, 99),
+        context_tokens_p99=_percentile_sorted(context_tokens, 99),
+        context_window_tokens=context_window_tokens,
+        over_context_window_requests=(
+            total_requests - bisect_right(context_tokens, context_window_tokens)
+            if context_window_tokens is not None
+            else None
+        ),
         avg_rps=rps_info["avg_rps"],
         peak_rps=rps_info["peak_rps"],
         burst_ratio=rps_info["burst_ratio"],

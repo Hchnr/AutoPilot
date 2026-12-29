@@ -102,7 +102,7 @@ kv_cache_per_token = 2 * num_layers * num_kv_heads * head_dim * kv_dtype_bytes /
   - pp: pipeline parallel splitting; each GPU holds only num_layers/pp layers
 
 kv_cache_memory = kv_cache_per_token * max_num_seqs * max_context_length
-  (conservatively use max_model_len, or adjust dynamically based on P99 input+output)
+  (use the P99 of per-request input + output totals, capped at max_model_len)
 
 runtime_overhead = from profile (runtime_memory_overhead_gb) or default 7 GB
 safety_margin = 10% of subtotal (weights + KV + runtime overhead)
@@ -152,7 +152,7 @@ for gpu_pool in cluster.gpu_pools:
 
 **Planning assumptions recorded per plan**: each plan writes its analyzed `planned_avg_rps` / `planned_peak_rps` into `deployment_plan.yaml`. These two values are not decoration: capacity, latency, and replica count are all computed from that rate, and reconcile compares the telemetry's observed rate against it — example scenario 1 plans for a 0.5 RPS peak while telemetry measures 21 RPS (42×), in which case a TTFT violation says the plan's input is stale, not that "this configuration is a few replicas short". Old plan files lack these two fields (deserialized as `None`), and reconcile makes no comparison and invents no conclusion.
 
-**Memory estimation basis**: each plan also records `kv_sizing_context_tokens` — KV cache and peak memory are reserved for a single sequence of length `min(P99 input + P99 output, max_model_len)`. This field defines what `estimated_peak_memory_per_gpu_gb` means: it is the peak under observed load, not a worst-case upper bound; the report writes out that length in `## Memory Estimation` and warns "long-context requests will eat the headroom" when it is smaller than `max_model_len`. Old plans lack this field (deserialized as `None`), and the report omits that line.
+**Memory estimation basis** is recorded as `kv_sizing_context_tokens`. The planner takes the P99 of per-request input + output token totals, rounds up, then caps the result at `max_model_len`. The peak-memory estimate assumes this length for each concurrent sequence. The terminal and report also count traced requests that exceed the model window.
 
 **Batch parameter decisions**:
 - `max_num_seqs`: based on concurrency estimate × headroom, constrained by memory (converge to the maximum memory can hold when it does not fit, floor 16; only when even 16 does not fit is the combination judged infeasible — never discard the whole combination because "the concurrency ceiling is too high")

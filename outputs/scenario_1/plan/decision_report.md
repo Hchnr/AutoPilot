@@ -5,6 +5,7 @@
 - Total requests: 500
 - Input tokens: P50=3562, P90=4653.6, P99=4967.1
 - Output tokens: P50=303, P90=468.1, P99=498
+- Total tokens per request: P99=5356.12
 - Average RPS: 0.14, Peak RPS: 0.50
 - Burst ratio: 3.59
 - Prefix reuse rate: 99.40%
@@ -51,14 +52,14 @@
 - Estimated peak memory per GPU: 17.7 GB
 - Model weight per GPU: 7.5 GB
 - KV cache per token: 32768 bytes
-- KV cache sizing context: 5465 tokens per sequence (P99 input+output of the trace, capped at max_model_len=32768)
-- ⚠️ **Memory headroom is not a worst-case bound**: it is sized for 5465-token sequences, while the model accepts up to 32768 tokens. A request near max_model_len holds ~6× the KV of the assumed sequence, so a handful of concurrent long-context requests can exhaust the headroom above and OOM. Sizing the KV pool for the long-context share (or capping the served context) is a capacity decision this planner does not make
+- KV cache sizing context: 5357 tokens per sequence (P99 of total tokens per request, rounded up, capped at max_model_len=32768)
+- ⚠️ **Memory headroom is not a worst-case bound**: it is sized for 5357-token sequences, while the model accepts up to 32768 tokens. A request near max_model_len holds ~6.12× the KV of the assumed sequence, so a handful of concurrent long-context requests can exhaust the headroom above and OOM. Sizing the KV pool for the long-context share (or capping the served context) is a capacity decision this planner does not make
 
 ## Capacity & Headroom
 
 - Estimated capacity headroom: 92.24%
 - Required minimum: 20%
-- Estimated memory headroom: 77.84%
+- Estimated memory headroom: 77.91%
 
 ## Cost Estimation
 

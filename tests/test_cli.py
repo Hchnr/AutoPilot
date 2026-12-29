@@ -162,24 +162,24 @@ class TestCli:
     def test_plan_reports_memory_headroom_is_not_worst_case(self, tmp_path):
         """Regression: the terminal must print the memory headroom and state that it is not a worst-case upper bound.
 
-        Headroom is estimated as min(P99 input + P99 output, max_model_len): in the example
-        scenario 5465 tokens/sequence vs max_model_len 32768, requests near the window use 6x
+        Headroom is estimated using the P99 of per-request totals. In the example
+        scenario 5357 tokens/sequence vs max_model_len 32768, requests near the window use 6.12x
         the assumed KV per sequence, and a few concurrent long-context requests can exhaust
         the headroom and OOM. The terminal previously printed neither headroom nor this caveat,
         """
         result = CliRunner().invoke(main, _plan_args(str(tmp_path / "plan")))
         assert result.exit_code == 0, result.output
-        assert "Memory headroom 77.84% is not a worst-case upper bound" in result.output
-        assert "5465 tokens/sequence" in result.output
-        assert "6x the assumed" in result.output
+        assert "Memory headroom 77.91% is not a worst-case upper bound" in result.output
+        assert "5357 tokens/sequence" in result.output
+        assert "6.12x the assumed" in result.output
         assert "OOM" in result.output
 
     def test_plan_worst_case_kv_ratio_just_above_one_keeps_precision(self, tmp_path):
         """Regression: when the KV amplification ratio is slightly above 1 it must not
         print "1.0x the assumed".
 
-        When max_model_len is only 4% above the KV estimation context (P99 input +
-        P99 output = 5000), the ratio is 1.04; ``:.1f`` would print "about 1.0x the
+        When max_model_len is only 4% above the KV estimation context (P99 total
+        context = 5000), the ratio is 1.04; ``:.1f`` would print "about 1.0x the
         assumed" — the warning says the headroom is not a worst-case upper bound
         while the number equals the assumption, self-contradictory.
         """
@@ -611,15 +611,25 @@ class TestCli:
         )
         assert relaxed["estimated_p95_ttft_ms"] <= base_slo["constraints"]["p95_ttft_ms"]
 
-    def test_plan_warns_when_p99_context_exceeds_window(self, tmp_path):
-        """Regression: when P99 context exceeds max_model_len, the terminal summary must
-        call it out.
-
-        Candidates take KV context as min(P99 input + P99 output, max_model_len):
-        requests beyond the window get truncated or rejected by the backend. The
-        report carries this ⚠️, but the terminal previously printed only score and
-        confidence, reading as if "this plan serves all traffic".
-        """
+    @pytest.mark.parametrize(
+        ("lengths", "sizing_context", "warning"),
+        [
+            ([(3000, 2000)] * 30, 4096, "30/30 requests (100%)"),
+            ([(4095, 1)] * 99 + [(4096, 1)], 4096, "1/100 requests (1%)"),
+            ([(3000, 100), (100, 3000)] * 150, 3100, None),
+            (
+                [(100, 100)] * 296 + [(4500, 100)] * 2 + [(100, 4500)] * 2,
+                4096,
+                "4/300 requests (1.33%)",
+            ),
+            ([(100, 100)] * 299 + [(4500, 100)], 200, "1/300 requests (0.33%)"),
+            ([(100, 100)] * 99 + [(100, 101)], 201, None),
+        ],
+    )
+    def test_plan_uses_joint_context_distribution(
+        self, tmp_path, lengths, sizing_context, warning
+    ):
+        """Only observed per-request totals determine warnings and KV sizing."""
         model_text = (EYAMPLES / "model.yaml").read_text(encoding="utf-8")
         model_path = tmp_path / "model.yaml"
         model_path.write_text(
@@ -638,66 +648,32 @@ class TestCli:
             "\n".join(
                 json.dumps(
                     {
-                        "timestamp_ms": 1735732800000 + i * 800,
-                        "input_tokens": 3000,
-                        "output_tokens": 2000,
+                        "timestamp_ms": 1735732800000 + i * 20_000,
+                        "input_tokens": input_tokens,
+                        "output_tokens": output_tokens,
                     }
                 )
-                for i in range(30)
+                for i, (input_tokens, output_tokens) in enumerate(lengths)
             )
             + "\n",
             encoding="utf-8",
         )
-        args = _plan_args(str(tmp_path / "plan"))
+        out = tmp_path / "plan"
+        args = _plan_args(str(out))
         args[args.index("--model") + 1] = str(model_path)
         args[args.index("--slo") + 1] = str(slo_path)
         args[args.index("--traffic") + 1] = str(traffic)
         result = CliRunner().invoke(main, args)
         assert result.exit_code == 0, result.output
-        assert "P99 input + P99 output = 5000 tokens" in result.output
-        assert "max_model_len=4096" in result.output
-        assert "only hold for the traffic that fits" in result.output
-
-    def test_plan_context_boundary_warning_keeps_precision(self, tmp_path):
-        """Regression: when only 0.01 token over the window, the terminal must not print "4096 tokens already exceeds 4096"."""
-        model_text = (EYAMPLES / "model.yaml").read_text(encoding="utf-8")
-        model_path = tmp_path / "model.yaml"
-        model_path.write_text(
-            model_text.replace("max_model_len: 32768", "max_model_len: 4096"),
-            encoding="utf-8",
-        )
-        slo_text = (EYAMPLES / "slo.yaml").read_text(encoding="utf-8")
-        slo_path = tmp_path / "slo.yaml"
-        slo_path.write_text(
-            slo_text.replace("p95_ttft_ms: 800", "p95_ttft_ms: 5000"),
-            encoding="utf-8",
-        )
-        # with 100 requests the P99 linear interpolation lands between ranks 98 and 99: 4095 + 0.01 = 4095.01,
-        # output is always 1 token, totaling 4096.01, just over the 4096 window
-        traffic = tmp_path / "traffic.jsonl"
-        traffic.write_text(
-            "\n".join(
-                json.dumps(
-                    {
-                        "timestamp_ms": 1735732800000 + i * 800,
-                        "input_tokens": 4096 if i == 99 else 4095,
-                        "output_tokens": 1,
-                    }
-                )
-                for i in range(100)
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        args = _plan_args(str(tmp_path / "plan"))
-        args[args.index("--model") + 1] = str(model_path)
-        args[args.index("--slo") + 1] = str(slo_path)
-        args[args.index("--traffic") + 1] = str(traffic)
-        result = CliRunner().invoke(main, args)
-        assert result.exit_code == 0, result.output
-        assert "P99 input + P99 output = 4096.01 tokens" in result.output
-        assert "max_model_len=4096" in result.output
-        assert "= 4096 tokens already exceeds" not in result.output
+        artifact = yaml.safe_load((out / "deployment_plan.yaml").read_text(encoding="utf-8"))
+        assert artifact["kv_sizing_context_tokens"] == sizing_context
+        report = (out / "decision_report.md").read_text(encoding="utf-8")
+        for report_text in (result.output, report):
+            if warning is None:
+                assert "exceed the model context window" not in report_text
+            else:
+                assert f"{warning} exceed the model context window" in report_text
+                assert "may truncate or reject" in report_text
 
     def test_plan_no_context_warning_when_trace_fits_window(self, tmp_path):
         """Control: when the example trace fits the window this warning must not appear."""

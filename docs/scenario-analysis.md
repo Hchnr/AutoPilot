@@ -73,7 +73,7 @@ The three scenarios use the same model (Qwen3-32B) and the same cluster (H800×8
 4. **Low TTFT (155ms)** — short inputs mean prefill takes almost no time
 5. **Reconcile takes no action** — ITL 16ms is far below the 35ms SLO; the system is healthy
 
-**Why memory is lower (17.3 GB)**: short inputs make the KV cache's `context_length` estimate smaller (P99 input + P99 output ≈ 4735 vs. 5465 in scenario 1).
+Shorter inputs contribute to the lower memory estimate (17.3 GB). The KV cache assumes 4610 tokens per sequence, compared with 5357 in scenario 1.
 
 ### Scenario 3: Mixed traffic
 
