@@ -47,7 +47,7 @@ Competitors are generally **online control planes**: they directly drive Kuberne
 
 ### Benchmark cost gap status (5 seeds)
 
-Latest measured results (`docs/benchmark.md`): default `balanced` leads all reference arms on time-to-capacity and TTFT violation rate for all three presets (`paper-5min` 20.0s / 24.1% / 8705ms / 305; `slow-ramp-30min` 0.05% / 299ms / 317; `local-m4-5min` 8.4s / 2.4% / 1274ms / 3428), while `cost_saver` trades latency for lower paper/slow cost (294.6 / 295.5; local unchanged). Remaining honest gaps: cost premium on `paper-5min` (~6% balanced, ~2.6% cost_saver) and `local-m4-5min` (~5.8%), `slow-ramp` still above llm-d cost (236) and its p95 299ms still above Dynamo (239ms), plus no learned seasonal forecast or closed-loop rollback. Pending-capacity awareness and latency-slack tail reclaim were prototyped but rejected for regressing latency or oscillation and are not defaults.
+In the [five-seed simulation](benchmark.md#results-5-seeds-mean--population-standard-deviation), balanced mode had the lowest mean p95 TTFT and violation rate on the paper, slow-ramp, and M4 workloads, while using the most replica-seconds per 1,000 requests. Cost-saver reduces cost on the paper and slow-ramp traces. The periodic comparison shows the separate effects of enabling seasonal forecasting.
 
 ## 4. AutoPilot Differentiators (keep these)
 
