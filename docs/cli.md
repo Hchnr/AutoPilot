@@ -81,3 +81,15 @@ report gives lower and upper attainment bounds overall and for every group.
 with duration estimates cost per 1,000 satisfied requests. Choose an observation
 duration that includes the offered requests, and provide measured per-request
 ITL values with a known token-timing basis.
+## Kubernetes Deployment Preview
+
+The kubernetes-preview command reads a Deployment through kubectl and compares
+its desired replicas with a revision-bound reconcile action. Pass --plan,
+--actions, --deployment, --namespace, and optionally --context. The JSON output
+shows the Deployment UID, resource version, generation, observed generation,
+desired/updated/available/ready counts and the proposed target. Missing status
+counts remain null. Stale actions, mismatched Deployment replicas, incompatible
+actions and targets above the plan's GPU limits are rejected.
+
+This is an observation step. It requires kubectl, cluster connectivity and
+permission to read the named Deployment.
