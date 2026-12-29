@@ -70,6 +70,10 @@ class FakeDeployment:
 def cluster(monkeypatch):
     fake = FakeDeployment()
     monkeypatch.setattr(kubernetes, "read_deployment", fake.read)
+    monkeypatch.setattr(
+        kubernetes, "_require_exclusive_scaling",
+        lambda name, namespace, *, context, binary: None,
+    )
     monkeypatch.setattr(kubernetes, "_run_patch", fake.patch)
     return fake
 

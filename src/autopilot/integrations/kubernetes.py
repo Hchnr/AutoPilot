@@ -114,6 +114,88 @@ _OPERATION_ANNOTATION = "autopilot.io/operation-id"
 _OPERATION_PATH = "/metadata/annotations/autopilot.io~1operation-id"
 
 
+
+def _kubectl_output(args: list[str], *, context: str | None, binary: str) -> str:
+    command = [binary]
+    if context:
+        command.extend(["--context", context])
+    command.extend(args)
+    try:
+        result = subprocess.run(
+            command, check=True, capture_output=True, text=True, timeout=30
+        )
+    except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
+        raise KubernetesError(
+            f"could not inspect scaling controllers ({args[0]}); "
+            "check API access and permissions"
+        ) from exc
+    return result.stdout
+
+
+def _list_controllers(
+    resource: str, namespace: str, *, context: str | None, binary: str,
+) -> list[dict]:
+    output = _kubectl_output(
+        ["get", resource, "--namespace", namespace, "-o", "json"],
+        context=context, binary=binary,
+    )
+    try:
+        doc = json.loads(output)
+    except ValueError as exc:
+        raise KubernetesError(f"invalid {resource} list response") from exc
+    items = doc.get("items") if isinstance(doc, dict) else None
+    if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+        raise KubernetesError(f"invalid {resource} list response")
+    return items
+
+
+def inspect_scaling_controllers(
+    name: str, namespace: str, *, context: str | None = None, binary: str = "kubectl",
+) -> dict:
+    """List HPA and KEDA objects targeting a Deployment, without modifying it."""
+    # HPA owns the 1-to-N path. KEDA also writes 0-to-1 before an HPA exists.
+    hpas = _list_controllers("horizontalpodautoscalers", namespace, context=context, binary=binary)
+    discovered = _kubectl_output(
+        ["api-resources", "--api-group=keda.sh", "-o", "name", "--cached=false"],
+        context=context, binary=binary,
+    ).splitlines()
+    keda_available = "scaledobjects.keda.sh" in {line.strip() for line in discovered}
+    scaled_objects = (
+        _list_controllers("scaledobjects.keda.sh", namespace, context=context, binary=binary)
+        if keda_available else []
+    )
+    conflicts = []
+    for kind, items in (("HorizontalPodAutoscaler", hpas), ("ScaledObject", scaled_objects)):
+        for item in items:
+            spec = item.get("spec")
+            metadata = item.get("metadata")
+            if not isinstance(spec, dict) or not isinstance(metadata, dict):
+                raise KubernetesError(f"invalid {kind} object in controller list")
+            reference = spec.get("scaleTargetRef")
+            if not isinstance(reference, dict):
+                raise KubernetesError(f"invalid scaleTargetRef in {kind} controller list")
+            target_kind = reference.get("kind", "Deployment" if kind == "ScaledObject" else None)
+            if target_kind == "Deployment" and reference.get("name") == name:
+                controller_name = metadata.get("name")
+                if not isinstance(controller_name, str) or not controller_name:
+                    raise KubernetesError(f"{kind} targeting Deployment lacks a name")
+                conflicts.append({"kind": kind, "name": controller_name})
+    return {"keda_api_available": keda_available, "conflicts": conflicts}
+
+
+def _require_exclusive_scaling(
+    name: str, namespace: str, *, context: str | None, binary: str,
+) -> None:
+    ownership = inspect_scaling_controllers(name, namespace, context=context, binary=binary)
+    if ownership["conflicts"]:
+        labels = ", ".join(
+            f"{item['kind']}/{item['name']}" for item in ownership["conflicts"]
+        )
+        raise KubernetesError(
+            f"Deployment has competing scaling controllers: {labels}; "
+            "remove or coordinate them before writing"
+        )
+
 def _run_patch(
     name: str, namespace: str, context: str | None, binary: str, patch: list[dict]
 ) -> None:
@@ -296,6 +378,7 @@ def apply_scale(
                 if sha256(Path(plan_path).read_bytes()).hexdigest() != revision or sha256(Path(actions_path).read_bytes()).hexdigest() != action_revision:
                     raise KubernetesError("plan or actions changed before applying")
                 patch = _scale_patch(deployment, target, op_id)
+                _require_exclusive_scaling(name, namespace, context=context, binary=binary)
                 _run_patch(name, namespace, context, binary, patch)
                 deployment = read_deployment(name, namespace, context=context, binary=binary)
             replicas, generation, version, observed, ready, available, updated = _observed(journal, deployment)
@@ -403,6 +486,7 @@ def rollback_scale(
                 patch = _scale_patch(deployment, original, op_id + ":rollback")
                 patch.insert(3, {"op": "test", "path": _OPERATION_PATH, "value": op_id})
                 patch.insert(3, {"op": "test", "path": "/metadata/generation", "value": applied_generation})
+                _require_exclusive_scaling(name, namespace, context=context, binary=binary)
                 _run_patch(name, namespace, context, binary, patch)
                 deployment = read_deployment(name, namespace, context=context, binary=binary)
             deadline = time.monotonic() + timeout_seconds

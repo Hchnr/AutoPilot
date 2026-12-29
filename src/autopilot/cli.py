@@ -854,6 +854,7 @@ def kubernetes_preview(plan_path, actions_path, deployment, namespace, context):
 
     from autopilot.integrations.kubernetes import (
         KubernetesError,
+        inspect_scaling_controllers,
         preview_scale,
         read_deployment,
     )
@@ -862,6 +863,9 @@ def kubernetes_preview(plan_path, actions_path, deployment, namespace, context):
         current = read_deployment(deployment, namespace, context=context)
         result = preview_scale(
             plan_path, actions_path, current, name=deployment, namespace=namespace
+        )
+        result["scaling_controllers"] = inspect_scaling_controllers(
+            deployment, namespace, context=context
         )
     except (KubernetesError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc

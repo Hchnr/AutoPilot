@@ -177,6 +177,20 @@ journal stores the kubectl context name. Coordinate external writers such as
 HPA or other controllers and retain the journal on durable storage accessible
 to retries.
 
+### Replica-controller ownership
+
+Kubernetes preview reports HPA and KEDA ScaledObject resources that target the
+Deployment. Apply and rollback recheck them before every replica mutation and
+stop when a competing controller exists. They also stop if controller discovery
+or listing fails. When Kubernetes API discovery reports that the KEDA
+ScaledObject resource type is absent, the check proceeds with the HPA list.
+
+These checks require permission to list namespace HPAs and, if installed,
+ScaledObjects, plus API discovery. They are point-in-time checks. Another
+controller could be created after the check and before the Deployment patch.
+Use Kubernetes RBAC and admission policy to enforce a single owner throughout
+the operation.
+
 ## KEDA HTTP Scale-to-Zero
 
 Use `autopilot keda-http-render` to generate a KEDA HTTP Add-on 0.16
