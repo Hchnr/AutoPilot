@@ -104,7 +104,7 @@ Python and dependencies, and is available on macOS and Linux. Each invocation
 should run in a fresh process. The digest is computed before timing.
 
 A local macOS ARM64/Python 3.12.9 sample using evenly spaced synthetic records
-with the same six standard traffic fields measured the following. These figures
+with timestamp_ms, input_tokens, output_tokens and priority measured the following. These figures
 depend on the machine and input distribution.
 
 | Records | File size | Load time | Analysis time | Peak process RSS |
