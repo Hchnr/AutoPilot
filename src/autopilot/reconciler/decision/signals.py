@@ -2,6 +2,7 @@
 
 import math
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from autopilot.models import DeploymentPlan
 from autopilot.models.slo import (
@@ -92,26 +93,40 @@ def _above_error_threshold(rate: float) -> bool:
     return _above_ratio_threshold(rate, ERROR_RATE_HEALTH_THRESHOLD)
 
 
+@dataclass(frozen=True)
+class _GpuReplicaLimit:
+    name: str
+    gpu_count: int
+    gpus_per_replica: int
+
+    @property
+    def replicas(self) -> int:
+        return self.gpu_count // self.gpus_per_replica
+
+
+def _scale_up_gpu_limit(
+    plan: DeploymentPlan, constraints: SloConstraints | None
+) -> _GpuReplicaLimit | None:
+    """Return the tighter of the SLO GPU budget and the pool's physical size."""
+    limits: list[tuple[str, int]] = []
+    if constraints is not None:
+        limits.append(("GPU budget", constraints.maximum_gpu_count))
+    if plan.gpu_pool_capacity is not None:
+        limits.append(("pool capacity", plan.gpu_pool_capacity))
+    if not limits:
+        return None
+    name, gpu_count = min(limits, key=lambda item: item[1])
+    return _GpuReplicaLimit(
+        name, gpu_count, plan.tensor_parallel * plan.pipeline_parallel
+    )
+
+
 def _predictive_scale_up_allowed(
     plan: DeploymentPlan, constraints: SloConstraints | None
 ) -> bool:
-    """Spare-GPU check for predictive scale-up: whether total GPUs after adding
-    1 replica still fit within the pool capacity/budget.
-
-    Unlike the reactive ``_append_scale_up``, the predictive branch does
-    **not** fall back to change_tp / change_gpu_pool (high-risk reconfiguration
-    should not be triggered by a low-confidence predictive signal); when the
-    pool has no spare GPUs, only disclose -- no action.
-    """
-    gpus_per_replica = max(plan.tensor_parallel * plan.pipeline_parallel, 1)
-    next_total = (plan.replicas + 1) * gpus_per_replica
-    if constraints is not None and constraints.maximum_gpu_count is not None:
-        if next_total > constraints.maximum_gpu_count:
-            return False
-    if plan.gpu_pool_capacity is not None:
-        if next_total > plan.gpu_pool_capacity:
-            return False
-    return True
+    """Whether the pool and budget can accommodate one more replica."""
+    limit = _scale_up_gpu_limit(plan, constraints)
+    return limit is None or limit.replicas > plan.replicas
 
 
 def _proportional_scale_up_target(

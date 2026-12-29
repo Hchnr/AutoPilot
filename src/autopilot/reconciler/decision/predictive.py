@@ -15,6 +15,7 @@ from autopilot.reconciler.decision.signals import (
     _predictive_scale_up_allowed,
     _proportional_scale_up_target,
     _recent_jump,
+    _scale_up_gpu_limit,
 )
 
 
@@ -90,10 +91,15 @@ def generate_predictive_candidates(ctx: DecisionContext) -> None:
         and not analysis.get("load_beyond_plan")
         and len(telemetry) >= 2
     ):
-        if _predictive_scale_up_allowed(plan, constraints):
-            predictive_target = _proportional_scale_up_target(
-                plan,
-                latest_ttft / ttft_slo if ttft_slo > 0 else 1.0,
+        limit = _scale_up_gpu_limit(plan, constraints)
+        if limit is None or limit.replicas > plan.replicas:
+            desired = _proportional_scale_up_target(plan, latest_ttft_ratio)
+            predictive_target = desired if limit is None else min(desired, limit.replicas)
+            cap_note = (
+                f"; {limit.name} of {limit.gpu_count} GPUs caps the target at "
+                f"{predictive_target} replicas (requested {desired})"
+                if limit is not None and predictive_target < desired
+                else ""
             )
             candidates.append(
                 ReconcileAction(
@@ -109,6 +115,7 @@ def generate_predictive_candidates(ctx: DecisionContext) -> None:
                             if mild_breach
                             else "scaling up before the SLO is breached"
                         )
+                        + cap_note
                     ),
                     confidence=0.65,
                 )
@@ -119,17 +126,14 @@ def generate_predictive_candidates(ctx: DecisionContext) -> None:
             # scale_replicas would produce an unexecutable suggestion;
             # change_tp / change_gpu_pool are high-risk reconfigurations that
             # should not be triggered by a low-confidence predictive signal.
-            gpus_per_replica = max(
-                plan.tensor_parallel * plan.pipeline_parallel, 1
-            )
             analysis["predictive_scale_up_blocked"] = {
                 "latest_ttft_ms": latest_ttft,
                 "ttft_slo_ms": ttft_slo,
                 "queue_trend": queue_trend,
                 "request_rate_rising": request_rate_recent_rising,
                 "replicas": plan.replicas,
-                "gpus_per_replica": gpus_per_replica,
-                "next_total_gpus": (plan.replicas + 1) * gpus_per_replica,
+                "gpus_per_replica": limit.gpus_per_replica,
+                "next_total_gpus": (plan.replicas + 1) * limit.gpus_per_replica,
             }
     # Sustained high GPU utilization with no active violation: HPA-style
     # headroom protection. A slow ramp can sit at 70-85% GPU with p95 TTFT
