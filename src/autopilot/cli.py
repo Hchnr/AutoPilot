@@ -55,6 +55,31 @@ def main(verbose: int):
     )
 
 
+@main.command("profile-coverage")
+@click.option("--profiles", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option(
+    "--max-age-days",
+    type=click.IntRange(min=1),
+    default=90,
+    show_default=True,
+    help="Age after which measured profile data is reported as stale.",
+)
+def profile_coverage(profiles, max_age_days):
+    """Report the declared measurement coverage in a profile file as JSON."""
+    import json
+    from datetime import UTC, datetime
+
+    from autopilot.estimator.coverage import profile_coverage_report
+    from autopilot.loader import load_profiles
+
+    try:
+        config = load_profiles(profiles)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    report = profile_coverage_report(config, datetime.now(UTC), max_age_days)
+    click.echo(json.dumps(report, indent=2, ensure_ascii=False))
+
+
 @main.command()
 @click.option(
     "--model", required=True, type=click.Path(exists=True), help="Model spec YAML"

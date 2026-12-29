@@ -181,3 +181,43 @@ Low-confidence plans include verification recommendations in the decision report
 
 See the [example configurations](../examples/) for complete files and the
 [Pydantic models](../src/autopilot/models/) for schemas and validation rules.
+
+
+## Inspect Per-Profile Measurement Coverage
+
+Each runtime profile may include a `measurement` block. The `source` value
+must be `measured` or `estimated`. The remaining fields describe the specific
+observation when known.
+
+```yaml
+profiles:
+  - gpu_type: H800-80GB
+    backend: vllm
+    precision: bf16
+    tp: 4
+    maximum_prefill_tokens_per_second: 24000
+    maximum_decode_tokens_per_second: 3600
+    base_ttft_ms: 150
+    base_itl_ms: 18
+    measurement:
+      source: measured
+      measured_at: "2026-12-01T10:00:00Z"
+      sample_count: 100
+      concurrency: 8
+      input_tokens: 1024
+      output_tokens: 256
+      pipeline_parallel: 1
+      kv_cache_dtype: auto
+      dataset_id: workload-validation-v1
+```
+
+Run `autopilot profile-coverage --profiles runtime_profiles.yaml
+--max-age-days 90` to print JSON with each profile's source, freshness and
+missing fields. Timestamps need a timezone. The tool uses the current UTC
+time and flags future timestamps. Omitted measurements are listed as
+undeclared. Existing profile files continue to load.
+
+The file-level calibration block describes model and backend scope. Individual
+metadata records the conditions of a specific profile. Both are author
+declarations. The profile matching and planning formulas remain unchanged,
+and coverage is not an accuracy estimate or statistical confidence interval.
