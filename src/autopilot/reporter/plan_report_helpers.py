@@ -7,6 +7,7 @@ from autopilot.models import (
     DeploymentPlan,
     SloConfig,
 )
+from autopilot.models.profile import ProfileProvenance
 from autopilot.models.slo import assumed_constraint_fields
 
 
@@ -49,6 +50,41 @@ def context_window_warning(
         f"{oversized}/{total} requests ({share}) exceed the model context window "
         f"(max_model_len={window}), based on total tokens per request. The backend "
         "may truncate or reject these requests. Check serving behavior before rollout."
+    )
+
+
+def profile_calibration_note(provenance: ProfileProvenance, pipeline_parallel: int) -> str:
+    """Disclose measured scope separately from the numeric profile match."""
+    if provenance.source == "default":
+        return "The conservative default estimate has no matched calibration."
+    backend = provenance.calibration_backend
+    model = provenance.calibration_model or "undeclared"
+    version = backend.version if backend and backend.version else "undeclared"
+    widths = backend.pipeline_parallel_values if backend else None
+    pp = ", ".join(map(str, sorted(set(widths)))) if widths else "undeclared"
+    parts = [
+        f"The profile file declares calibration for model {model}, backend version {version}, "
+        f"and PP values {pp} (undeclared fields have unknown coverage)."
+    ]
+    if provenance.backend_version_requirement is not None:
+        parts.append(
+            f"The plan requests backend version {provenance.backend_version_requirement}."
+        )
+    if provenance.calibration_model and provenance.calibration_model != provenance.planned_model:
+        parts.append(f"The planned model {provenance.planned_model} differs from calibration.")
+    if widths and pipeline_parallel not in widths:
+        parts.append(f"The planned PP={pipeline_parallel} is outside the declared scope.")
+    return " ".join(parts)
+
+
+def pipeline_estimate_warning(pipeline_parallel: int) -> str:
+    """Explain why the model cannot confirm the performance of a PP topology."""
+    bubbles = format_percent((pipeline_parallel - 1) / pipeline_parallel)
+    return (
+        f"PP={pipeline_parallel} has no separate calibration lookup. Profile keys cover "
+        "GPU, backend, precision and TP. The estimates do not model pipeline bubbles, "
+        f"which can cause about {bubbles} efficiency loss with a single microbatch in flight. "
+        "Measure latency and throughput on the target topology before sizing replicas."
     )
 
 

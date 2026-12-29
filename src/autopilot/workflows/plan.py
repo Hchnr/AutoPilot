@@ -17,6 +17,7 @@ from autopilot.loader import (
     load_traffic,
 )
 from autopilot.models import PlanResult
+from autopilot.models.profile import ProfileProvenance
 from autopilot.models.slo import assumed_constraint_fields
 from autopilot.planner.candidate_generator import generate_candidates
 from autopilot.planner.diagnostics import CandidateDiagnostics
@@ -98,6 +99,18 @@ def plan_workflow(
         cluster=cluster,
         slo=slo,
     )
+    for plan in (result.recommended, *result.alternatives):
+        source = profile_lookup.lookup(
+            plan.gpu_type, plan.backend, plan.precision, plan.tensor_parallel
+        ).source
+        calibration = profiles.calibration if source != "default" else None
+        plan.profile_provenance = ProfileProvenance(
+            source=source,
+            planned_model=model.name,
+            backend_version_requirement=backends.backends[plan.backend].version,
+            calibration_model=calibration.model_name if calibration else None,
+            calibration_backend=calibration.backends.get(plan.backend) if calibration else None,
+        )
 
     # 7. Output
     if not write_output:

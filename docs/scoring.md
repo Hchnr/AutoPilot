@@ -124,11 +124,10 @@ where:
   When legacy artifacts or hand-crafted `WorkloadSummary` lack `peak_concurrency` (default 0), fall back to
   `estimated_concurrency`, matching previous behavior.
 
-- The profile lookup key is `(gpu_type, backend, precision, tp)` with **no `pp` dimension**: candidates with `PP>1`
-  get the single-card, single-stage profile, and their TTFT/ITL and throughput exclude the pipeline bubble. The plan
-  still evaluates such candidates (when the model does not fit on one card and TP cannot split, it is the only way
-  out), but the report must state this in `## Estimated Latency` and `Confidence Assessment`, and treat capacity
-  headroom as an "upper bound", not measured extrapolation.
+- The profile lookup key is `(gpu_type, backend, precision, tp)`. The estimator
+  does not select a PP-specific profile or model pipeline bubbles. For `PP>1`,
+  measure latency and throughput on the target topology before sizing replicas.
+  See [calibration scope](extending.md#declare-calibration-scope).
 
 The profile model estimates latency from prefill throughput, fixed overhead,
 communication and per-replica load. Calibrate profiles with measurements from

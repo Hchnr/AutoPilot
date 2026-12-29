@@ -92,7 +92,8 @@
 
 ## Confidence Assessment
 
-- **High confidence** (1.00): Profile data available for this configuration
+- **High confidence** (1.00): Exact profile match on GPU, backend, precision and TP
+- The profile file declares calibration for model undeclared, backend version undeclared, and PP values undeclared (undeclared fields have unknown coverage). The plan requests backend version >=0.6.0.
 
 ## Unverified Assumptions
 

@@ -7,6 +7,7 @@ from autopilot.estimator.memory import DEFAULT_RUNTIME_OVERHEAD_GB
 from autopilot.models.profile import (
     DEFAULT_COMMUNICATION_PENALTY,
     ProfilesConfig,
+    ProfileSource,
     RuntimeProfile,
 )
 
@@ -28,7 +29,7 @@ class ProfileLookupResult:
     def __init__(
         self,
         profile: RuntimeProfile,
-        source: str,  # "exact" | "interpolated" | "scaled" | "default"
+        source: ProfileSource,
         confidence: float,
     ):
         self.profile = profile

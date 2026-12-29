@@ -25,6 +25,13 @@
     "planned_peak_rps": 0.18333333333333332,
     "score": 0.8453829972058596,
     "confidence": 1.0,
+    "profile_provenance": {
+      "source": "exact",
+      "planned_model": "qwen3-32b",
+      "backend_version_requirement": ">=0.4.0",
+      "calibration_model": null,
+      "calibration_backend": null
+    },
     "rationale": {
       "tp": "TP=4: the model is sharded across 4 GPUs, reducing per-GPU memory pressure; NVLink interconnect supports efficient communication at large TP",
       "max_num_seqs": "Estimated concurrency too low (4.7); the batch derived from \"concurrency x 1.5\" falls below the floor 16 (a smaller concurrency cap drags down single-replica throughput; switching TP/PP or adding GPUs is better), so the floor 16 is used",
@@ -59,6 +66,13 @@
     "planned_peak_rps": 0.18333333333333332,
     "score": 0.8453829972058596,
     "confidence": 1.0,
+    "profile_provenance": {
+      "source": "exact",
+      "planned_model": "qwen3-32b",
+      "backend_version_requirement": ">=0.4.0",
+      "calibration_model": null,
+      "calibration_backend": null
+    },
     "rationale": {
       "tp": "TP=4: the model is sharded across 4 GPUs, reducing per-GPU memory pressure; NVLink interconnect supports efficient communication at large TP",
       "max_num_seqs": "Estimated concurrency too low (4.7); the batch derived from \"concurrency x 1.5\" falls below the floor 16 (a smaller concurrency cap drags down single-replica throughput; switching TP/PP or adding GPUs is better), so the floor 16 is used",
@@ -93,6 +107,13 @@
     "planned_peak_rps": 0.18333333333333332,
     "score": 0.8395466332153965,
     "confidence": 1.0,
+    "profile_provenance": {
+      "source": "exact",
+      "planned_model": "qwen3-32b",
+      "backend_version_requirement": ">=0.6.0",
+      "calibration_model": null,
+      "calibration_backend": null
+    },
     "rationale": {
       "tp": "TP=4: the model is sharded across 4 GPUs, reducing per-GPU memory pressure; NVLink interconnect supports efficient communication at large TP",
       "max_num_seqs": "Estimated concurrency too low (4.7); the batch derived from \"concurrency x 1.5\" falls below the floor 16 (a smaller concurrency cap drags down single-replica throughput; switching TP/PP or adding GPUs is better), so the floor 16 is used",

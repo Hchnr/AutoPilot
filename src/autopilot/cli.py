@@ -23,7 +23,11 @@ from autopilot.reporter.console import (  # noqa: F401
     _has_unresolved_non_error_signal,
     _inherited_threshold_note,
 )
-from autopilot.reporter.plan_report_helpers import context_window_warning
+from autopilot.reporter.plan_report_helpers import (
+    context_window_warning,
+    pipeline_estimate_warning,
+    profile_calibration_note,
+)
 from autopilot.reporter.plan_reporter import (
     assumed_constraints,
     scale_out_allowance,
@@ -119,27 +123,10 @@ def plan(model, cluster, backends, traffic, profiles, slo, output, dry_run):
     # authoritative as a conservative default (0.3), while the latter means
     # latency/capacity estimates may be off by multiples.
     click.echo(f"Recommended plan confidence: {rec.confidence:.2f} ({_confidence_note(rec.confidence)})")
-    # Confidence only describes "how well this one profile query matched",
-    # while profile keys are (gpu, backend, precision, tp) — no pipeline
-    # dimension. With PP>1 the 1.00 above means "the TP=4 single-stage profile
-    # matched exactly"; TTFT/ITL and the capacity headroom exclude pipeline
-    # bubbles (worst case (PP-1)/PP efficiency loss). The report carries this ⚠️,
-    # but the terminal only printed confidence 1.00, so readers would take
-    # "exact match" as "this topology was measured", then set replica counts
-    # directly from the capacity headroom. In practice, setting scenario_1's
-    # GPU unit price to 0 flipped the recommendation to TP=4 PP=2 and the
-    # terminal said nothing about PP being unmeasured.
+    if rec.profile_provenance is not None:
+        click.echo(profile_calibration_note(rec.profile_provenance, rec.pipeline_parallel))
     if rec.pipeline_parallel > 1:
-        bubbles = (rec.pipeline_parallel - 1) / rec.pipeline_parallel
-        click.echo(
-            f"⚠️ The recommended plan's PP={rec.pipeline_parallel} was never measured: runtime_profiles keys are "
-            f"(GPU, backend, precision, TP={rec.tensor_parallel}) with no pipeline dimension, "
-            "so the confidence above only covers the single-stage profile; TTFT / ITL and the capacity "
-            "headroom exclude pipeline bubbles"
-            f" (worst case about {format_percent(bubbles)} efficiency loss, far less with many "
-            "micro-batches in flight), and the capacity headroom is an "
-            "upper bound — measure per-token latency and throughput on the target deployment before sizing replicas"
-        )
+        click.echo(f"⚠️ {pipeline_estimate_warning(rec.pipeline_parallel)}")
     # Constraints not declared in slo.yaml fall back to built-in defaults and
     # directly participate in candidate filtering: without a note, the terminal
     # summary and report both read like "the plan satisfies your declared SLO",
