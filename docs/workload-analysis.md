@@ -93,3 +93,28 @@ runtime telemetry, reconcile can also use [opt-in seasonal forecasting](seasonal
 | peak_concurrency | TTFT/ITL vs. SLO evaluation (concurrency denominator) |
 | is_prefill_heavy | Prefill chunk size tuning |
 | is_latency_sensitive | Scorer weight adjustment |
+
+## Trace analysis performance
+
+Run the benchmark_trace_analysis.py script with an existing traffic JSONL to
+measure validation/loading time, workload analysis time, and process peak RSS.
+The output records the trace digest, Python version, platform, record count and
+exact workload summary. Peak RSS is the process high-water mark, including
+Python and dependencies, and is available on macOS and Linux. Each invocation
+should run in a fresh process. The digest is computed before timing.
+
+A local macOS ARM64/Python 3.12.9 sample using evenly spaced synthetic records
+with the same six standard traffic fields measured the following. These figures
+depend on the machine and input distribution.
+
+| Records | File size | Load time | Analysis time | Peak process RSS |
+| --- | --- | --- | --- | --- |
+| 100,000 | 9.5 MB | 0.49 s | 0.05 s | 166 MB |
+| 1,000,000 | 95.3 MB | 7.70 s | 0.67 s | 1,283 MB |
+
+Both inputs contained interactive requests spaced 20 ms apart, with input
+length 128 + index modulo 2048 and output length 32 + index modulo 256.
+The 10-million-record case was not run in this environment because the
+one-million case already reached approximately 1.3 GB peak process memory.
+For representative production sizing, run the script on a suitably provisioned
+host and include bursty and out-of-order traces.
