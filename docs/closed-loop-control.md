@@ -70,7 +70,7 @@ ITL violation   → scale up when GPU util > 0.9 within violating windows or con
 KV critical     → aggressively reduce max_num_seqs (× 0.75)
 KV high         → switch to FP8 KV cache (only when the effective dtype's per-element footprint exceeds fp8's;
                   auto is already equivalent under fp8 weights, int8 and fp8 are both 1B, int4 is smaller — none of these switch)
-GPU low         → scale down (minimum 1 replica; not allowed when KV ≥ the high watermark — instead, defer the cost saving with a flag)
+GPU low         → scale down toward the configured floor (default 1 replica) if KV has headroom
 OOM             → aggressively reduce max_num_seqs (× 0.6, floor aligned with the planner: MIN_MAX_NUM_SEQS=16)
 Concurrency already at floor (OOM/KV critical can no longer reduce max_num_seqs) → no silent no-op; escalate in order:
                   switch to FP8 KV if the effective dtype's footprint exceeds fp8's (medium risk);
@@ -121,9 +121,34 @@ Scale-up at limit → when maximum_gpu_count / pool capacity is reached, escalat
 >
 > **Scale-down's cost is not just KV — it is capacity too.** Scale-down also cuts supply: the planned headroom collapses as `headroom' = 1 − (1 − headroom) × replicas/(replicas−1)`. Measured with the plan at 2 replicas and `estimated_capacity_headroom = 0.21` (just above `minimum_capacity_headroom = 0.20`), telemetry showing GPU 15%, KV 30%, and healthy latency for 6 consecutive windows, the output was a single line `scale_replicas 2 → 1 (risk=low, confidence=0.70)` — yet compressing the same planned traffic onto 1 replica leaves headroom at **−58%**, i.e., 1.58× overload at the planned peak. When load is genuinely low, scaling down is correct, so the action is **not blocked** here; only the projection is written into `analysis_summary.scale_down_capacity_shortfall`: both the CLI and the report state "21% at plan time → −58% after scale-down (floor 20%); if traffic returns to the planned peak this configuration no longer holds — re-run plan with the measured rates first". With ample headroom (0.92 → 0.84) this notice does not appear.
 
+### Early Scale-Up Signals
+
+| Signal | Condition | Recommendation |
+| --- | --- | --- |
+| Severe TTFT overload | 1–2 consecutive breaches with latest p95 TTFT ≥1.25× SLO and GPU utilization ≥90% | Evaluate immediately. Reduce concurrency if the queue is steady or shrinking and the batch can shrink. Otherwise propose proportional scale-up at confidence `0.80`. |
+| TTFT approaching its limit | Latest TTFT is 80–100% of SLO, or there is one mild breach below 1.25× SLO, with an increasing queue trend or a recent TTFT jump corroborated by queue or request-rate growth | Add capacity at confidence `0.65`. The recent-jump test compares with up to three prior windows and requires TTFT ≥1.25× its baseline plus queue depth ≥1.15× or request rate ≥1.25× its respective baseline. |
+| Sustained GPU utilization | Latest three windows average ≥70% while TTFT and ITL are within SLO. For multi-replica deployments, the latest window must also reach the threshold | Add one replica at confidence `0.60`. `--cost-mode cost_saver` sets the threshold at 75%. `--headroom-threshold` overrides either profile. |
+
+Proportional scale-up starts at `ceil(replicas × latency ratio)`, with a
+minimum increase of one replica and a maximum of 4× the current count. On the
+severe fast path with a growing queue, it uses the larger of the TTFT ratio and
+the queue-to-baseline ratio capped at 2×. The GPU pool and budget cap the
+reactive scale-up target. If a TTFT prediction or sustained GPU utilization
+signal calls for more capacity and no extra replica fits,
+`analysis_summary.predictive_scale_up_blocked` records the signal for review.
+
+### Scale-to-Zero
+
+Set `minimum_replicas: 0` under `constraints` in `slo.yaml` to let reconcile
+recommend dropping the final replica after sustained low utilization. The
+default floor is one replica. The action reason states that serving stops at
+zero replicas and resuming requires a cold start.
+
 ### Priority
 
-Only one action executes per reconcile cycle. The code first collects all triggered signals, then orders them by the following **explicit priorities** and takes the first action that passes the safeguards (no longer relying on code order):
+Reconcile recommends up to one action per cycle. It collects triggered
+signals, orders them by explicit priority, and selects the first action that
+passes the safeguards.
 
 1. OOM (safety-critical)
 2. KV cache critical (OOM prevention)
@@ -135,7 +160,10 @@ Only one action executes per reconcile cycle. The code first collects all trigge
 
 ### Consecutive-Window Confirmation
 
-No action is taken on a single fluctuation, except for two explicitly guarded early paths: a single mild TTFT breach (<1.25× SLO) that is corroborated by a recent TTFT jump plus queue or request-rate growth is handled by the confidence-0.65 predictor (+1 replica), and a severe TTFT breach (≥1.25× SLO) with GPU ≥90% takes the confidence-0.80 fast path. Otherwise scale-up requires 3 consecutive windows and scale-down requires 5. This prevents (and the cooldown/caps bound) overreaction to transient load spikes and oscillation between scale-up and scale-down.
+Reactive latency scaling normally requires three consecutive breach windows.
+The [early scale-up signals](#early-scale-up-signals) can trigger evaluation
+sooner. Scale-down requires five low-utilization windows. Cooldown and GPU
+limits apply to early actions as well.
 
 ### Asymmetric Damping
 
@@ -245,5 +273,6 @@ Window 9: TTFT=600ms (healthy)      → system stable, no action needed (3 full 
 
 - Window granularity and cooldown are configurable (`--window-seconds` / `--cooldown-windows`), but defaults remain 300s / 3 windows for backward compatibility; there is no automatic cadence adaptation to traffic patterns
 - SLO thresholds come from `slo.yaml` / the plan snapshot first; only when both are missing do they fall back to the built-in defaults 800/45 (in that case the CLI/report explicitly warns that the threshold source is the default, for manual review)
-- Predictive scaling uses current TTFT/queue/request-rate trends and averaged GPU headroom (plus the severe slow-path bypass); there is no learned seasonality forecast
-- No rollback mechanism (if an action makes things worse, rely on the next reconcile cycle)
+- The default policy uses observed latency, queue depth, request rate, and GPU utilization. [Seasonal forecasting](seasonality.md#opt-in-reconcile-integration) is available through `--forecast-period-windows`.
+- Reconcile thresholds are heuristic and should be calibrated against production telemetry.
+- Reconcile recommends adjustments. Use the [rollback command](cli.md#apply-and-rollback) to restore a plan file changed by `apply`.

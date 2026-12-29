@@ -119,5 +119,5 @@ avoids a reactive 4-replica bump. The trace also exposes remaining
 limitations: stable windows require empty queues (a busy low phase leaves
 capacity unknown and the branch inactive), and automatic horizon inference
 needs the plan's input-only `startup_delay_seconds` hint or an explicit
-`--forecast-horizon-windows` (the default stays at one window). Results and
-reproduction commands are in `docs/benchmark.md`.
+`--forecast-horizon-windows` (the default stays at one window). See the
+[benchmark results and reproduction commands](benchmark.md#periodic-trace-opt-in-seasonal-feed-forward-sizing-5-seeds).

@@ -4,12 +4,59 @@ This document explains how the tests cover the system's key decision logic, and 
 
 ## Running Tests
 
+From the repository root, install the development dependencies and run the test suite and CI checks.
+
 ```bash
+python -m pip install -e ".[dev]"
 pytest tests/ -v --cov=autopilot
-# 1264 tests, E2E coverage of the main path, coverage 99% (only the CLI `__main__` entry guard is uncovered)
 
 ruff check .    # lint gate
 python -m mypy  # type-check gate
+```
+
+## End-to-End Scenario Commands
+
+The first three examples come with telemetry so you can run both `plan` and `reconcile`. See [scenario analysis](scenario-analysis.md) for the expected trade-offs.
+
+| Scenario | Input directory | Workload |
+| --- | --- | --- |
+| 1 | [Customer-service chat](../examples/scenario_1_customer_service/) | High prefix reuse, sensitive to TTFT |
+| 2 | [Long-form generation](../examples/scenario_2_long_generation/) | Decode-heavy, low prefix reuse |
+| 3 | [Mixed traffic](../examples/scenario_3_mixed_traffic/) | Chat, RAG, and long generation with a cost objective |
+
+From the repository root, run the three scenarios in Bash.
+
+```bash
+for scenario in 1_customer_service 2_long_generation 3_mixed_traffic; do
+  input_dir="examples/scenario_${scenario}"
+  output_dir="outputs/scenario_${scenario%%_*}"
+
+  autopilot plan \
+    --model "$input_dir/model.yaml" \
+    --cluster "$input_dir/cluster.yaml" \
+    --backends "$input_dir/backends.yaml" \
+    --traffic "$input_dir/traffic.jsonl" \
+    --profiles "$input_dir/runtime_profiles.yaml" \
+    --slo "$input_dir/slo.yaml" \
+    --output "$output_dir/plan/" &&
+  autopilot reconcile \
+    --plan "$output_dir/plan/deployment_plan.yaml" \
+    --telemetry "$input_dir/telemetry.jsonl" \
+    --output "$output_dir/reconcile/"
+done
+```
+
+Scenario 4 plans for [local llama.cpp](../examples/scenario_4_local_llamacpp/) on CPU or Metal, with up to two process slots. Generate the plan first, then follow the [local verification guide](local-verification.md) to run it and collect telemetry.
+
+```bash
+autopilot plan \
+  --model examples/scenario_4_local_llamacpp/model.yaml \
+  --cluster examples/scenario_4_local_llamacpp/cluster.yaml \
+  --backends examples/scenario_4_local_llamacpp/backends.yaml \
+  --traffic examples/scenario_4_local_llamacpp/traffic.jsonl \
+  --profiles examples/scenario_4_local_llamacpp/runtime_profiles.yaml \
+  --slo examples/scenario_4_local_llamacpp/slo.yaml \
+  --output outputs/scenario_4/plan/
 ```
 
 ## Coverage Matrix

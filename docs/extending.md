@@ -38,6 +38,11 @@ profiles:
 
 Without a profile, the system scales cross-GPU from existing profiles (confidence 0.5) and caps the result at the best measured tier of that GPU itself (throughput will not exceed, and latency will not fall below, the measured values on that card). With a profile, the estimate is an exact match (confidence 1.0).
 
+`cluster.yaml` must contain at least one `gpu_pools` entry, and
+`runtime_profiles.yaml` must contain at least one `profiles` entry. For
+preemptible capacity, declare `pricing_model: spot` on the pool. See
+[spot pricing in candidate scoring](scoring.md#spot-pricing).
+
 ## Adding a New Model
 
 1. **Create a `model.yaml`**:
@@ -57,6 +62,8 @@ max_model_len: 131072
 ```
 
 Key fields used by the system:
+
+- `architecture` — supports `decoder_only`. MoE and encoder–decoder models are outside the planner's supported architectures.
 - `parameter_count` — parsed into a number (supports "7B", "70B", "405B" notation; the converted integer parameter count must be at least 1, preventing vanishingly small positive values from truncating to 0 and being estimated as empty weights)
 - `num_kv_heads` — must be divisible by every TP value you want to support
 - `num_layers` — must be divisible by the PP values
@@ -134,8 +141,17 @@ profiles:
 | Different GPU type | 0.5 | Conservative scaling; plan is marked medium confidence |
 | No relevant profile | 0.3 | Default assumptions; plan is marked low confidence with verification recommendations |
 
-The system always produces a plan, but it clearly communicates when estimates are uncertain. Low-confidence plans include stronger verification recommendations in the decision report.
+When a combination falls back to default throughput, `plan` reports an
+aggregate profile coverage warning. Run `autopilot -vv plan ...` for details
+by GPU type, backend, precision, and TP. If no plan is feasible, the error
+identifies candidates that relied on default profiles when applicable. If no
+combinations could be enumerated, the error points to input compatibility,
+such as whether the model and backend share a supported precision or agree on
+TP and PP divisibility.
+
+Low-confidence plans include verification recommendations in the decision report.
 
 ## Data Format Reference
 
-For complete file formats, see the examples in `examples/`. The Pydantic model definitions live in `src/autopilot/models/` and contain the precise schemas and validation rules.
+See the [example configurations](../examples/) for complete files and the
+[Pydantic models](../src/autopilot/models/) for schemas and validation rules.
