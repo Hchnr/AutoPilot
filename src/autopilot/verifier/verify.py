@@ -1,6 +1,7 @@
 """Orchestrate the local verification loop: map plan → launch → load → judge."""
 
 import json
+import math
 import time
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from autopilot.verifier.backend_adapter import get_backend_adapter
 from autopilot.verifier.bench import (
     BenchResult,
     BenchSummary,
+    load_replay,
     run_benchmark,
     scrape_kv_usage,
     summarize,
@@ -94,8 +96,12 @@ def run_verification(
     ready_timeout: float = 120.0,
     emit_telemetry: bool = False,
     telemetry_window_seconds: float = 300.0,
+    trace_path: Path | None = None,
 ) -> tuple[bool, str]:
     """Write the report and return whether the run passed or measured successfully."""
+    replay = load_replay(trace_path, max_tokens) if trace_path is not None else None
+    if replay is not None:
+        requests = len(replay)
     plan = load_deployment_plan(plan_path)
     adapter = get_backend_adapter(plan.backend)
     launch_binary = binary or adapter.default_binary
@@ -126,6 +132,7 @@ def run_verification(
             max_tokens=max_tokens,
             requests=requests,
             concurrency=concurrency,
+            replay=replay,
         )
         kv_samples = [v for v in (scrape_kv_usage(u) for u in pool.base_urls) if v is not None]
         kv_usage = sum(kv_samples) / len(kv_samples) if kv_samples else None
@@ -133,6 +140,40 @@ def run_verification(
         pool.stop()
 
     summary = summarize(result)
+    launch_delays = sorted(
+        max(0.0, sample.start_offset_s - sample.scheduled_offset_s)
+        for sample in result.samples if sample.scheduled_offset_s is not None
+    )
+    replay_quality = (
+        {
+            "trace": str(trace_path),
+            "scheduled_requests": len(replay),
+            "completed_requests": len(result.samples),
+            "last_scheduled_offset_s": replay[-1].offset_seconds,
+            "max_dispatch_delay_ms": max(launch_delays, default=0.0) * 1000,
+            "p95_dispatch_delay_ms": launch_delays[math.ceil(0.95 * len(launch_delays)) - 1] * 1000 if launch_delays else None,
+            "requests": [
+                {
+                    "index": sample.replay_index,
+                    "scheduled_offset_s": sample.scheduled_offset_s,
+                    "dispatch_offset_s": sample.start_offset_s,
+                    "completion_offset_s": sample.end_offset_s,
+                    "ttft_ms": sample.ttft_ms,
+                    "arrival_to_first_content_ms": (
+                        (sample.start_offset_s - sample.scheduled_offset_s) * 1000 + sample.ttft_ms
+                        if sample.scheduled_offset_s is not None and sample.ttft_ms is not None
+                        else None
+                    ),
+                    "error": sample.error,
+                }
+                for sample in sorted(
+                    result.samples, key=lambda sample: sample.replay_index or 0
+                )
+            ],
+        }
+        if replay is not None
+        else None
+    )
     verdict, verdict_notes = _verdict(summary, slo)
 
     metrics_path = output_dir / "verify_metrics.json"
@@ -144,6 +185,7 @@ def run_verification(
                 "replicas": plan.replicas,
                 "base_urls": pool.base_urls,
                 "summary": summary,
+                "replay": replay_quality,
                 "kv_cache_usage_ratio": kv_usage,
                 "verdict": verdict,
                 "verdict_notes": verdict_notes,
@@ -234,6 +276,15 @@ def run_verification(
         f"- Utilization (busy slots): {utilization_line}",
         "",
     ]
+    if replay_quality is not None:
+        lines.extend([
+            "## Open-loop replay",
+            "",
+            f"- Trace: `{trace_path}`, {replay_quality['scheduled_requests']} scheduled requests",
+            f"- p95 / max dispatch delay: {replay_quality['p95_dispatch_delay_ms']:.2f} / {replay_quality['max_dispatch_delay_ms']:.2f} ms",
+            "- Dispatch delay includes waiting for the client's concurrency limit. TTFT starts at dispatch and excludes this delay.",
+            "",
+        ])
     if verdict_notes:
         lines += ["## Verdict Notes", ""] + [f"- {n}" for n in verdict_notes] + [""]
     lines += [

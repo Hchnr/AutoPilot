@@ -616,6 +616,11 @@ def rollback(output):
 @click.option("--concurrency", default=1, type=click.IntRange(min=1), show_default=True, help="Concurrent streaming requests")
 @click.option("--max-tokens", default=128, type=click.IntRange(min=1), show_default=True, help="Tokens generated per request")
 @click.option("--prompt", default=None, help="Prompt text for the benchmark requests")
+@click.option(
+    "--trace", "trace_path", default=None,
+    type=click.Path(exists=True, dir_okay=False, path_type=str),
+    help="Replay JSONL request prompts and arrival offsets; overrides --requests and --prompt",
+)
 @click.option("--slo", "slo_path", default=None, type=click.Path(exists=True), help="SLO YAML to judge the measurements against")
 @click.option("--output", required=True, type=click.Path(), help="Output directory for verify_report.md / verify_metrics.json")
 @click.option(
@@ -642,6 +647,7 @@ def verify(
     concurrency,
     max_tokens,
     prompt,
+    trace_path,
     slo_path,
     output,
     emit_telemetry,
@@ -669,6 +675,7 @@ def verify(
             slo_path=Path(slo_path) if slo_path else None,
             emit_telemetry=emit_telemetry,
             telemetry_window_seconds=telemetry_window_seconds,
+            trace_path=Path(trace_path) if trace_path else None,
         )
     except (VerifyError, BenchError) as e:
         raise click.ClickException(str(e)) from e

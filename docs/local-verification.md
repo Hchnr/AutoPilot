@@ -40,6 +40,31 @@ autopilot verify \
   --output outputs/scenario_1/verify/
 ```
 
+## Replay a timed workload
+
+`verify --trace path.jsonl` dispatches requests according to their offsets
+from run start, independent of the completion of earlier requests. Each
+non-empty line must contain an `offset_seconds` in ascending order, a real
+`prompt` string, and an optional `max_tokens` override. Equal offsets are
+allowed. Missing `max_tokens` uses the CLI default. `--trace` supplies the
+request count and prompts. `--concurrency` limits simultaneous HTTP calls,
+so bursts beyond this limit wait in a client queue.
+
+```json
+{"offset_seconds": 0.0, "prompt": "Summarize this issue", "max_tokens": 32}
+{"offset_seconds": 0.5, "prompt": "Summarize this issue and its resolution", "max_tokens": 64}
+```
+
+Run the usual verify command with `--trace trace.jsonl`. The report and
+`verify_metrics.json` include scheduled and completed counts and p95/max
+dispatch delay, including time queued behind the client concurrency limit.
+TTFT starts at HTTP dispatch. The JSON result also contains per-request
+scheduled, dispatch, and completion offsets, and arrival-to-first-content
+latency. It omits prompt text from the output. Repeated prompt prefixes may
+exercise server-side caching. Preserve
+privacy when constructing traces and use real prompts, since token lengths
+alone cannot recreate the original text.
+
 ## Reports and backend compatibility
 
 Streaming responses provide text chunks, which can contain more or less than a

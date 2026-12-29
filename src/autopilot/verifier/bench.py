@@ -11,6 +11,7 @@ sleep) would fabricate token latencies.
 
 import json
 import math
+import queue
 import statistics
 import threading
 import time
@@ -38,6 +39,55 @@ class RequestSample:
     # samples into telemetry windows.
     start_offset_s: float = 0.0
     end_offset_s: float = 0.0
+    scheduled_offset_s: float | None = None
+    replay_index: int | None = None
+
+
+@dataclass(frozen=True)
+class ReplayRequest:
+    """One executable prompt and its arrival offset from the run start."""
+
+    offset_seconds: float
+    prompt: str
+    max_tokens: int
+
+
+def load_replay(path: Path, default_max_tokens: int) -> list[ReplayRequest]:
+    """Read time-ordered JSONL requests before starting an inference server."""
+    records = []
+    previous = -1.0
+    try:
+        with path.open(encoding="utf-8") as stream:
+            for line_number, line in enumerate(stream, 1):
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                    if not isinstance(row, dict) or set(row) - {
+                        "offset_seconds", "prompt", "max_tokens"
+                    }:
+                        raise ValueError("expected offset_seconds, prompt, and optional max_tokens")
+                    offset, prompt = row.get("offset_seconds"), row.get("prompt")
+                    max_tokens = row.get("max_tokens", default_max_tokens)
+                    if isinstance(offset, bool) or not isinstance(offset, (int, float)):
+                        raise ValueError("offset_seconds must be finite and non-negative")
+                    if not math.isfinite(offset) or offset < 0:
+                        raise ValueError("offset_seconds must be finite and non-negative")
+                    if offset < previous:
+                        raise ValueError("offset_seconds must be in ascending order")
+                    if not isinstance(prompt, str) or not prompt:
+                        raise ValueError("prompt must be a non-empty string")
+                    if type(max_tokens) is not int or max_tokens < 1:
+                        raise ValueError("max_tokens must be a positive integer")
+                    records.append(ReplayRequest(float(offset), prompt, max_tokens))
+                    previous = float(offset)
+                except (ValueError, OverflowError) as exc:
+                    raise BenchError(f"{path}:{line_number}: {exc}") from exc
+    except (OSError, UnicodeError) as exc:
+        raise BenchError(f"cannot read replay trace {path}: {exc}") from exc
+    if not records:
+        raise BenchError(f"replay trace {path} has no requests")
+    return records
 
 
 @dataclass
@@ -207,6 +257,7 @@ def run_benchmark(
     concurrency: int,
     timeout: float = 300.0,
     metrics_interval: float = 5.0,
+    replay: list[ReplayRequest] | None = None,
 ) -> BenchResult:
     """Fire ``requests`` streaming completions, ``concurrency`` at a time.
 
@@ -232,32 +283,47 @@ def run_benchmark(
     prompts = [prompt] if isinstance(prompt, str) else list(prompt)
     if not prompts:
         raise BenchError("at least one prompt is required")
+    if replay is not None and not replay:
+        raise BenchError("replay must contain at least one request")
     samples: list[RequestSample] = []
     lock = threading.Lock()
-    queue = list(range(requests))
+    pending = list(range(requests))
     next_replica = 0
+    arrivals: queue.Queue[tuple[int, ReplayRequest] | None] = queue.Queue()
+
+    def send(index: int, text: str, limit: int, scheduled: float | None) -> None:
+        url = f"{base_urls[index % len(base_urls)]}/v1/chat/completions"
+        payload = {
+            "messages": [{"role": "user", "content": text}],
+            "max_tokens": limit,
+            "stream": True,
+        }
+        started = time.monotonic() - start
+        sample = _post_stream(url, payload, timeout)
+        sample.start_offset_s = started
+        sample.end_offset_s = time.monotonic() - start
+        sample.scheduled_offset_s = scheduled
+        sample.replay_index = index if scheduled is not None else None
+        with lock:
+            samples.append(sample)
 
     def worker() -> None:
         nonlocal next_replica
         while True:
-            with lock:
-                if not queue:
+            if replay is not None:
+                arrival = arrivals.get()
+                if arrival is None:
                     return
-                index = queue.pop()
-                url = f"{base_urls[next_replica % len(base_urls)]}/v1/chat/completions"
-                next_replica += 1
-                text = prompts[index % len(prompts)]
-            payload = {
-                "messages": [{"role": "user", "content": text}],
-                "max_tokens": max_tokens,
-                "stream": True,
-            }
-            start_offset = time.monotonic() - start
-            sample = _post_stream(url, payload, timeout)
-            sample.start_offset_s = start_offset
-            sample.end_offset_s = time.monotonic() - start
-            with lock:
-                samples.append(sample)
+                index, record = arrival
+                send(index, record.prompt, record.max_tokens, record.offset_seconds)
+            else:
+                with lock:
+                    if not pending:
+                        return
+                    index = pending.pop()
+                    replica = next_replica
+                    next_replica += 1
+                send(replica, prompts[index % len(prompts)], max_tokens, None)
 
     start = time.monotonic()
     metrics_samples: list[MetricsSample] = []
@@ -300,12 +366,22 @@ def run_benchmark(
     sampler_thread = threading.Thread(target=sampler, daemon=True)
     sampler_thread.start()
     threads = [threading.Thread(target=worker) for _ in range(concurrency)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    stop_sampler.set()
-    sampler_thread.join(timeout=5.0)
+    try:
+        for thread in threads:
+            thread.start()
+        if replay is not None:
+            for index, record in enumerate(replay):
+                delay = start + record.offset_seconds - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
+                arrivals.put((index, record))
+            for _ in threads:
+                arrivals.put(None)
+        for thread in threads:
+            thread.join()
+    finally:
+        stop_sampler.set()
+        sampler_thread.join(timeout=5.0)
     wall = time.monotonic() - start
     return BenchResult(samples=samples, wall_seconds=wall, metrics_samples=metrics_samples)
 
