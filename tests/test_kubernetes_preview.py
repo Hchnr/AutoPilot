@@ -76,15 +76,25 @@ def test_preview_rejects_above_gpu_budget(tmp_path):
 
 def test_cli_reads_deployment_without_shell_and_reports_error(tmp_path):
     plan, actions = _artifacts(tmp_path)
-    with patch("autopilot.integrations.kubernetes.subprocess.run") as run:
-        run.return_value.stdout = json.dumps(_deployment())
+    def response(args, **kwargs):
+        from subprocess import CompletedProcess
+
+        if args[3] == "api-resources":
+            return CompletedProcess(args, 0, stdout="", stderr="")
+        if "horizontalpodautoscalers" in args:
+            return CompletedProcess(args, 0, stdout=json.dumps({"items": []}), stderr="")
+        return CompletedProcess(args, 0, stdout=json.dumps(_deployment()), stderr="")
+
+    with patch("autopilot.integrations.kubernetes.subprocess.run", side_effect=response) as run:
         result = CliRunner().invoke(main, [
             "kubernetes-preview", "--plan", str(plan), "--actions", str(actions),
             "--deployment", "model", "--namespace", "inference", "--context", "dev",
         ])
     assert result.exit_code == 0, result.output
-    assert json.loads(result.output)["target_replicas"] == 3
-    args = run.call_args.args[0]
+    data = json.loads(result.output)
+    assert data["target_replicas"] == 3
+    assert data["scaling_controllers"] == {"keda_api_available": False, "conflicts": []}
+    args = run.call_args_list[0].args[0]
     assert args == ["kubectl", "--context", "dev", "get", "deployment", "model",
                     "--namespace", "inference", "-o", "json"]
     assert run.call_args.kwargs.get("shell") is None
