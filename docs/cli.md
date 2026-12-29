@@ -67,6 +67,40 @@ autopilot rollback --output outputs/scenario_1/apply/
 
 Rollback checks that the plan is still at a revision recorded by the operation. It refuses to restore over a newer edit. If rollback is interrupted, run it again with the same output directory. Once the log marks the operation as rolled back, a second rollback is rejected.
 
+## Analyze routing observations
+
+`autopilot analyze-routing --snapshot endpoints.jsonl` reads one JSON object
+per endpoint and reports pool-level readiness, metric coverage, endpoint load
+spread, cache locality and observed service errors. It prints JSON. Add
+`--output analysis.json` to save it or `--as-of 2026-12-29T12:00:00Z` to
+make an offline replay reproducible.
+
+Each line describes one interval and the endpoint's latest state.
+
+```json
+{"pool":"chat", "endpoint":"pod-a", "observed_at":"2026-12-29T11:59:55Z", "window_start":"2026-12-29T11:55:00Z", "window_end":"2026-12-29T11:59:50Z", "ready":true, "active_requests":10, "queued_requests":2, "kv_utilization":0.5, "prefix_lookups_delta":100, "prefix_hits_delta":80, "completed_requests_delta":100, "failed_requests_delta":2, "p95_ttft_ms":300}
+```
+
+Pool and endpoint identifiers must be unique in each input. Timestamps require
+timezones. All fields after `ready` may be omitted or null when unavailable.
+Values named `*_delta` are already-computed counts for the exact interval
+`[window_start, window_end)`. They are not raw cumulative Prometheus
+counters. The data producer must use at least two counter samples and account
+for resets before producing deltas, and supply null when no valid delta can be
+calculated. Prefix hit rate is hits divided by lookups, weighted by lookup
+counts across endpoints. Failures are included in completed requests, so the
+failure rate divides failures by all completions. A zero denominator gives an
+unknown ratio.
+
+An endpoint is stale if its window ended more than `--max-age-seconds` before
+`--as-of`. Future observations and mismatched intervals are disclosed. The
+analysis leaves aggregate metrics null when any endpoint is stale or has an
+unknown required metric, or when ready-endpoint windows do not match.
+Endpoint P95 TTFT values are reported as a min/max range; they cannot be
+combined into a global P95. `--imbalance-ratio` and `--minimum-load` set the
+minimum relative active-request spread and load required for a skew suggestion.
+Suggestions are read-only observations and do not change traffic routing.
+
 ## Verify
 
 Use `autopilot verify` to launch a local llama.cpp or vLLM server from a deployment plan and measure time to first token (TTFT) and inter-token latency (ITL). See [local verification](local-verification.md) for prerequisites, commands, telemetry export, and the measured closed-loop experiments.
