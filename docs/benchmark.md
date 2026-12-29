@@ -170,6 +170,31 @@ configuration, warm-up and trace identity in `provenance`; these fields are
 provided by the operator and are not independently verified. Missing
 provenance is explicitly labeled in the report.
 
+## Replay recorded traffic in the simulator
+
+`simulate --trace traffic.jsonl --seeds 0` uses the same traffic JSONL schema
+as planning, including `timestamp_ms`, `input_tokens`, and
+`output_tokens`. Every request must have at least one output token so its
+TTFT is defined. Requests are sorted by timestamp and normalized to begin at
+zero. Every simulated arm receives the exact same recorded arrival offsets
+and token counts. Source file SHA-256, record count, and effective settings
+are saved in `results.json`. The original request text is unnecessary.
+
+```bash
+python scripts/autoscaler_benchmark.py simulate \
+  --trace examples/scenario_1_customer_service/traffic.jsonl \
+  --seeds 0 --out /tmp/recorded-benchmark
+```
+
+With no explicit `--duration`, the trace ends one second after its last
+arrival. An explicit duration must be greater than that offset. Simulated
+capacity gap and time-to-capacity use one-second observed token-work buckets
+as a hindsight baseline. The supplied profile remains an abstract model;
+prefix IDs and priority are currently ignored. Use one seed per recorded
+trace because replaying the same arrivals under different seeds does not
+produce independent workload samples. Compare several distinct traces to
+characterize variation.
+
 ## Live-cluster results
 
 To compare actual deployed binaries instead of reference implementations, run
