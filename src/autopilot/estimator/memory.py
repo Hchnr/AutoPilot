@@ -22,6 +22,8 @@ KV_DTYPE_BYTES: dict[str, float] = {
 
 # Default runtime overhead (GB): empirical value for H-series vLLM
 DEFAULT_RUNTIME_OVERHEAD_GB = 7.0
+MEMORY_MARGIN_FRACTION = 0.10
+MEMORY_FIT_FRACTION = 0.95
 
 
 class MemoryEstimator:
@@ -101,7 +103,7 @@ class MemoryEstimator:
             kv_dtype, tp, max_num_seqs, context_length, pp, precision
         )
         subtotal = weight_mem + kv_mem + runtime_overhead_gb
-        safety_margin = subtotal * 0.10  # 10% safety margin
+        safety_margin = subtotal * MEMORY_MARGIN_FRACTION
         return subtotal + safety_margin
 
     def is_feasible(
@@ -130,4 +132,4 @@ class MemoryEstimator:
             runtime_overhead_gb=runtime_overhead_gb,
         )
         # Use 95% of GPU memory as the upper limit
-        return estimated <= gpu_memory_gb * 0.95, estimated
+        return estimated <= gpu_memory_gb * MEMORY_FIT_FRACTION, estimated

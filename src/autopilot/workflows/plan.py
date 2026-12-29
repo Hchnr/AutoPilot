@@ -2,11 +2,16 @@
 
 import json
 import logging
+from hashlib import sha256
 
 import yaml
 
 from autopilot.analyzer.workload import analyze_workload
-from autopilot.estimator.memory import MemoryEstimator
+from autopilot.estimator.memory import (
+    MEMORY_FIT_FRACTION,
+    MEMORY_MARGIN_FRACTION,
+    MemoryEstimator,
+)
 from autopilot.estimator.profile_lookup import ProfileLookup
 from autopilot.loader import (
     load_backends,
@@ -39,6 +44,7 @@ def plan_workflow(
     slo_path: str,
     output_dir: str | None = None,
     write_output: bool = True,
+    memory_scenario_max_seqs: int | None = None,
 ) -> PlanResult:
     """Run the full plan workflow.
 
@@ -111,6 +117,66 @@ def plan_workflow(
             calibration_model=calibration.model_name if calibration else None,
             calibration_backend=calibration.backends.get(plan.backend) if calibration else None,
         )
+
+    # The stress scenario is informational and does not change candidate ranking.
+    recommended = result.recommended
+    if memory_scenario_max_seqs is not None and (
+        isinstance(memory_scenario_max_seqs, bool)
+        or not isinstance(memory_scenario_max_seqs, int)
+        or not 1 <= memory_scenario_max_seqs <= recommended.max_num_seqs
+    ):
+        raise ValueError(
+            "memory_scenario_max_seqs must be an integer between 1 and the "
+            f"recommended plan's max_num_seqs ({recommended.max_num_seqs})"
+        )
+    selected_profile = profile_lookup.lookup(
+        recommended.gpu_type, recommended.backend, recommended.precision,
+        recommended.tensor_parallel,
+    )
+    overhead = selected_profile.profile.runtime_memory_overhead_gb
+    gpu_memory = result.memory_details["gpu_memory_gb"]
+    max_seqs = memory_scenario_max_seqs or recommended.max_num_seqs
+    stress_memory = memory_estimator.total_memory_per_gpu(
+        precision=recommended.precision,
+        kv_dtype=recommended.kv_cache_dtype,
+        tp=recommended.tensor_parallel,
+        pp=recommended.pipeline_parallel,
+        max_num_seqs=max_seqs,
+        context_length=model.max_model_len,
+        runtime_overhead_gb=overhead,
+    )
+    result.memory_details["memory_scenarios"] = {
+        "kind": "modeled_estimate",
+        "unit": "GiB_per_gpu",
+        "gpu_type": recommended.gpu_type,
+        "gpu_memory_gib": gpu_memory,
+        "runtime_overhead_gib": overhead,
+        "runtime_overhead_profile_source": selected_profile.source,
+        "memory_margin_fraction": MEMORY_MARGIN_FRACTION,
+        "fit_limit_fraction": MEMORY_FIT_FRACTION,
+        "typical_p99": {
+            "context_tokens_per_sequence": recommended.kv_sizing_context_tokens,
+            "concurrent_sequences": recommended.max_num_seqs,
+            "estimated_memory_gib": recommended.estimated_peak_memory_per_gpu_gb,
+            "estimated_fits": (
+                recommended.estimated_peak_memory_per_gpu_gb
+                <= gpu_memory * MEMORY_FIT_FRACTION
+            ),
+        },
+        "max_context": {
+            "context_tokens_per_sequence": model.max_model_len,
+            "concurrent_sequences": max_seqs,
+            "estimated_memory_gib": stress_memory,
+            "estimated_fits": stress_memory <= gpu_memory * MEMORY_FIT_FRACTION,
+        },
+        "assumptions": (
+            "Modeled per-GPU weight, KV cache and declared runtime overhead, plus "
+            "a fixed safety margin. It is not a measured peak or a guaranteed "
+            "upper bound. Fragmentation, uneven pipeline stages, backend allocation, "
+            "CPU offload and shared/unified memory are not modeled."
+        ),
+        "plan_revision_sha256": None,
+    }
 
     # 7. Output
     if not write_output:
@@ -305,9 +371,22 @@ def _write_plan_artifacts(
         plan_data["disaggregation_advisory"] = result.disaggregation_advisory
     if result.multi_pool_placement is not None:
         plan_data["multi_pool_placement"] = result.multi_pool_placement
+    plan_text = yaml.dump(plan_data, default_flow_style=False, allow_unicode=True)
+    _atomic_write_text(output / "deployment_plan.yaml", plan_text)
+
+    # Bind the scenario to the exact plan bytes. A later apply may change the
+    # plan, so consumers can detect that the original estimate is stale.
+    scenarios = result.memory_details["memory_scenarios"]
+    try:
+        plan_bytes = (output / "deployment_plan.yaml").read_bytes()
+        if plan_bytes.decode("utf-8").replace("\r\n", "\n") != plan_text:
+            raise ValueError("deployment plan changed while writing memory scenarios")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Cannot read written deployment plan: {exc}") from exc
+    scenarios["plan_revision_sha256"] = sha256(plan_bytes).hexdigest()
     _atomic_write_text(
-        output / "deployment_plan.yaml",
-        yaml.dump(plan_data, default_flow_style=False, allow_unicode=True),
+        output / "memory_scenarios.json",
+        json.dumps(scenarios, indent=2, ensure_ascii=False) + "\n",
     )
 
     # alternatives.json

@@ -215,6 +215,16 @@ def _render_memory_estimation(lines, result, workload, slo, model, backends, clu
         lines.append(
             f"- KV cache per token: {result.memory_details.get('kv_cache_per_token_bytes', 0):.0f} bytes"
         )
+    scenarios = result.memory_details.get("memory_scenarios")
+    if scenarios:
+        stress = scenarios["max_context"]
+        lines.append(
+            f"- Full-context scenario: {stress['estimated_memory_gib']:.2f} GiB per GPU "
+            f"at {stress['concurrent_sequences']} concurrent sequences of "
+            f"{stress['context_tokens_per_sequence']} tokens; "
+            f"within the model's 95% fit limit: {'yes' if stress['estimated_fits'] else 'no'}"
+        )
+        lines.append(f"- Scenario limitation: {scenarios['assumptions']}")
     # KV/peak memory sizing basis: reserved on the trace's P99 context, while
     # the model can accept requests up to max_model_len. Without stating this
     # number, "peak memory 56.5GB, headroom 29%" would be taken as a worst-case

@@ -52,6 +52,8 @@
 - Estimated peak memory per GPU: 18.1 GB
 - Model weight per GPU: 7.5 GB
 - KV cache per token: 32768 bytes
+- Full-context scenario: 32.40 GiB per GPU at 16 concurrent sequences of 32768 tokens; within the model's 95% fit limit: yes
+- Scenario limitation: Modeled per-GPU weight, KV cache and declared runtime overhead, plus a fixed safety margin. It is not a measured peak or a guaranteed upper bound. Fragmentation, uneven pipeline stages, backend allocation, CPU offload and shared/unified memory are not modeled.
 - KV cache sizing context: 6212 tokens per sequence (P99 of total tokens per request, rounded up, capped at max_model_len=32768)
 - ⚠️ **Memory headroom is not a worst-case bound**: it is sized for 6212-token sequences, while the model accepts up to 32768 tokens. A request near max_model_len holds ~5.27× the KV of the assumed sequence, so a handful of concurrent long-context requests can exhaust the headroom above and OOM. Sizing the KV pool for the long-context share (or capping the served context) is a capacity decision this planner does not make
 
