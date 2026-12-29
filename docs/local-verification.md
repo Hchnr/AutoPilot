@@ -42,6 +42,15 @@ autopilot verify \
 
 ## Reports and backend compatibility
 
+Streaming responses provide text chunks, which can contain more or less than a
+single token. The report records inter-chunk gaps separately. It leaves token
+ITL unavailable and an ITL-based SLO verdict inconclusive unless verified
+per-token timings are available. Output token count and token throughput use
+the server's `usage.completion_tokens` when supplied by every successful
+request. Otherwise those metrics are unavailable. Emitting reconcile telemetry
+requires measured TTFT and token ITL in each window. Missing per-token timings
+cause the command to report an error instead of writing a zero ITL.
+
 Both backends write `verify_report.md` and `verify_metrics.json` to `--output`.
 TTFT starts just before sending the HTTP request and ends at the first text
 chunk, so it includes the wait for response headers. ITL measures the gaps

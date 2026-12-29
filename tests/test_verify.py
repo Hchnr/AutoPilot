@@ -370,13 +370,49 @@ class TestBench:
         for s in result.successful:
             assert s.output_tokens == 3
             assert s.ttft_ms is not None and s.ttft_ms >= 0
-            assert len(s.itl_ms) == 2
+            assert s.itl_ms == []
+            assert len(s.inter_chunk_ms) == 2
         summary = summarize(result)
         assert summary["requests"] == 3
         assert summary["output_tokens"] == 9
         assert summary["errors"] == 0
         assert summary["p95_ttft_ms"] >= summary["p50_ttft_ms"]
         assert kv == 0.25
+
+    @pytest.mark.parametrize("usage", [None, 7])
+    def test_content_chunks_do_not_imply_tokens(self, monkeypatch, usage):
+        import io
+
+        from autopilot.verifier.bench import _post_stream
+
+        events = [
+            {"choices": [{"delta": {"content": "multiple tokens may arrive here"}}]},
+            {"choices": [{"delta": {"content": "then another chunk"}}]},
+        ]
+        if usage is not None:
+            events.append({"choices": [], "usage": {"completion_tokens": usage}})
+        data = b"".join(
+            b"data: " + json.dumps(event).encode() + b"\n\n" for event in events
+        ) + b"data: [DONE]\n\n"
+        monkeypatch.setattr("urllib.request.urlopen", lambda *a, **kw: io.BytesIO(data))
+        sample = _post_stream("http://example.invalid", {}, 1)
+        assert sample.error is None
+        assert sample.content_chunks == 2 and len(sample.inter_chunk_ms) == 1
+        assert sample.itl_ms == []
+        assert sample.output_tokens == usage
+        summary = summarize(BenchResult(samples=[sample], wall_seconds=1))
+        assert summary["output_tokens"] == usage
+        assert summary["throughput_tps"] == usage
+        assert summary["p95_itl_ms"] is None
+
+    def test_missing_usage_for_one_request_makes_total_unknown(self):
+        result = BenchResult(
+            samples=[RequestSample(output_tokens=10), RequestSample(output_tokens=None)],
+            wall_seconds=1,
+        )
+        summary = summarize(result)
+        assert summary["output_tokens"] is None
+        assert summary["throughput_tps"] is None
 
     def test_error_responses_are_recorded_not_raised(self, fake_binary, tmp_path, monkeypatch):
         monkeypatch.setenv("FAKE_LLAMA_MODE", "fail")
@@ -448,7 +484,7 @@ class TestBench:
 
         (sample,) = result.samples
         assert sample.error and error in sample.error
-        assert sample.output_tokens == 0
+        assert sample.output_tokens is None
         assert sample.ttft_ms is None and sample.itl_ms == []
         assert result.error_count == 1
         summary = summarize(result)
@@ -629,8 +665,9 @@ class TestBench:
             # window 0: fast and slow ttft (p95 must reflect 100 only)
             RequestSample(ttft_ms=50.0, itl_ms=[5.0], output_tokens=2, end_offset_s=10.0),
             RequestSample(ttft_ms=100.0, itl_ms=[5.0], output_tokens=2, end_offset_s=20.0),
-            # window 1: nothing but an error
+            # window 1: one error and a successful measured request
             RequestSample(error="HTTP 500: boom", end_offset_s=310.0),
+            RequestSample(ttft_ms=120.0, itl_ms=[8.0], output_tokens=2, end_offset_s=311.0),
             # window 2: violating ttft
             RequestSample(ttft_ms=900.0, itl_ms=[40.0], output_tokens=2, end_offset_s=620.0),
         ]
@@ -647,8 +684,8 @@ class TestBench:
         assert records[0].kv_cache_utilization == 0.4
         assert records[0].gpu_utilization == 0.0  # no metrics samples/total_slots
         assert records[0].error_rate == 0.0
-        assert records[1].p95_ttft_ms == 0.0  # error-only window has no successful sample
-        assert records[1].error_rate == 1.0
+        assert records[1].p95_ttft_ms == 120.0
+        assert records[1].error_rate == 0.5
         assert records[2].p95_ttft_ms == 900.0
         assert records[2].p95_itl_ms == 40.0
         # timestamps step by exactly one window so reconcile sees consecutive windows
@@ -725,23 +762,39 @@ slo_snapshot:
             output_dir=out,
             slo_path=slo,
             ready_timeout=10,
-            emit_telemetry=True,
+            emit_telemetry=False,
             telemetry_window_seconds=1.0,
         )
-        assert passed is True
-        assert "Verdict: **PASS**" in report
+        assert passed is False
+        assert "Verdict: **INCONCLUSIVE**" in report
+        assert "p95 ITL unavailable" in report
+        assert "inter-chunk gap" in report
         assert "Replicas launched: 1 llama-server process(es)" in report
         assert (out / "verify_report.md").read_text(encoding="utf-8") == report
         metrics = json.loads((out / "verify_metrics.json").read_text(encoding="utf-8"))
-        assert metrics["verdict"] == "PASS"
+        assert metrics["verdict"] == "INCONCLUSIVE"
         assert metrics["replicas"] == 1
         assert metrics["summary"]["output_tokens"] == 6
         assert metrics["kv_cache_usage_ratio"] == 0.25
         unmapped = {f["field"] for f in metrics["unmapped_plan_fields"]}
         assert "precision" in unmapped
-        assert (out / "telemetry.jsonl").exists()
-        assert "gpu_utilization is the busy-slot ratio" in report
+        assert not (out / "telemetry.jsonl").exists()
         assert "- Utilization (busy slots):" in report
+
+    def test_verify_refuses_missing_token_itl_telemetry(self, tmp_path, fake_binary):
+        plan, _ = self._expected(tmp_path)
+        out = tmp_path / "out"
+        with pytest.raises(BenchError, match="no measured TTFT or per-token ITL"):
+            run_verification(
+                plan, tmp_path / "m.gguf", binary=str(fake_binary), port=18926,
+                ngl=0, requests=2, concurrency=1, max_tokens=4, prompt="hi",
+                output_dir=out, emit_telemetry=True, telemetry_window_seconds=1.0,
+            )
+        assert not (out / "telemetry.jsonl").exists()
+        from autopilot.loader import InputLoadError, load_telemetry
+
+        with pytest.raises(InputLoadError, match="telemetry.jsonl"):
+            load_telemetry(out / "telemetry.jsonl")
 
     def test_tight_slo_fails_with_reason(self, tmp_path, fake_binary):
         plan, slo = self._expected(
