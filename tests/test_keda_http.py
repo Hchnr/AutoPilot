@@ -125,3 +125,130 @@ def test_scale_to_zero_requires_explicit_slo_floor(tmp_path, missing_snapshot):
     plan.write_text(yaml.safe_dump(data))
     with pytest.raises(KedaHttpError, match="explicitly declare minimum_replicas=0"):
         render_zero_path(plan, **options())
+
+
+def test_observe_keda_demand_uses_route_scoped_raw_freshness(monkeypatch):
+    from autopilot.integrations.keda_http import observe_demand
+    from autopilot.telemetry.prometheus import PrometheusClient
+
+    calls = []
+
+    def query(self, expression, at, *, field):
+        calls.append((field, expression, at))
+        return {"source_timestamp": 995.0, "source_samples": 4.0, "in_flight": 3.0}[field]
+
+    monkeypatch.setattr(PrometheusClient, "query", query)
+    result = observe_demand(
+        "http://prometheus:9090", route="my-model", namespace="inference",
+        at=1000, window_seconds=60,
+    )
+    assert result["in_flight_requests"] == 3
+    assert result["source_age_seconds"] == 5
+    assert calls[0][1] == (
+        'min(timestamp(interceptor_request_concurrency'
+        '{route_name="my-model",route_namespace="inference"}))'
+    )
+    assert calls[1][1].endswith('[60s]))')
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"source_timestamp": 800.0}, "stale"),
+        ({"source_samples": 1.0}, "below minimum"),
+        ({"in_flight": -1.0}, "non-negative"),
+        ({"in_flight": 0.5}, "integer"),
+    ],
+)
+def test_observe_rejects_bad_quality(monkeypatch, overrides, message):
+    from autopilot.integrations.keda_http import observe_demand
+    from autopilot.telemetry.prometheus import PrometheusClient
+
+    values = {"source_timestamp": 995.0, "source_samples": 4.0, "in_flight": 0.0} | overrides
+    monkeypatch.setattr(PrometheusClient, "query", lambda self, expression, at, *, field: values[field])
+    with pytest.raises(KedaHttpError, match=message):
+        observe_demand("http://prometheus:9090", route="llm", namespace="inference", at=1000)
+
+
+def test_observe_missing_series_and_timeout_are_errors(monkeypatch):
+    from autopilot.integrations.keda_http import observe_demand
+    from autopilot.telemetry.prometheus import PrometheusClient, PrometheusError
+
+    def unavailable(self, expression, at, *, field):
+        raise PrometheusError("expected exactly one time series")
+
+    monkeypatch.setattr(PrometheusClient, "query", unavailable)
+    with pytest.raises(KedaHttpError, match="exactly one time series"):
+        observe_demand("http://prometheus:9090", route="llm", namespace="inference", at=1000)
+
+    def timeout(self, expression, at, *, field):
+        raise PrometheusError("Prometheus query failed: TimeoutError")
+
+    monkeypatch.setattr(PrometheusClient, "query", timeout)
+    with pytest.raises(KedaHttpError, match="TimeoutError"):
+        observe_demand("http://prometheus:9090", route="llm", namespace="inference", at=1000)
+
+
+def test_observe_cli_outputs_json_and_handles_invalid_endpoint(monkeypatch):
+    import json
+
+    from autopilot.telemetry.prometheus import PrometheusClient
+
+    values = {"source_timestamp": 995.0, "source_samples": 4.0, "in_flight": 2.0}
+    monkeypatch.setattr(PrometheusClient, "query", lambda self, expression, at, *, field: values[field])
+    args = [
+        "keda-http-observe", "--prometheus-url", "http://prometheus:9090",
+        "--route", "llm", "--namespace", "inference", "--at", "1000",
+    ]
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)["in_flight_requests"] == 2
+    args[2] = "http://user:pass@prometheus:9090"
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code != 0
+    assert "without credentials" in result.output
+    assert "user:pass" not in result.output
+
+
+def test_observe_cli_queries_prometheus_over_http():
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            args = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            query, at = args["query"][0], int(args["time"][0])
+            if query.startswith("min(timestamp("):
+                value = at - 5
+            elif query.startswith("min(count_over_time("):
+                value = 4
+            else:
+                value = 2
+            content = json.dumps({
+                "status": "success",
+                "data": {"resultType": "vector", "result": [{"value": [at, str(value)]}]},
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        result = CliRunner().invoke(main, [
+            "keda-http-observe", "--prometheus-url", f"http://127.0.0.1:{server.server_port}",
+            "--route", "llm", "--namespace", "inference", "--at", "1000",
+        ])
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["in_flight_requests"] == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
