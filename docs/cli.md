@@ -100,3 +100,44 @@ actions and targets above the plan's GPU limits are rejected.
 
 This is an observation step. It requires kubectl, cluster connectivity and
 permission to read the named Deployment.
+
+## Applying Kubernetes Replica Actions
+
+The `kubernetes-apply` command applies one revision-bound replica action to
+a named Kubernetes Deployment. Run `kubernetes-preview` first to inspect the
+plan revision, GPU budget, desired count, Deployment UID, resource version and
+observed readiness. Set up a kubectl context with read and patch access to the
+named Deployment.
+
+```bash
+autopilot kubernetes-preview --plan deployment_plan.yaml --actions actions.json \
+  --deployment model --namespace inference --context my-cluster
+
+autopilot kubernetes-apply --plan deployment_plan.yaml --actions actions.json \
+  --deployment model --namespace inference --context my-cluster \
+  --journal operations/change-001.json --timeout-seconds 120
+
+autopilot kubernetes-rollback --journal operations/change-001.json \
+  --timeout-seconds 120
+```
+
+The apply journal is written before the API mutation, and the JSON patch tests
+the original Deployment UID, resource version and replica count. A successful
+patch writes an operation ID into the Deployment annotations so retrying after
+a client interruption can identify the applied change. Each operation needs a
+separate journal; rerun the same command with the same journal to observe or
+recover its status. Keep the original plan and action files to resume apply.
+
+A `submitted` or `rolling_back` status means the API change was issued but
+the controller has yet to report the expected generation and ready, updated
+and available replicas. A `failed` status records Kubernetes's
+`ProgressDeadlineExceeded`. A timeout leaves the journal available for
+inspection and retry. Rollback tests the operation marker, UID, generation,
+current replicas and latest resource version before restoring the old count.
+It refuses to overwrite a later scale or Deployment specification change.
+
+The executor changes only replica counts; ensure the external service and
+rollout configuration can drain in-flight requests during scale-down. The
+journal stores the kubectl context name. Coordinate external writers such as
+HPA or other controllers and retain the journal on durable storage accessible
+to retries.
