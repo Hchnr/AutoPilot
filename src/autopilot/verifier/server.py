@@ -3,6 +3,7 @@
 import os
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -10,6 +11,28 @@ import urllib.request
 from typing import IO
 
 from autopilot.verifier.plan_mapper import VerifyError
+
+
+def _darwin_wait_for_group_disappearance(proc: subprocess.Popen[bytes]) -> bool:
+    """Confirm group disappearance after Darwin reports EPERM for zombies."""
+    # Reap our direct child if it has exited. Descendants are reaped by their
+    # own parent or the OS; do not infer their state from an incomplete listing.
+    proc.poll()
+    deadline = time.monotonic() + 0.5
+    while True:
+        try:
+            os.killpg(proc.pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+        except OSError:
+            return False
+        else:
+            # A signalable group may still contain live processes.
+            return False
 
 
 class ServerHandle:
@@ -109,6 +132,11 @@ class ServerHandle:
             os.killpg(self._proc.pid, signum)
         except ProcessLookupError:
             pass
+        except PermissionError:
+            # Darwin can return EPERM when all group members are zombies.
+            # Ignore it only after the kernel confirms the group is gone.
+            if sys.platform != "darwin" or not _darwin_wait_for_group_disappearance(self._proc):
+                raise
 
     def stop(self) -> None:
         if self._proc is not None:
