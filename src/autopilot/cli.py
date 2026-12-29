@@ -65,6 +65,26 @@ def main(verbose: int):
     )
 
 
+@main.command("collect-llmd-routing")
+@click.option("--inventory", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--output", type=click.Path(dir_okay=False), help="Write JSONL snapshots to a file")
+def collect_llmd_routing_command(inventory, output):
+    """Collect read-only vLLM endpoint gauges from an explicit llm-d inventory."""
+    from autopilot.analysis.llmd import collect_llmd, load_inventory
+
+    try:
+        if output and Path(output).resolve() == Path(inventory).resolve():
+            raise ValueError("output must differ from the inventory")
+        records = collect_llmd(load_inventory(inventory))
+        text = "".join(record.model_dump_json() + "\n" for record in records)
+        if output:
+            Path(output).write_text(text, encoding="utf-8")
+        else:
+            click.echo(text, nl=False)
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
 @main.command("analyze-routing")
 @click.option("--snapshot", required=True, type=click.Path(exists=True, dir_okay=False))
 @click.option("--as-of", default=None, help="ISO 8601 evaluation time with timezone (default: now UTC)")
