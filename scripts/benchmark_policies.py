@@ -303,18 +303,18 @@ class AutoPilotPolicy:
         self._itl: list[tuple[float, float]] = []
         self._queue_samples: list[float] = []
         self._busy_samples: list[float] = []
-        self._ticks = 0
 
     def on_tick(self, view: ClusterView) -> int:
+        if view.t <= 0:
+            return self.desired  # No completed tick to count yet.
         self._elapsed += view.dt
         self._arrivals += view.arrivals
         self._ttft.extend(view.ttft_ms_this_tick)
         self._itl.extend(view.itl_samples_this_tick)
         self._queue_samples.append(float(view.waiting))
         self._busy_samples.append(view.busy_fraction)
-        self._ticks += 1
         boundary = (self.window_no + 1) * self.window_seconds
-        if view.t + view.dt + 1e-9 >= boundary and self._ticks > 0:
+        if view.t + 1e-9 >= boundary:
             self._flush_window()
         return self.desired
 

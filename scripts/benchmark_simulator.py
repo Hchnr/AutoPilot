@@ -6,10 +6,12 @@ policy against one shared workload trace and reports the same metrics.
 
 from __future__ import annotations
 
+import math
 import random
 import statistics
 import sys
 from collections import deque
+from dataclasses import asdict, replace
 from heapq import heappop, heappush
 from pathlib import Path
 from typing import Any
@@ -56,8 +58,8 @@ def _serve_interval(
     active: list[_Active],
     profile: CapacityProfile,
     pending_ttfts: list[tuple[float, float]],
+    pending_itls: list[tuple[float, float, float]],
     stats: _PolicyStats,
-    tick_itl: list[tuple[float, float]],
 ) -> float:
     """Admit arrived requests and advance the fleet until the next arrival."""
     duration = end - start
@@ -94,9 +96,14 @@ def _serve_interval(
         decoded = min(item.decode_left, decode_budget * profile.decode_tps)
         if item.decoding and decoded > 0.0:
             itl_ms = 1000.0 / (replica_share * profile.decode_tps) + profile.base_itl_ms
-            tick_itl.append((itl_ms, decoded))
+            decode_work = decoded / profile.decode_tps
+            delivered_at = (
+                start + (prefill_work + decode_work) / replica_share + profile.base_ttft_ms / 1000.0
+            )
+            heappush(pending_itls, (delivered_at, itl_ms, decoded))
+            stats.itl_samples.append((itl_ms, decoded))
             item.decode_left -= decoded
-            used_work += decoded / profile.decode_tps
+            used_work += decode_work
         if not item.decoding or item.decode_left > 1e-6:
             still_active.append(item)
     active[:] = still_active
@@ -114,6 +121,8 @@ def simulate(
     rng = random.Random(spec.seed)
     policy = POLICY_FACTORIES[policy_name](profile, spec)
     dt = spec.dt
+    if not math.isfinite(dt) or dt <= 0:
+        raise ValueError("simulation tick must be finite and positive")
     ready = 1
     starting: list[list[float]] = []  # [ready_time, count]
     waiting: deque[_Request] = deque()
@@ -122,6 +131,7 @@ def simulate(
     recent_ttfts: deque[tuple[float, float]] = deque()
     recent_arrivals: deque[tuple[float, int]] = deque()
     pending_ttfts: list[tuple[float, float]] = []
+    pending_itls: list[tuple[float, float, float]] = []
     last_arrivals = 0
     last_input = 0
     last_output = 0
@@ -216,24 +226,26 @@ def simulate(
 
         # 5. Process only work present in each interval, then enqueue the next
         # arrival. Finish the tick before publishing metrics to the controller.
-        tick_itl: list[tuple[float, float]] = []
         cursor = t
         used_work = 0.0
         for request in sorted(new_requests, key=lambda request: request.arrival):
             used_work += _serve_interval(
-                cursor, request.arrival, ready, waiting, active, profile, pending_ttfts, stats, tick_itl
+                cursor, request.arrival, ready, waiting, active, profile, pending_ttfts, pending_itls, stats
             )
             waiting.append(request)
             cursor = request.arrival
         used_work += _serve_interval(
-            cursor, tick_end, ready, waiting, active, profile, pending_ttfts, stats, tick_itl
+            cursor, tick_end, ready, waiting, active, profile, pending_ttfts, pending_itls, stats
         )
         tick_ttfts = []
         while pending_ttfts and pending_ttfts[0][0] <= tick_end:
             observed_at, value = heappop(pending_ttfts)
             recent_ttfts.append((observed_at, value))
             tick_ttfts.append(value)
-        stats.itl_samples.extend(tick_itl)
+        tick_itl = []
+        while pending_itls and pending_itls[0][0] <= tick_end:
+            _, itl_ms, tokens = heappop(pending_itls)
+            tick_itl.append((itl_ms, tokens))
         capacity_work = ready * (tick_end - t)
         tick_busy = min(1.0, used_work / capacity_work) if capacity_work > 0 else 0.0
 
@@ -415,7 +427,7 @@ def run_simulation(
     live_header: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     spec_meta = PRESETS[preset]
-    capacity_profile_name = overrides.pop("capacity_profile", None) or spec_meta[
+    capacity_profile_name = overrides.get("capacity_profile") or spec_meta[
         "capacity_profile"
     ]
     profile = (
@@ -425,16 +437,26 @@ def run_simulation(
     )
     base = {key: value for key, value in spec_meta.items() if key != "description"}
     base.pop("capacity_profile", None)
-    base.update({key: value for key, value in overrides.items() if value is not None})
+    base.update({
+        key: value for key, value in overrides.items()
+        if key != "capacity_profile" and value is not None
+    })
+    trace_spec = TraceSpec(**base)
+    trace = asdict(trace_spec)
+    trace.pop("seed")
     runs: list[dict[str, Any]] = []
     for seed in seeds:
-        spec = TraceSpec(seed=seed, **base)
+        spec = replace(trace_spec, seed=seed)
         for policy in policies:
             runs.append(simulate(policy, profile, spec))
     rows = aggregate_runs(runs)
     metadata = {
         "preset": preset,
-        "description": spec_meta["description"],
+        "description": (
+            f"{trace_spec.shape} workload, {trace_spec.duration:g} s, "
+            f"{trace_spec.qps_low:g}–{trace_spec.qps_high:g} RPS, "
+            f"{trace_spec.startup_delay:g} s cold start, 1–{trace_spec.max_replicas} replicas"
+        ),
         "capacity_profile": profile.name,
         "profile": {
             "prefill_tps": profile.prefill_tps,
@@ -443,7 +465,7 @@ def run_simulation(
             "base_ttft_ms": profile.base_ttft_ms,
             "base_itl_ms": profile.base_itl_ms,
         },
-        "trace": {**base, "seeds": seeds},
+        "trace": {**trace, "seeds": seeds},
         "policies": policies,
         "note": live_header
         or (

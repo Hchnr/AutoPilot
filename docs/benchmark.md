@@ -40,7 +40,7 @@ independently per seed. Every arm sees the same timed arrivals for a given
 seed. The controller observes the queue at tick boundaries, and the fluid
 model advances between arrivals within each tick. Requests join the FIFO
 queue at their arrival time. TTFT measurements become visible to the
-controller after the modeled first token.
+controller when the modeled tokens are delivered.
 
 The server is an **abstract fluid model**: each replica has a prefill token
 budget, a decode token budget and 32 slots; a request consumes prefill then
@@ -72,7 +72,7 @@ timing and policy outcomes are specific to that earlier model.
 | keda | 47.5 ± 7.3 | 44.5% ± 2.9% | 27611 ± 3140 | 16 ± 0 | 1.0 ± 0.0 | 268 ± 3 |
 | llm-d | 47.5 ± 7.3 | 43.9% ± 3.8% | 25471 ± 4504 | 16 ± 0 | 0.8 ± 0.4 | 274 ± 3 |
 | dynamo | 50.5 ± 7.3 | 45.1% ± 6.9% | 23405 ± 7146 | 16 ± 0 | 0.4 ± 0.5 | 267 ± 11 |
-| autopilot | 20.0 ± 7.3 | 22.1% ± 4.6% | 7742 ± 2028 | 16 ± 0 | 0.0 ± 0.0 | 306 ± 5 |
+| autopilot | 20.5 ± 7.3 | 22.5% ± 4.4% | 7972 ± 2052 | 16 ± 0 | 0.0 ± 0.0 | 305 ± 5 |
 
 ### `slow-ramp-30min`
 
@@ -81,7 +81,7 @@ timing and policy outcomes are specific to that earlier model.
 | keda | 124.4 ± 68.1 | 26.1% ± 2.0% | 9492 ± 1056 | 16 ± 0 | 9.8 ± 0.4 | 251 ± 9 |
 | llm-d | 34.4 ± 27.3 | 1.1% ± 0.4% | 792 ± 124 | 9 ± 1 | 3.8 ± 1.0 | 231 ± 4 |
 | dynamo | 41.2 ± 51.3 | 16.2% ± 3.9% | 8987 ± 2967 | 16 ± 0 | 14.8 ± 2.3 | 261 ± 9 |
-| autopilot | 0.0 ± 0.0 | 0.3% ± 0.3% | 309 ± 38 | 6 ± 0 | 4.6 ± 0.8 | 320 ± 5 |
+| autopilot | 0.0 ± 0.0 | 0.3% ± 0.4% | 300 ± 39 | 6 ± 0 | 4.6 ± 0.8 | 320 ± 4 |
 
 ### `local-m4-5min`
 
@@ -90,13 +90,13 @@ timing and policy outcomes are specific to that earlier model.
 | keda | 24.5 ± 6.0 | 29.2% ± 3.3% | 16832 ± 1663 | 94 ± 0 | 1.0 ± 0.0 | 2771 ± 82 |
 | llm-d | 18.9 ± 18.9 | 5.4% ± 4.9% | 1773 ± 697 | 48 ± 24 | 1.6 ± 1.2 | 3311 ± 329 |
 | dynamo | 8.6 ± 10.5 | 14.8% ± 9.7% | 6129 ± 3961 | 67 ± 27 | 3.2 ± 1.5 | 3140 ± 329 |
-| autopilot | 8.4 ± 10.3 | 3.0% ± 1.6% | 1440 ± 471 | 39 ± 14 | 0.2 ± 0.4 | 3548 ± 401 |
+| autopilot | 4.3 ± 8.6 | 2.4% ± 1.7% | 1252 ± 433 | 32 ± 10 | 0.2 ± 0.4 | 3390 ± 221 |
 
 ### Periodic trace with seasonal forecasting
 
 `periodic-40min` repeats 1 → 12 → 1 QPS over four 10-minute cycles. Enabling
 the forecast with `--autopilot-forecast-period-windows 40` lets AutoPilot use
-the last two cycles for pre-scaling. The first-peak time-to-capacity is 74 s
+the last two cycles for pre-scaling. The first-peak time-to-capacity is 74.5 s
 in both modes because the forecaster first needs two complete cycles.
 
 | policy | time→cap (s) | TTFT viol. % | p95 TTFT (ms) | p95 ITL (ms) | oscillations | replica-s / 1k req |
@@ -104,12 +104,12 @@ in both modes because the forecaster first needs two complete cycles.
 | keda | 80.5 ± 7.3 | 27.9% ± 1.3% | 24592 ± 1382 | 16 ± 0 | 7.6 ± 1.2 | 315 ± 13 |
 | llm-d | 74.5 ± 0.0 | 27.7% ± 0.7% | 24269 ± 678 | 16 ± 0 | 7.4 ± 0.8 | 354 ± 6 |
 | dynamo | 59.5 ± 0.0 | 21.0% ± 3.0% | 16276 ± 2198 | 16 ± 0 | 13.0 ± 1.3 | 339 ± 13 |
-| autopilot (forecast off) | 74.0 ± 0.0 | 27.0% ± 0.7% | 23864 ± 899 | 16 ± 0 | 7.0 ± 0.0 | 397 ± 3 |
-| autopilot (forecast on) | 74.0 ± 0.0 | 13.3% ± 0.5% | 19032 ± 702 | 16 ± 0 | 6.0 ± 0.0 | 389 ± 7 |
+| autopilot (forecast off) | 74.5 ± 0.0 | 27.0% ± 0.8% | 23933 ± 811 | 16 ± 0 | 6.2 ± 0.4 | 395 ± 3 |
+| autopilot (forecast on) | 74.5 ± 0.0 | 13.4% ± 0.5% | 19253 ± 708 | 16 ± 0 | 6.0 ± 0.0 | 386 ± 8 |
 
-The forecast lowers violations from 27.0% to 13.3% and reduces replica
-oscillations from 7.0 to 6.0. The mean capacity gap falls from 305 s
-to 154 s. The reference Dynamo arm reaches the first peak earlier and
+The forecast lowers violations from 27.0% to 13.4% and reduces replica
+oscillations from 6.2 to 6.0. The mean capacity gap falls from 307 s
+to 155 s. The reference Dynamo arm reaches the first peak earlier and
 reports a lower p95 TTFT. Forecasting still depends on usable capacity samples,
 a representative periodic history, and a cold-start hint or explicit horizon.
 
@@ -118,13 +118,13 @@ a representative periodic history, and a cold-start hint or explicit horizon.
 `--autopilot-cost-mode cost_saver` raises the averaged GPU headroom threshold
 from 70% to 75%. It lowers replica cost on the paper and slow-ramp workloads.
 On paper, it takes longer to reach peak capacity and increases violations.
-On the M4 workload it leaves this sample unchanged.
+On the M4 workload it reduces replica cost with similar latency.
 
 | preset | time→cap (s) | TTFT viol. % | p95 TTFT (ms) | p95 ITL (ms) | oscillations | replica-s / 1k req |
 |---|---|---|---|---|---|---|
-| `paper-5min` | 32.0 ± 7.3 | 32.2% ± 5.9% | 16307 ± 4161 | 16 ± 0 | 0.0 ± 0.0 | 294 ± 7 |
-| `slow-ramp-30min` | 0.0 ± 0.0 | 0.1% ± 0.1% | 332 ± 33 | 7 ± 0 | 3.8 ± 1.0 | 301 ± 3 |
-| `local-m4-5min` | 8.4 ± 10.3 | 3.0% ± 1.6% | 1440 ± 471 | 39 ± 14 | 0.2 ± 0.4 | 3548 ± 401 |
+| `paper-5min` | 29.5 ± 11.2 | 30.5% ± 7.8% | 15091 ± 5618 | 16 ± 0 | 0.0 ± 0.0 | 296 ± 11 |
+| `slow-ramp-30min` | 0.0 ± 0.0 | 0.1% ± 0.1% | 332 ± 28 | 7 ± 0 | 3.4 ± 1.5 | 301 ± 6 |
+| `local-m4-5min` | 4.3 ± 8.6 | 2.4% ± 1.7% | 1254 ± 432 | 32 ± 10 | 0.2 ± 0.4 | 3335 ± 299 |
 
 ## Results interpretation
 

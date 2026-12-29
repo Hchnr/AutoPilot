@@ -297,7 +297,7 @@ def test_every_policy_produces_finite_metrics(policy: str) -> None:
     assert result["seed"] == 0
 
 
-def test_simulated_service_cannot_precede_arrival(monkeypatch) -> None:
+def test_simulated_service_cannot_precede_arrival(monkeypatch: pytest.MonkeyPatch) -> None:
     views = []
 
     class ObserveQueue:
@@ -324,6 +324,54 @@ def test_simulated_service_cannot_precede_arrival(monkeypatch) -> None:
     assert result["metrics"]["requests"] == 1
     assert result["metrics"]["p95_ttft_ms"] == pytest.approx(60.0)
     assert result["metrics"]["p95_itl_ms"] == pytest.approx(9.0)
+
+
+def test_delayed_tokens_are_not_observed_before_delivery(monkeypatch: pytest.MonkeyPatch) -> None:
+    import benchmark_simulator
+
+    views = []
+    arrivals = iter([1])
+
+    class ObserveTokens:
+        def __init__(self, profile, spec):
+            pass
+
+        def on_tick(self, view):
+            views.append(view)
+            return 1
+
+    monkeypatch.setitem(bench.POLICY_FACTORIES, "keda", ObserveTokens)
+    monkeypatch.setattr(benchmark_simulator, "_poisson", lambda *_args: next(arrivals, 0))
+    profile = bench.CapacityProfile("delayed", 25600.0, 250.0, 32, 2000.0, 5.0)
+    spec = bench.TraceSpec(
+        duration=3.0, qps_low=2.0, qps_high=2.0,
+        input_tokens_min=256, input_tokens_max=256, output_tokens=8, seed=9,
+    )
+    result = bench.simulate("keda", profile, spec)
+    assert result["metrics"]["requests"] == 1
+    assert result["metrics"]["p95_ttft_ms"] == pytest.approx(2010.0)
+    observed_tokens = [view.t for view in views if view.itl_samples_this_tick]
+    observed_first_tokens = [view.t for view in views if view.ttft_ms_this_tick]
+    assert observed_first_tokens and observed_tokens
+    assert 2.0 <= observed_first_tokens[0] <= observed_tokens[0]
+
+
+def test_autopilot_closes_window_after_completed_ticks(monkeypatch: pytest.MonkeyPatch) -> None:
+    import benchmark_policies
+
+    closed_at = []
+    original = benchmark_policies.AutoPilotPolicy.on_tick
+
+    def record_closed_window(policy, view):
+        windows = len(policy.telemetry)
+        result = original(policy, view)
+        if len(policy.telemetry) > windows:
+            closed_at.append(view.t)
+        return result
+
+    monkeypatch.setattr(benchmark_policies.AutoPilotPolicy, "on_tick", record_closed_window)
+    bench.simulate("autopilot", bench.PAPER_GPU_PROFILE, _spec(duration=35.0))
+    assert closed_at[:2] == [15.0, 30.0]
 
 
 def test_simulation_is_deterministic_per_seed() -> None:
@@ -393,8 +441,8 @@ def test_autopilot_arm_scales_under_sustained_overload() -> None:
 def test_autopilot_arm_uses_predictive_and_proportional_steps_on_burst() -> None:
     # Paper burst with the 15s cadence: the first action comes from the
     # averaged-GPU headroom branch (3-window average >=70%, confidence 0.60)
-    # scaling 1->2; predictive scale-up during a mild breach then moves 2->3 (confidence 0.65); under severe overload, the
-    # severe-overload fast path fires immediately (confidence 0.80) for 3->4.
+    # scaling 1->2. A mild breach triggers predictive 2->3 (confidence 0.65).
+    # A later severe overload triggers the fast path for 3->4 (confidence 0.80).
     result = bench.simulate(
         "autopilot", bench.PAPER_GPU_PROFILE, bench.TraceSpec(seed=3)
     )
@@ -419,7 +467,7 @@ def test_autopilot_arm_uses_predictive_and_proportional_steps_on_burst() -> None
     ]
     assert [(a["from"], a["to"]) for a in fast_path[:1]] == [(3, 4)]
     assert all(a["confidence"] == 0.8 for a in fast_path)
-    assert result["metrics"]["time_to_capacity_s"] == 26.0
+    assert result["metrics"]["time_to_capacity_s"] == 26.5
 
 
 def test_autopilot_arm_does_not_act_within_first_window() -> None:
@@ -698,6 +746,8 @@ def test_cli_simulate_and_analyze_write_reports(
     assert [row["policy"] for row in payload["aggregate"]] == ["keda", "autopilot"]
     assert payload["metadata"]["trace"]["seeds"] == [0]
     assert payload["metadata"]["elapsed_s"] >= 0.0
+    assert "40 s" in payload["metadata"]["description"]
+    assert payload["metadata"]["trace"]["dt"] == 0.5
     assert "Autoscaler benchmark — paper-5min" in (out / "report.md").read_text()
 
     live_dir = tmp_path / "live"
@@ -736,6 +786,23 @@ def test_cli_simulate_and_analyze_write_reports(
     )
     assert "Live-cluster results" in (out_live / "report.md").read_text()
     assert "Autoscaler benchmark" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--duration", "-1"],
+        ["--duration", "inf"],
+        ["--qps-low", "nan"],
+        ["--startup-delay", "-1"],
+        ["--max-replicas", "0"],
+        ["--seeds", "0,0"],
+    ],
+)
+def test_cli_rejects_invalid_simulation_parameters(arguments) -> None:
+    with pytest.raises(SystemExit) as exc:
+        bench.main(["simulate", *arguments])
+    assert exc.value.code == 2
 
 
 def test_cli_rejects_unknown_policy() -> None:
