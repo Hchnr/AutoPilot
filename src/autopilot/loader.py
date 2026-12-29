@@ -283,9 +283,6 @@ def load_yaml(path: str | Path) -> dict:
     path = Path(path)
     try:
         text = path.read_text(encoding="utf-8-sig")
-        node = yaml.compose(text)
-    except yaml.YAMLError as e:
-        raise InputLoadError(f"failed to parse YAML: {path}: {e}") from e
     except UnicodeDecodeError as e:
         # Non-UTF-8 content (e.g. GBK-encoded, binary garbage) raises
         # UnicodeDecodeError at read time; it is neither OSError nor
@@ -296,6 +293,14 @@ def load_yaml(path: str | Path) -> dict:
         ) from e
     except OSError as e:
         raise InputLoadError(f"cannot read file: {path}: {e}") from e
+    return _parse_yaml(text, path)
+
+
+def _parse_yaml(text: str, path: Path) -> dict:
+    try:
+        node = yaml.compose(text)
+    except yaml.YAMLError as e:
+        raise InputLoadError(f"failed to parse YAML: {path}: {e}") from e
     if node is None or node.tag == "tag:yaml.org,2002:null":
         raise InputLoadError(f"file is empty or content is null: {path}")
     if not isinstance(node, yaml.MappingNode):
@@ -486,7 +491,30 @@ def load_deployment_plan(path: str | Path) -> DeploymentPlan:
     time by ``DeploymentPlan(extra="forbid")``, preventing the operator from
     believing the config changed while it actually fell back to defaults.
     """
-    data = load_yaml(path)
-    data.pop("slo_snapshot", None)
-    data.pop("slo_assumed_constraints", None)
-    return _validate_model(DeploymentPlan, data, path, "deployment plan")
+    return validate_deployment_plan(load_yaml(path), path)
+
+
+def validate_deployment_plan(data: dict, path: str | Path) -> DeploymentPlan:
+    """Validate the deployment model without modifying the on-disk mapping."""
+    model_data = data.copy()
+    model_data.pop("slo_snapshot", None)
+    model_data.pop("slo_assumed_constraints", None)
+    return _validate_model(DeploymentPlan, model_data, path, "deployment plan")
+
+
+def load_deployment_plan_document(
+    path: str | Path,
+) -> tuple[DeploymentPlan, dict, bytes]:
+    """Read and validate one exact plan revision, including artifact metadata."""
+    path = Path(path)
+    try:
+        content = path.read_bytes()
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError as e:
+        raise InputLoadError(
+            f"file is not valid UTF-8: {path}: {e}{_encoding_hint(path)}"
+        ) from e
+    except OSError as e:
+        raise InputLoadError(f"cannot read file: {path}: {e}") from e
+    data = _parse_yaml(text, path)
+    return validate_deployment_plan(data, path), data, content

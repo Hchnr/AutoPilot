@@ -534,9 +534,8 @@ def reconcile(
     "--canary-steps",
     default=1,
     type=click.IntRange(min=1),
-    help="Staged (canary) rollout: write the replica change in N validated "
-    "stages instead of one jump; non-replica actions land in the final "
-    "stage. Rollback always restores the pre-apply backup.",
+    help="Write replica changes in N validated plan-file stages. "
+    "Other changes land in the final stage.",
 )
 def apply(plan_path, actions_path, output, dry_run, canary_steps):
     """Write reconcile's suggested actions back into deployment_plan.yaml (with backup and rollback log)."""

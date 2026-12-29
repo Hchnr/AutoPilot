@@ -1,10 +1,16 @@
 """executor: apply / rollback executor regression tests."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier
 
 import pytest
 import yaml
 
+from autopilot.loader import load_deployment_plan
+from autopilot.orchestrator import plan_workflow, reconcile_workflow
+from autopilot.reconciler import executor
 from autopilot.reconciler.executor import (
     ApplyError,
     apply_actions,
@@ -260,7 +266,7 @@ def test_canary_intermediate_stage_is_validated_and_written(tmp_path, capsys):
     assert yaml.safe_load(plan.read_text(encoding="utf-8"))["replicas"] == 3
 
 
-def test_canary_non_replica_actions_land_only_in_final_stage(tmp_path):
+def test_canary_non_replica_actions_land_only_in_final_stage(tmp_path, monkeypatch):
     """dtype/pool/TP changes have no meaningful halfway state: they must be
     absent from intermediate stages and present in the final one."""
     plan = _write_plan(tmp_path / "deployment_plan.yaml", replicas=1)
@@ -279,11 +285,25 @@ def test_canary_non_replica_actions_land_only_in_final_stage(tmp_path):
     )
     actions = _write_actions(tmp_path / "actions.json", records)
     out = tmp_path / "apply_out"
-    apply_actions(plan, actions, out, canary_steps=2)
+    writes = []
+    real_write = executor._atomic_write
 
-    final = yaml.safe_load(plan.read_text(encoding="utf-8"))
-    assert final["replicas"] == 4
-    assert final["kv_cache_dtype"] == "fp8"
+    def record_plan_write(path, content):
+        real_write(path, content)
+        if path == plan.resolve():
+            written = yaml.safe_load(path.read_bytes())
+            writes.append((written["replicas"], written["kv_cache_dtype"]))
+
+    monkeypatch.setattr(executor, "_atomic_write", record_plan_write)
+    apply_actions(plan, actions, out, canary_steps=3)
+
+    assert writes == [(2, "auto"), (3, "auto"), (4, "fp8")]
+    stages = json.loads((out / "apply_log.json").read_bytes())["stages"]
+    assert [stage["stage"] for stage in stages] == [1, 2, 3]
+    assert [[action["field"] for action in stage["actions"]] for stage in stages] == [
+        ["replicas"], ["replicas"], ["replicas", "kv_cache_dtype"]
+    ]
+    assert [stage["actions"][0]["from_value"] for stage in stages] == [1, 2, 3]
 
 
 def test_canary_dry_run_prints_stages_and_writes_nothing(tmp_path, capsys):
@@ -415,3 +435,203 @@ class TestRollbackFailureModes:
         )
         with pytest.raises(ApplyError, match="backup file missing"):
             rollback(tmp_path)
+
+
+def test_apply_preserves_plan_metadata_through_reconcile(tmp_path):
+    scenario = Path(__file__).resolve().parent.parent / "examples" / "scenario_1_customer_service"
+    slo = yaml.safe_load((scenario / "slo.yaml").read_bytes())
+    slo["constraints"].pop("p95_itl_ms")
+    slo_path = tmp_path / "slo.yaml"
+    slo_path.write_text(yaml.safe_dump(slo), encoding="utf-8")
+    plan_out = tmp_path / "plan"
+    plan_workflow(
+        model_path=str(scenario / "model.yaml"),
+        cluster_path=str(scenario / "cluster.yaml"),
+        backends_path=str(scenario / "backends.yaml"),
+        traffic_path=str(scenario / "traffic.jsonl"),
+        profiles_path=str(scenario / "runtime_profiles.yaml"),
+        slo_path=str(slo_path),
+        output_dir=str(plan_out),
+    )
+    plan = plan_out / "deployment_plan.yaml"
+    with plan.open("a", encoding="utf-8") as handle:
+        handle.write("startup_delay_seconds: 600\n")
+    before = plan.read_bytes()
+    first = reconcile_workflow(
+        plan_path=str(plan),
+        telemetry_path=str(scenario / "telemetry.jsonl"),
+        output_dir=str(tmp_path / "first"),
+    )
+    assert first.actions[0].action == "scale_replicas"
+    actions = tmp_path / "first" / "actions.json"
+
+    # Editing an unchanged action field's surrounding metadata still invalidates
+    # the recommendation. Older artifacts are checked by their from_value.
+    plan.write_bytes(before + b"# newer operator note\n")
+    with pytest.raises(ApplyError, match="plan revision has changed"):
+        apply_actions(plan, actions, tmp_path / "apply_out")
+    plan.write_bytes(before)
+    apply_actions(plan, actions, tmp_path / "apply_out")
+
+    updated = yaml.safe_load(plan.read_bytes())
+    original = yaml.safe_load(before)
+    assert updated == original | {"replicas": first.actions[0].to_value}
+    assert updated["slo_snapshot"]["constraints"]["maximum_gpu_count"] == 8
+    assert updated["slo_assumed_constraints"] == ["p95_itl_ms"]
+    override_path = tmp_path / "override.yaml"
+    override_path.write_text("objective: {}\nconstraints: {p95_ttft_ms: 1000}\n", encoding="utf-8")
+    second = reconcile_workflow(
+        plan_path=str(plan),
+        telemetry_path=str(scenario / "telemetry.jsonl"),
+        slo_path=str(override_path),
+        output_dir=str(tmp_path / "second"),
+        forecast_period_windows=3,
+    )
+    sources = second.analysis_summary["slo_threshold_sources"]
+    assert sources["p95_ttft_ms"] == "explicit"
+    assert sources["p95_itl_ms"] == "snapshot_assumed"
+    assert sources["maximum_gpu_count"] == "snapshot"
+    forecast = second.analysis_summary["forecast_sizing"]
+    assert forecast["horizon_source"] == "startup_delay"
+    assert forecast["horizon_windows"] == 3
+
+
+def test_legacy_stale_action_does_not_modify_the_plan(tmp_path):
+    plan = _write_plan(tmp_path / "deployment_plan.yaml", replicas=3)
+    actions = _write_actions(tmp_path / "actions.json", _scale_actions(frm=1, to=2))
+    before = plan.read_bytes()
+    out = tmp_path / "apply_out"
+    with pytest.raises(ApplyError, match="stale action for 'replicas'"):
+        apply_actions(plan, actions, out)
+    assert plan.read_bytes() == before
+    assert not out.exists()
+
+
+def test_concurrent_apply_cannot_both_use_the_same_base(tmp_path, monkeypatch):
+    plan = _write_plan(tmp_path / "deployment_plan.yaml")
+    actions = _write_actions(tmp_path / "actions.json", _scale_actions(frm=1, to=4))
+    prepare_stages = executor._prepare_stages
+    prepared = Barrier(2, timeout=10)
+
+    def prepare_together(*args):
+        stages = prepare_stages(*args)
+        prepared.wait()
+        return stages
+
+    def apply_once(out):
+        try:
+            apply_actions(plan, actions, out)
+        except ApplyError as exc:
+            return str(exc)
+        return "applied"
+
+    monkeypatch.setattr(executor, "_prepare_stages", prepare_together)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(apply_once, [tmp_path / "out1", tmp_path / "out2"]))
+    assert sorted(results) == ["applied", "plan changed before apply; run reconcile again"]
+    assert load_deployment_plan(plan).replicas == 4
+
+
+def test_rollback_preserves_raw_bytes_and_rejects_newer_edits(tmp_path):
+    plan = _write_plan(tmp_path / "deployment_plan.yaml")
+    before = b"\xef\xbb\xbf# original comment\r\n" + plan.read_bytes().replace(b"\n", b"\r\n")
+    plan.write_bytes(before)
+    actions = _write_actions(tmp_path / "actions.json", _scale_actions())
+    out = tmp_path / "apply_out"
+    apply_actions(plan, actions, out)
+    assert (out / "plan_before_apply.yaml").read_bytes() == before
+
+    applied = plan.read_bytes()
+    newer = applied + b"# subsequent edit\n"
+    plan.write_bytes(newer)
+    with pytest.raises(ApplyError, match="plan has changed since apply"):
+        rollback(out)
+    assert plan.read_bytes() == newer
+
+    plan.write_bytes(applied)
+    rollback(out)
+    assert plan.read_bytes() == before
+
+
+def test_unwritable_log_prevents_plan_modification(tmp_path):
+    plan = _write_plan(tmp_path / "deployment_plan.yaml")
+    before = plan.read_bytes()
+    actions = _write_actions(tmp_path / "actions.json", _scale_actions())
+    out = tmp_path / "apply_out"
+    (out / "apply_log.json").mkdir(parents=True)
+    with pytest.raises(ApplyError, match="could not apply changes"):
+        apply_actions(plan, actions, out)
+    assert plan.read_bytes() == before
+
+
+def test_canary_is_recoverable_when_a_stage_could_not_be_committed(tmp_path, monkeypatch):
+    plan = _write_plan(tmp_path / "deployment_plan.yaml")
+    before = plan.read_bytes()
+    actions = _write_actions(tmp_path / "actions.json", _scale_actions())
+    out = tmp_path / "apply_out"
+    real_save_log = executor._save_log
+
+    def interrupt_after_first_stage(path, log):
+        if log["status"] == "applying" and log["stages"]:
+            raise OSError("simulated audit-log write failure")
+        real_save_log(path, log)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(executor, "_save_log", interrupt_after_first_stage)
+        with pytest.raises(ApplyError, match="simulated audit-log write failure"):
+            apply_actions(plan, actions, out, canary_steps=3)
+    assert load_deployment_plan(plan).replicas == 2
+    log = json.loads((out / "apply_log.json").read_bytes())
+    assert log["pending_stage"]["stage"] == 1
+    rollback(out)
+    log = json.loads((out / "apply_log.json").read_bytes())
+    assert log["status"] == "rolled_back"
+    assert log["interrupted_stage"]["observed_applied"] is True
+    assert plan.read_bytes() == before
+
+
+def test_rollback_can_resume_after_its_final_log_write_fails(tmp_path, monkeypatch):
+    plan = _write_plan(tmp_path / "deployment_plan.yaml")
+    before = plan.read_bytes()
+    actions = _write_actions(tmp_path / "actions.json", _scale_actions())
+    out = tmp_path / "apply_out"
+    apply_actions(plan, actions, out)
+    real_save_log = executor._save_log
+
+    def interrupt_before_final_log(path, log):
+        if log["status"] == "rolled_back":
+            raise OSError("simulated final log write failure")
+        real_save_log(path, log)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(executor, "_save_log", interrupt_before_final_log)
+        with pytest.raises(ApplyError, match="simulated final log write failure"):
+            rollback(out)
+    assert plan.read_bytes() == before
+    assert rollback(out) == plan.resolve()
+    assert json.loads((out / "apply_log.json").read_bytes())["status"] == "rolled_back"
+
+
+def test_rollback_supports_existing_apply_logs(tmp_path):
+    plan = _write_plan(tmp_path / "deployment_plan.yaml")
+    before = plan.read_bytes()
+    out = tmp_path / "old_apply"
+    out.mkdir()
+    backup = out / "plan_before_apply.yaml"
+    backup.write_bytes(before)
+    action = _scale_actions()[0]
+    staged = load_deployment_plan(plan).model_dump() | {"replicas": action["to_value"]}
+    plan.write_text(yaml.dump(staged, default_flow_style=False, allow_unicode=True), encoding="utf-8")
+    (out / "apply_log.json").write_text(
+        json.dumps(
+            {
+                "plan_path": str(plan),
+                "backup_file": backup.name,
+                "actions": [action],
+                "rolled_back": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    rollback(out)
+    assert plan.read_bytes() == before

@@ -59,10 +59,13 @@ def _prepare_output_dir(output_dir: str | Path) -> Path:
 
 def _load_plan_slo_snapshot(plan_path: str):
     """Read slo_snapshot from deployment_plan.yaml (if present)."""
+    with open(plan_path, encoding="utf-8-sig") as f:
+        return _parse_plan_slo_snapshot(yaml.safe_load(f) or {})
+
+
+def _parse_plan_slo_snapshot(data: dict):
     from autopilot.models import SloConfig
 
-    with open(plan_path, encoding="utf-8-sig") as f:
-        data = yaml.safe_load(f) or {}
     snapshot = data.get("slo_snapshot")
     if not snapshot:
         return None
@@ -84,7 +87,10 @@ def _load_plan_assumed_constraints(plan_path: str) -> set[str]:
     threshold in the snapshot is taken as user-declared).
     """
     with open(plan_path, encoding="utf-8-sig") as f:
-        data = yaml.safe_load(f) or {}
+        return _parse_plan_assumed_constraints(yaml.safe_load(f) or {})
+
+
+def _parse_plan_assumed_constraints(data: dict) -> set[str]:
     assumed = data.get("slo_assumed_constraints")
     if not isinstance(assumed, list):
         return set()
