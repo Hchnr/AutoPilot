@@ -32,6 +32,7 @@ where = ["src"]
 testpaths = ["tests"]
 markers = [
     "vllm_integration: requires a real vLLM server (set AUTOPILOT_VLLM_BINARY/AUTOPILOT_VLLM_MODEL)",
+    "sglang_integration: requires a real SGLang server (set AUTOPILOT_SGLANG_PYTHON/AUTOPILOT_SGLANG_MODEL)",
 ]
 
 [tool.ruff]
