@@ -33,6 +33,13 @@ To scrape the metrics with Prometheus, publish `metrics.txt` as a `.prom` file i
 
 Use the same output directory across cycles to preserve cooldown history. Cooldown is measured by telemetry window index. Rerunning against the same snapshot after an action was proposed can yield “signals detected, but within cooldown.” To replay the first recommendation for an experiment, use a fresh output directory. If the history is unreadable, reconcile warns in the terminal and decision log that cooldown is skipped for that cycle and previous actions may repeat.
 
+### Collect production telemetry
+
+Use `autopilot collect-prometheus` to turn configured Prometheus queries into
+quality-checked telemetry JSONL for `reconcile`. The
+[Prometheus guide](prometheus-telemetry.md) covers required measurements,
+freshness checks, histogram aggregation and replay windows.
+
 ## Apply and Rollback
 
 Inspect `actions.json` and `decision_log.md` before applying a recommendation. Preview the changes without writing files.
