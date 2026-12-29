@@ -2,8 +2,9 @@
 
 import json
 import logging
+from hashlib import sha256
 
-from autopilot.loader import load_deployment_plan, load_slo, load_telemetry
+from autopilot.loader import load_deployment_plan_document, load_slo, load_telemetry
 from autopilot.models import ReconcileResult
 from autopilot.models.slo import (
     DEFAULT_P95_ITL_MS,
@@ -33,8 +34,8 @@ from autopilot.reporter.metrics_exporter import generate_metrics
 from autopilot.reporter.reconcile_reporter import generate_reconcile_report
 from autopilot.workflows.common import (
     _atomic_write_text,
-    _load_plan_assumed_constraints,
-    _load_plan_slo_snapshot,
+    _parse_plan_assumed_constraints,
+    _parse_plan_slo_snapshot,
     _prepare_output_dir,
 )
 
@@ -104,12 +105,12 @@ def reconcile_workflow(
         default=FORECAST_DAMPING_FACTOR,
     )
     # 1. Load inputs
-    current_plan = load_deployment_plan(plan_path)
+    current_plan, plan_data, plan_bytes = load_deployment_plan_document(plan_path)
     telemetry = load_telemetry(telemetry_path)
     telemetry, duplicate_windows = dedupe_same_window(telemetry, window_seconds)
 
     constraints, slo_source, threshold_sources = _resolve_slo_constraints(
-        plan_path, slo_path
+        plan_data, slo_path
     )
     # 2. Analyze telemetry
     analysis = analyze_telemetry(telemetry, window_seconds)
@@ -187,12 +188,13 @@ def reconcile_workflow(
     )
 
     _write_reconcile_artifacts(
-        output, result, actions, analysis, current_plan, telemetry, current_window, window_seconds
+        output, result, actions, analysis, current_plan, telemetry, current_window,
+        window_seconds, sha256(plan_bytes).hexdigest(),
     )
     return result
 
 
-def _resolve_slo_constraints(plan_path: str, slo_path: str | None):
+def _resolve_slo_constraints(plan_data: dict, slo_path: str | None):
     # SLO thresholds: explicit file > plan snapshot > built-in defaults,
     # merged **field by field**. An earlier implementation replaced wholesale
     # whenever --slo was given: a file writing only ``p95_ttft_ms`` would
@@ -201,7 +203,7 @@ def _resolve_slo_constraints(plan_path: str, slo_path: str | None):
     # could, due to a partial override that only changed TTFT, judge a real ITL
     # violation as "acceptable", with artifacts writing only "source: explicit
     # --slo file", leaving no way to see that ITL was an assumed value.
-    snapshot = _load_plan_slo_snapshot(plan_path)
+    snapshot = _parse_plan_slo_snapshot(plan_data)
     # Which thresholds in the snapshot were "not written in slo.yaml, took the
     # built-in default": they were merely carried over verbatim by the
     # snapshot, not user-declared targets. Old plan artifacts lack this key ->
@@ -211,7 +213,7 @@ def _resolve_slo_constraints(plan_path: str, slo_path: str | None):
     # snapshot"; attributing the leftover slo_assumed_constraints to the
     # snapshot would then emit a false "inherited from plan snapshot" provenance.
     assumed_in_snapshot = (
-        _load_plan_assumed_constraints(plan_path) if snapshot is not None else set()
+        _parse_plan_assumed_constraints(plan_data) if snapshot is not None else set()
     )
     inherited_from = "snapshot" if snapshot is not None else "default"
     constraints: SloConstraints | None = snapshot.constraints if snapshot else None
@@ -350,10 +352,11 @@ def _record_blocked_and_error_flags(analysis: dict, actions, safeguard) -> None:
 
 
 def _write_reconcile_artifacts(
-    output, result, actions, analysis: dict, current_plan, telemetry, current_window, window_seconds
+    output, result, actions, analysis: dict, current_plan, telemetry, current_window,
+    window_seconds, plan_revision: str,
 ) -> None:
-    # 5. Output
-    actions_data = [a.model_dump() for a in actions]
+    # 5. Output. Bind actions to the exact YAML used for the decision.
+    actions_data = [dict(a.model_dump(), plan_revision=plan_revision) for a in actions]
     _atomic_write_text(
         output / "actions.json",
         json.dumps(actions_data, indent=2, ensure_ascii=False),

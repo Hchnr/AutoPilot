@@ -228,3 +228,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Stable advisory locks for apply and rollback
+.*.autopilot.lock
