@@ -946,7 +946,8 @@ def forecast_backtest_command(telemetry_path, period_windows, window_seconds, ho
 @click.option("--journal", "journal_path", required=True, type=click.Path(dir_okay=False))
 @click.option("--context")
 @click.option("--timeout-seconds", type=click.FloatRange(min=0), default=0.0, show_default=True)
-def kubernetes_apply(plan_path, actions_path, deployment, namespace, journal_path, context, timeout_seconds):
+@click.option("--steps", type=click.IntRange(1, 1000), default=1, show_default=True)
+def kubernetes_apply(plan_path, actions_path, deployment, namespace, journal_path, context, timeout_seconds, steps):
     """Apply one replica action to a Deployment using a recoverable journal."""
     import json
 
@@ -955,7 +956,7 @@ def kubernetes_apply(plan_path, actions_path, deployment, namespace, journal_pat
     try:
         result = apply_scale(
             plan_path, actions_path, name=deployment, namespace=namespace,
-            journal_path=journal_path, context=context, timeout_seconds=timeout_seconds,
+            journal_path=journal_path, context=context, timeout_seconds=timeout_seconds, steps=steps,
         )
     except (KubernetesError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc

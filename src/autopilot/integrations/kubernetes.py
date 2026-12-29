@@ -313,12 +313,20 @@ def apply_scale(
     plan_path: str | Path, actions_path: str | Path, *,
     name: str, namespace: str, journal_path: str | Path,
     context: str | None = None, binary: str = "kubectl", timeout_seconds: float = 0,
+    steps: int = 1,
 ) -> dict:
     """Apply one scale action with a durable journal and Kubernetes CAS.
 
     Reusing a journal resumes the original operation. A response timeout after
     a successful patch is resolved by the operation annotation on the object.
     """
+    if steps != 1:
+        from autopilot.integrations.kubernetes_rollout import apply_staged
+
+        return apply_staged(plan_path, actions_path, name=name, namespace=namespace,
+                            journal_path=journal_path, steps=steps, context=context,
+                            binary=binary, timeout_seconds=timeout_seconds)
+
     import math
     import time
     from uuid import uuid4
@@ -340,6 +348,8 @@ def apply_scale(
             deployment = read_deployment(name, namespace, context=context, binary=binary)
             if journal_path.exists():
                 journal = _load_journal(journal_path)
+                if journal.get("operation_kind") == "staged":
+                    raise KubernetesError("staged journal requires the original --steps value")
                 if (
                     journal.get("plan_revision") != revision
                     or journal.get("action_revision") != action_revision
@@ -445,9 +455,15 @@ def rollback_scale(
     if not math.isfinite(timeout_seconds) or timeout_seconds < 0:
         raise KubernetesError("timeout_seconds must be finite and non-negative")
     journal_path = Path(journal_path).resolve()
+    if _load_journal(journal_path).get("operation_kind") == "staged":
+        from autopilot.integrations.kubernetes_rollout import rollback_staged
+
+        return rollback_staged(journal_path, binary=binary, timeout_seconds=timeout_seconds)
     try:
         with _locked(journal_path):
             journal = _load_journal(journal_path)
+            if journal.get("operation_kind") == "staged":
+                raise KubernetesError("journal changed; retry rollback")
             name, namespace, context = journal["deployment"], journal["namespace"], journal["context"]
             deployment = read_deployment(name, namespace, context=context, binary=binary)
             replicas, generation, version, observed, ready, available, updated = _observed(journal, deployment)
