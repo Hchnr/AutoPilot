@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from autopilot.models.plan import DeploymentPlan
+from autopilot.models.slo import SloConfig
 from autopilot.verifier.bench import (
     BenchError,
     BenchResult,
@@ -33,10 +34,10 @@ from autopilot.verifier.plan_mapper import (
     map_plan,
 )
 from autopilot.verifier.server import ServerHandle, ServerPool
-from autopilot.verifier.verify import run_verification
+from autopilot.verifier.verify import _verdict, run_verification
 
 FAKE_SERVER = '''#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 args = sys.argv[1:]
@@ -88,13 +89,23 @@ class H(BaseHTTPRequestHandler):
             self.send_response(500); self.end_headers()
             self.wfile.write(b"boom")
             return
+        if mode == "slow_headers":
+            time.sleep(0.2)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for i in range(3):
+        tokens = {"empty": 0, "single": 1, "truncated": 1, "malformed": 1}.get(mode, 3)
+        for i in range(tokens):
             data = json.dumps({"choices": [{"delta": {"content": "tok%d" % i}}]})
             self.wfile.write(("data: " + data + "\\n\\n").encode())
             self.wfile.flush()
+        if mode == "truncated":
+            return
+        if mode == "malformed":
+            self.wfile.write(b'data: {"choices": [null]}\\n\\n')
+        else:
+            self.wfile.write(b'data:{"choices":[{"delta":{"content":null}}]}\\n\\n')
+            self.wfile.write(b'data: {"choices":[],"usage":{"completion_tokens":3}}\\n\\n')
         self.wfile.write(b"data: [DONE]\\n\\n")
         self.wfile.flush()
 
@@ -394,11 +405,55 @@ class TestBench:
 
     def test_summarize_empty_and_single(self):
         empty = summarize(BenchResult(samples=[], wall_seconds=0.0))
-        assert empty["requests"] == 0 and empty["p95_ttft_ms"] == 0.0
+        assert empty["requests"] == 0 and empty["p95_ttft_ms"] is None
+        assert empty["p95_itl_ms"] is None
         one = summarize(
             BenchResult(samples=[RequestSample(ttft_ms=10.0, itl_ms=[2.0], output_tokens=2)], wall_seconds=1.0)
         )
         assert one["p50_ttft_ms"] == 10.0 and one["p50_itl_ms"] == 2.0
+
+    def test_slo_is_compared_against_unrounded_latency(self):
+        slo = SloConfig.model_validate(
+            {"objective": {}, "constraints": {"p95_ttft_ms": 100, "p95_itl_ms": 10}}
+        )
+        result = BenchResult(
+            samples=[RequestSample(ttft_ms=100.001, itl_ms=[5.0], output_tokens=2)],
+            wall_seconds=1.0,
+        )
+        verdict, notes = _verdict(summarize(result), slo)
+        assert verdict == "FAIL"
+        assert "100.001ms exceeds the SLO's 100ms" in notes[0]
+
+    @pytest.mark.parametrize(
+        ("mode", "error"),
+        [
+            ("empty", "without text content"),
+            ("truncated", "before [DONE]"),
+            ("malformed", "expected a streaming delta object"),
+        ],
+    )
+    def test_invalid_streams_produce_no_successful_samples(
+        self, fake_binary, monkeypatch, mode, error
+    ):
+        monkeypatch.setenv("FAKE_LLAMA_MODE", mode)
+        server = ServerHandle(str(fake_binary), ["--port", "18923"], ready_timeout=10)
+        server.start()
+        try:
+            server.wait_ready()
+            result = run_benchmark(
+                server.base_url, prompt="hi", max_tokens=4, requests=1, concurrency=1
+            )
+        finally:
+            server.stop()
+
+        (sample,) = result.samples
+        assert sample.error and error in sample.error
+        assert sample.output_tokens == 0
+        assert sample.ttft_ms is None and sample.itl_ms == []
+        assert result.error_count == 1
+        summary = summarize(result)
+        assert summary["p95_ttft_ms"] is None and summary["p95_itl_ms"] is None
+        assert _verdict(summary, None)[0] == "FAIL"
 
     def test_run_benchmark_spreads_requests_across_replica_urls(self, fake_binary):
         port = 18914
@@ -715,7 +770,7 @@ slo_snapshot:
         assert "Verdict: **FAIL**" in report
         assert "exceeds the SLO" in report
 
-    def test_no_slo_reports_defaults_note(self, tmp_path, fake_binary):
+    def test_no_slo_reports_measurement_only(self, tmp_path, fake_binary):
         plan, _ = self._expected(tmp_path)
         out = tmp_path / "out"
         passed, report = run_verification(
@@ -734,6 +789,52 @@ slo_snapshot:
         )
         assert passed is True
         assert "no SLO supplied" in report
+        assert "Verdict: **MEASURED**" in report
+
+    @pytest.mark.parametrize(
+        ("mode", "verdict", "note"),
+        [
+            ("slow_headers", "FAIL", "exceeds the SLO's 100ms"),
+            ("single", "INCONCLUSIVE", "p95 ITL unavailable"),
+            ("empty", "FAIL", "1/1 requests errored"),
+        ],
+    )
+    def test_latency_verdict_handles_delayed_headers_and_missing_text(
+        self, tmp_path, fake_binary, monkeypatch, mode, verdict, note
+    ):
+        monkeypatch.setenv("FAKE_LLAMA_MODE", mode)
+        ttft_limit = 100 if mode == "slow_headers" else 60000
+        plan, slo = self._expected(
+            tmp_path,
+            "objective: {}\n"
+            f"constraints: {{p95_ttft_ms: {ttft_limit}, p95_itl_ms: 60000}}\n",
+        )
+        out = tmp_path / "out"
+        passed, report = run_verification(
+            plan,
+            tmp_path / "m.gguf",
+            binary=str(fake_binary),
+            port=18924,
+            ngl=0,
+            requests=1,
+            concurrency=1,
+            max_tokens=3,
+            prompt="hi",
+            output_dir=out,
+            slo_path=slo,
+            ready_timeout=10,
+        )
+        assert not passed
+        assert f"Verdict: **{verdict}**" in report
+        assert note in report
+        metrics = json.loads((out / "verify_metrics.json").read_text(encoding="utf-8"))
+        assert metrics["verdict"] == verdict
+        summary = metrics["summary"]
+        if mode == "slow_headers":
+            assert summary["p95_ttft_ms"] >= 180.0
+        else:
+            assert summary["p95_itl_ms"] is None
+            assert "p50 / p95 ITL: n/a / n/a" in report
 
     def test_unsupported_plan_rejected_before_launch(self, tmp_path):
         plan = tmp_path / "plan.yaml"
