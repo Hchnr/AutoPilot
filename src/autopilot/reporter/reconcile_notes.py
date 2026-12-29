@@ -291,24 +291,15 @@ def _note_low_util_kv_blocked(analysis: dict, has_actions: bool) -> list[str]:
     notes: list[str] = []
     blocked = analysis.get("low_util_blocked_by_kv")
     if blocked:
-        # Cost and capacity signals conflict: scale-down would amplify the
-        # single-replica KV usage by replicas/(replicas-1) (2→1 doubles it).
-        # The old implementation wrote both sides, advising 2→1 while warning
-        # KV 92% needs manual scaling — executing it turns "about to OOM" into
-        # "OOM now".
+        replicas = blocked.get("replicas", 0)
         if blocked.get("projected_kv") is None:
-            # Single replica with scale-to-zero declared (minimum_replicas=0):
-            # no amplification projection exists; the only step left would
-            # stop serving entirely, which is not KV relief.
             notes.append(
                 "**Scale-down suppressed by KV cache pressure.** GPU utilization "
                 f"stayed below the low-utilization threshold for "
                 f"{blocked.get('windows', 0)} consecutive windows, but KV cache is at "
                 f"{format_percent(blocked.get('latest_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)} (avg "
                 f"{format_percent(blocked.get('avg_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)}). "
-                "The deployment is at a single replica, so the only remaining "
-                "step would be scaling to 0 — that stops serving entirely "
-                "rather than relieving KV pressure. Resolve the memory "
+                "Scaling to 0 stops serving entirely. Resolve the memory "
                 "pressure (reduce max_num_seqs or move to a larger-memory "
                 "pool) before considering scale-to-zero. This is not a "
                 "statement that the deployment is healthy.\n"
@@ -320,8 +311,8 @@ def _note_low_util_kv_blocked(analysis: dict, has_actions: bool) -> list[str]:
                 f"{blocked.get('windows', 0)} consecutive windows, but KV cache is at "
                 f"{format_percent(blocked.get('latest_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)} (avg "
                 f"{format_percent(blocked.get('avg_kv', 0), reference=KV_CACHE_HIGH_THRESHOLD)}). "
-                f"Dropping from {blocked.get('replicas', 0)} to "
-                f"{max(blocked.get('replicas', 0) - 1, 1)} replica(s) would put roughly "
+                f"Dropping from {replicas} to "
+                f"{blocked.get('target_replicas', max(replicas - 1, 1))} replica(s) would put roughly "
                 f"{format_percent(blocked.get('projected_kv', 0))} of the KV budget on a single "
                 "replica, so the cost saving is deferred: reduce max_num_seqs or move "
                 "to a larger-memory pool first. This is not a statement that the "

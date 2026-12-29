@@ -4448,7 +4448,7 @@ class TestEchoUnresolvedSignalBranches:
         }
         assert _echo_unresolved_signals(summary, has_actions=False) is True
         out = capsys.readouterr().out
-        assert "the only remaining step is scaling to 0" in out
+        assert "scaling to 0 stops serving entirely" in out
 
     def test_pending_low_util_without_explanation_points_to_decision_log(
         self, capsys
