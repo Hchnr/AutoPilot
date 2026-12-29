@@ -263,8 +263,23 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "simulate":
-        seeds = [int(part) for part in args.seeds.split(",") if part.strip()]
+        try:
+            seeds = [int(part) for part in args.seeds.split(",") if part.strip()]
+        except ValueError:
+            parser.error("--seeds must be a comma-separated list of integers")
         policies = [part.strip() for part in args.policies.split(",") if part.strip()]
+        if not seeds or len(set(seeds)) != len(seeds):
+            parser.error("--seeds must contain unique values")
+        if not policies or len(set(policies)) != len(policies):
+            parser.error("--policies must contain unique values")
+        for option in ("duration", "slo_ttft_ms", "max_replicas"):
+            value = getattr(args, option)
+            if value is not None and (not math.isfinite(value) or value <= 0):
+                parser.error(f"--{option.replace('_', '-')} must be finite and positive")
+        for option in ("qps_low", "qps_high", "startup_delay"):
+            value = getattr(args, option)
+            if value is not None and (not math.isfinite(value) or value < 0):
+                parser.error(f"--{option.replace('_', '-')} must be finite and non-negative")
         unknown = [p for p in policies if p not in POLICY_FACTORIES]
         if unknown:
             parser.error(f"unknown policies: {', '.join(unknown)}")
@@ -324,7 +339,10 @@ def main(argv: list[str] | None = None) -> int:
             (out / "report.md").write_text(report, encoding="utf-8")
         return 0
     if args.command == "analyze":
-        report = analyze_live(args.inputs)
+        try:
+            report = analyze_live(args.inputs)
+        except ValueError as exc:
+            parser.error(str(exc))
         print(report)
         if args.out:
             out = Path(args.out)

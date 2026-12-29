@@ -217,7 +217,7 @@ class ClusterView:
     arrivals_input_tokens: int
     arrivals_output_tokens: int
     ttft_ms_this_tick: list[float]
-    itl_samples_this_tick: list[tuple[float, int]]
+    itl_samples_this_tick: list[tuple[float, float]]
     busy_fraction: float
     recent_qps: float
     recent_ttft_p95_ms: float
@@ -319,7 +319,7 @@ def _nearest_rank_p95(values: list[float]) -> float:
     return ordered[min(idx, len(ordered) - 1)]
 
 
-def _weighted_p95(samples: list[tuple[float, int]]) -> float:
+def _weighted_p95(samples: list[tuple[float, float]]) -> float:
     if not samples:
         return 0.0
     ordered = sorted(samples)

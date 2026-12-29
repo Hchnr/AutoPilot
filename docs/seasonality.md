@@ -112,12 +112,11 @@ deferral uses the direction-only rise (disclosed as `direction_rising`) so the
 low-utilization branch never scales down into any upward forecast edge. The
 offline periodic-trace validation (`periodic-40min` in
 `scripts/autoscaler_benchmark.py`, 5 seeds) shows the opt-in branch reducing
-TTFT violations 27.6% → 13.8%, p95 TTFT 24878 → 20082ms, and capacity gap
-302 → 151s with oscillations unchanged at the default 6.0 (from 29.2 without
-guards), while cost drops 413 → 408 replica-s/1k (−1.2%) because peak sizing
-avoids a reactive 4-replica bump. The trace also exposes remaining
+TTFT violations from 27.0% to 13.4%, p95 TTFT from 23933 to 19253 ms, and
+the capacity gap from 307 to 155 s. Mean oscillations fall from 6.2 to 6.0
+and cost falls from 395 to 386 replica-seconds per 1,000 requests. The trace also exposes remaining
 limitations: stable windows require empty queues (a busy low phase leaves
 capacity unknown and the branch inactive), and automatic horizon inference
 needs the plan's input-only `startup_delay_seconds` hint or an explicit
 `--forecast-horizon-windows` (the default stays at one window). See the
-[benchmark results and reproduction commands](benchmark.md#periodic-trace-opt-in-seasonal-feed-forward-sizing-5-seeds).
+[benchmark results and reproduction commands](benchmark.md#periodic-trace-with-seasonal-forecasting).
