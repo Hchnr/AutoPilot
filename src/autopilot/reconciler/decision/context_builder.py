@@ -91,7 +91,7 @@ def _compute_streaks(
     )
     itl_violations = _trailing_streak(
         windows,
-        [r.p95_itl_ms for r in telemetry],
+        [r.p95_itl_ms if r.itl_quality == "measured" else 0.0 for r in telemetry],
         lambda v: _exceeds_latency_slo(v, itl_slo),
     )
     gpu_utils = [r.gpu_utilization for r in telemetry]

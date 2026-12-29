@@ -24,6 +24,13 @@ def generate_scale_down_candidate(ctx: DecisionContext) -> None:
     if windows < CONSECUTIVE_WINDOWS_SCALE_DOWN:
         return
 
+    if any(
+        r.itl_quality != "measured"
+        for r in ctx.telemetry[-CONSECUTIVE_WINDOWS_SCALE_DOWN:]
+    ):
+        analysis["scale_down_blocked_unverified_itl"] = True
+        return
+
     # A scale-up or latency fallback and a cost-saving action can conflict.
     if any(origin in ("ttft", "itl") for origin in ctx.buffer.origins) or any(
         action.action == "scale_replicas"

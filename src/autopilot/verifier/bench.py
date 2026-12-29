@@ -20,7 +20,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from http.client import HTTPException
 from pathlib import Path
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 
 class BenchError(RuntimeError):
@@ -150,7 +150,7 @@ def summarize(result: BenchResult) -> BenchSummary:
     """Aggregate per-request samples into report-ready summary numbers."""
     ok = result.successful
     ttfts = [s.ttft_ms for s in ok if s.ttft_ms is not None]
-    itls = [v for s in ok for v in s.itl_ms]
+    itls = [v for s in ok for v in s.itl_ms] if all(s.itl_ms for s in ok) else []
     total_output = (
         sum(s.output_tokens for s in ok if s.output_tokens is not None)
         if ok and all(s.output_tokens is not None for s in ok)
@@ -469,6 +469,7 @@ def write_telemetry(
     window_seconds: float = 300.0,
     start_time: float | None = None,
     total_slots: int | None = None,
+    allow_itl_proxy: bool = False,
 ) -> int:
     """Emit the measured load as reconcile-compatible telemetry windows.
 
@@ -516,11 +517,20 @@ def write_telemetry(
         ok = [s for s in bucket if s.error is None]
         ttfts = [s.ttft_ms for s in ok if s.ttft_ms is not None]
         itls = [v for s in ok for v in s.itl_ms]
-        if not ttfts or not itls:
+        complete_ttft = bool(ok) and all(sample.ttft_ms is not None for sample in ok)
+        complete_itl = bool(ok) and all(sample.itl_ms for sample in ok)
+        if not complete_ttft or (not complete_itl and not allow_itl_proxy):
             raise BenchError(
                 f"telemetry window {i} has no measured TTFT or per-token ITL; "
                 "cannot emit reconcile telemetry without inventing a latency value"
             )
+        chunk_gaps = [v for sample in ok for v in sample.inter_chunk_ms]
+        itl_quality: Literal["measured", "chunk_proxy", "missing"] = (
+            "measured" if complete_itl else ("chunk_proxy" if chunk_gaps else "missing")
+        )
+        itl_value = (
+            _p95(itls) if complete_itl else (_p95(chunk_gaps) if chunk_gaps else 0.0)
+        )
         errors = sum(1 for s in bucket if s.error is not None)
         queue_depth = (
             int(round(sum(m.queue_depth for m in metrics_bucket) / len(metrics_bucket)))
@@ -547,7 +557,8 @@ def write_telemetry(
             request_rate=round(len(bucket) / window_seconds, 4),
             queue_depth=queue_depth,
             p95_ttft_ms=round(_p95(ttfts), 2) if ttfts else 0.0,
-            p95_itl_ms=round(_p95(itls), 2) if itls else 0.0,
+            p95_itl_ms=round(itl_value, 2),
+            itl_quality=itl_quality,
             gpu_utilization=round(gpu_utilization, 4),
             kv_cache_utilization=round(kv_value, 4) if kv_value is not None else 0.0,
             error_rate=round(errors / len(bucket), 4) if bucket else 0.0,

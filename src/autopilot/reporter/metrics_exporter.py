@@ -39,6 +39,7 @@ SIGNAL_KEYS: tuple[str, ...] = (
     "unaddressed_itl_violations",
     "predictive_scale_up_blocked",
     "zero_replica_status",
+    "itl_quality_unverified",
 )
 
 

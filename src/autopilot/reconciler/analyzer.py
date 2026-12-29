@@ -29,7 +29,7 @@ def analyze_telemetry(
 
     # Per-metric series
     ttft_values = [r.p95_ttft_ms for r in records]
-    itl_values = [r.p95_itl_ms for r in records]
+    itl_values = [r.p95_itl_ms for r in records if r.itl_quality == "measured"]
     gpu_util_values = [r.gpu_utilization for r in records]
     kv_util_values = [r.kv_cache_utilization for r in records]
     request_rates = [r.request_rate for r in records]
@@ -37,7 +37,7 @@ def analyze_telemetry(
     error_rates = [r.error_rate for r in records]
     oom_counts = [r.oom_count for r in records]
 
-    return {
+    summary = {
         "status": "analyzed",
         "windows": n,
         "ttft": {
@@ -46,13 +46,6 @@ def analyze_telemetry(
             "max": max(ttft_values),
             "min": min(ttft_values),
             "trend": _trend(ttft_values),
-        },
-        "itl": {
-            "values": itl_values,
-            "avg": sum(itl_values) / n,
-            "max": max(itl_values),
-            "min": min(itl_values),
-            "trend": _trend(itl_values),
         },
         "gpu_utilization": {
             "values": gpu_util_values,
@@ -87,6 +80,24 @@ def analyze_telemetry(
             "max_error_rate": max(error_rates),
         },
     }
+    if itl_values:
+        summary["itl"] = {
+            "values": itl_values,
+            "avg": sum(itl_values) / len(itl_values),
+            "max": max(itl_values),
+            "min": min(itl_values),
+            "trend": _trend(itl_values),
+            **({"measured_windows": len(itl_values)} if len(itl_values) < n else {}),
+        }
+    recent = records[-5:]
+    unverified = [r.itl_quality for r in recent if r.itl_quality != "measured"]
+    if unverified:
+        summary["itl_quality_unverified"] = {
+            "recent_windows": len(recent),
+            "unverified_windows": len(unverified),
+            "latest_quality": records[-1].itl_quality,
+        }
+    return summary
 
 
 def _last_index(values: Sequence[float], predicate: Callable[[float], bool]) -> int | None:

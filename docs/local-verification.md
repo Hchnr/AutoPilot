@@ -74,7 +74,10 @@ per-token timings are available. Output token count and token throughput use
 the server's `usage.completion_tokens` when supplied by every successful
 request. Otherwise those metrics are unavailable. Emitting reconcile telemetry
 requires measured TTFT and token ITL in each window. Missing per-token timings
-cause the command to report an error instead of writing a zero ITL.
+cause the command to report an error by default. For experimental local
+reconcile, pass `--emit-telemetry --allow-itl-proxy` to label each window
+as `chunk_proxy` or `missing`. Such data cannot establish ITL SLO health
+and blocks scale-down until measured ITL is available.
 
 Both backends write `verify_report.md` and `verify_metrics.json` to `--output`.
 TTFT starts just before sending the HTTP request and ends at the first text

@@ -35,6 +35,7 @@ UNRESOLVED_SIGNAL_KEYS: tuple[str, ...] = (
     "oom_historical",
     "predictive_scale_up_blocked",
     "zero_replica_status",
+    "itl_quality_unverified",
 )
 
 
@@ -50,7 +51,8 @@ def _predictive_scale_up_blocked_note(analysis: dict) -> str | None:
         if gpu is not None:
             detail = (
                 f" The 3-window average GPU utilization was {format_percent(gpu)} "
-                "with latency inside SLO."
+                + ("with TTFT inside SLO." if analysis.get("itl_quality_unverified")
+                 else "with latency inside SLO.")
             )
         if next_total is not None:
             detail += (
@@ -668,6 +670,16 @@ def _note_zero_replica_status(analysis: dict, has_actions: bool) -> list[str]:
     return [f"**Zero serving replicas.** {status}\n"] if status else []
 
 
+def _note_itl_quality(analysis: dict, has_actions: bool) -> list[str]:
+    if not analysis.get("itl_quality_unverified"):
+        return []
+    return [
+        "**ITL is unverified.** Recent telemetry includes missing per-token timing "
+        "or inter-chunk proxy measurements. ITL SLO health cannot be determined; "
+        "scaling down requires measured ITL in the confirmation windows.\n"
+    ]
+
+
 def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
     """Render anomaly signals "not resolved by this cycle's actions" as note paragraphs.
 
@@ -700,6 +712,7 @@ def _unresolved_notes(analysis: dict, has_actions: bool) -> list[str]:
         _note_pending_low_util,
         _note_predictive_scale_up_blocked,
         _note_zero_replica_status,
+        _note_itl_quality,
     ):
         notes.extend(builder(analysis, has_actions))
     return notes

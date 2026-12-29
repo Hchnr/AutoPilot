@@ -693,7 +693,12 @@ def _echo_unresolved_signals(summary: dict, has_actions: bool) -> bool:
         _echo_pending_latency_notes(summary),
         _echo_pending_low_util_note(summary),
     )
+    if summary.get("itl_quality_unverified"):
+        click.echo(
+            "⚠️ ITL is unverified: recent windows contain missing or inter-chunk "
+            "proxy timing; ITL SLO health is unknown and scale-down requires measured ITL."
+        )
     zero_replica_status = summary.get("zero_replica_status")
     if zero_replica_status:
         click.echo(f"⚠️ Zero serving replicas. {zero_replica_status}")
-    return bool(zero_replica_status) or any(checks)
+    return bool(zero_replica_status or summary.get("itl_quality_unverified")) or any(checks)

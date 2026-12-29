@@ -97,6 +97,7 @@ def run_verification(
     emit_telemetry: bool = False,
     telemetry_window_seconds: float = 300.0,
     trace_path: Path | None = None,
+    allow_itl_proxy: bool = False,
 ) -> tuple[bool, str]:
     """Write the report and return whether the run passed or measured successfully."""
     replay = load_replay(trace_path, max_tokens) if trace_path is not None else None
@@ -210,6 +211,7 @@ def run_verification(
             window_seconds=telemetry_window_seconds,
             start_time=run_started,
             total_slots=total_slots,
+            allow_itl_proxy=allow_itl_proxy,
         )
         telemetry_note = (
             f"\nTelemetry windows: {telemetry_path} ({windows_written} window(s) of"
@@ -217,7 +219,8 @@ def run_verification(
             f" {adapter.name} /metrics; gpu_utilization is the busy-slot ratio"
             " requests_processing / total parallel slots — the harness does not read"
             " a GPU compute utilization ratio, so treat 0.0 from an unsampled window"
-            " as unknown; a window shorter than reconcile's 300s window will be"
+            " as unknown; chunk-based or missing ITL is tagged and blocks unsafe scale-down;"
+            " a window shorter than reconcile's 300s window will be"
             " merged into one record by reconcile)"
         )
 
