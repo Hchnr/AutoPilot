@@ -251,3 +251,47 @@ plan revision and benchmark association independently. The report's aggregate
 is descriptive across supplied cases, not a statistical confidence interval.
 Existing verification ITL values are intervals between stream content chunks,
 which can differ from per-token latency.
+
+### MoE memory evidence what-if
+
+`autopilot moe-memory-what-if --scenario examples/moe_memory_what_if/scenario.yaml`
+prints a JSON advisory report. The example values are invented and marked
+`assumed`, so its conclusion is `unknown`. This tool does not add MoE support
+to `autopilot plan`: normal planning still rejects MoE rather than applying
+its dense weight and KV formulas to an unsupported architecture.
+
+Describe every expert layer, total experts and active experts per token, and
+list every complete expert resident on each rank. Expert IDs are zero-based
+within a layer; repeated placements are reported as replicas. `gpu` must be a
+unique device identifier within each named node, not a GPU model name (use
+`gpu_type` for that). Two ranks naming the same device leave the conclusion
+unknown, because separate budgets cannot be assumed for a shared GPU. Placements
+with partially sharded experts, dynamic loading, offloading, or other storage
+schemes are outside this check. Cross-node communication and routing are not
+modeled, even when the supplied placement spans nodes.
+
+Supply each rank's physical `gpu_memory_gib` and explicit `reserve_gib` in GiB,
+and four disjoint per-rank peak components: resident weights (including all
+experts, shared parameters and quantization metadata), KV cache, runtime and
+workspace, and other memory. The check sums those components and compares the
+sum with capacity minus reserve; it does not divide parameter counts by the
+parallel widths or use active experts as resident weights. The components must
+be defined so their sum covers the intended peak without double-counting.
+Include component-specific sources, overall source, evidence reference, sample
+count, timezone-aware collection time, and tested context and concurrency for
+each rank. Keep estimates and assumptions labeled. A status other than
+`unknown` requires every component and the overall source to be declared
+`measured`, with coverage at least as large as the requested context and
+concurrency, and complete placement and device data. The report retains input
+sources even when data is insufficient, and still shows arithmetic and
+budget overruns where calculable.
+
+`within_declared_budget` means only that the supplied component sums fit the
+supplied budgets. It does not prove runtime compatibility, launch success,
+capacity, latency or SLO compliance. Evidence and mapping are user declarations,
+not independently verified; a sampled peak may miss worse workloads, routing,
+fragmentation, dynamic allocator behavior or concurrent processes. Before actual
+use, validate model and backend versions, GPU placement and interconnect, peak
+memory and performance on the target hardware under representative and
+stress workloads. No real MoE runtime or GPU measurement was performed for the
+example.
