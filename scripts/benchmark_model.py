@@ -97,6 +97,7 @@ class TraceSpec:
     input_tokens_max: int = 4096
     input_pareto_alpha: float = 1.5
     output_tokens: int = 256
+    expected_input_tokens: float = EXPECTED_INPUT_TOKENS
     dt: float = 0.5
     seed: int = 0
     # Control cadence of the AutoPilot arm (the reference arms use their own
@@ -179,7 +180,7 @@ def offered_qps(spec: TraceSpec, t: float) -> float:
 def request_work_seconds(profile: CapacityProfile, spec: TraceSpec) -> float:
     """Replica-seconds of work per request (prefill + decode phases)."""
     return (
-        EXPECTED_INPUT_TOKENS / profile.prefill_tps
+        spec.expected_input_tokens / profile.prefill_tps
         + spec.output_tokens / profile.decode_tps
     )
 

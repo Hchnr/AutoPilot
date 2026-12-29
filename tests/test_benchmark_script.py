@@ -719,6 +719,68 @@ def test_analyze_live_rejects_duplicate_seed(tmp_path: Path) -> None:
         bench.analyze_live([path, path])
 
 
+def test_recorded_trace_uses_actual_arrivals_and_token_lengths(monkeypatch):
+    from benchmark_policies import _Request
+
+    views = []
+
+    class Observe:
+        def __init__(self, profile, spec):
+            pass
+
+        def on_tick(self, view):
+            views.append(view)
+            return 1
+
+    monkeypatch.setitem(bench.POLICY_FACTORIES, "keda", Observe)
+    spec = bench.TraceSpec(duration=2.0, qps_low=0, qps_high=3)
+    trace = [
+        _Request(0.0, 10, 2),
+        _Request(0.49, 20, 4),
+        _Request(0.50, 30, 8),
+    ]
+    result = bench.simulate("keda", bench.PAPER_GPU_PROFILE, spec, replay_requests=trace)
+    assert result["metrics"]["requests"] == 3
+    assert views[0].arrivals == 0 and views[0].waiting == 0
+    assert views[1].arrivals == 2
+    assert views[1].arrivals_input_tokens == 30
+    assert views[1].arrivals_output_tokens == 6
+    assert views[2].arrivals == 1 and views[2].arrivals_output_tokens == 8
+    assert result == bench.simulate("keda", bench.PAPER_GPU_PROFILE, spec, replay_requests=trace)
+
+
+def test_cli_recorded_trace_is_content_addressed_and_reproducible(tmp_path: Path):
+    import hashlib
+
+    trace = tmp_path / "traffic.jsonl"
+    body = (
+        '{"timestamp_ms": 2500, "input_tokens": 30, "output_tokens": 8}\n'
+        '{"timestamp_ms": 2000, "input_tokens": 10, "output_tokens": 2}\n'
+        '{"timestamp_ms": 2490, "input_tokens": 20, "output_tokens": 4}\n'
+    )
+    trace.write_text(body, encoding="utf-8")
+    out = tmp_path / "out"
+    assert bench.main([
+        "simulate", "--trace", str(trace), "--policies", "keda,llm-d",
+        "--seeds", "7", "--out", str(out),
+    ]) == 0
+    result = json.loads((out / "results.json").read_text())
+    metadata = result["metadata"]
+    assert metadata["workload_source"]["sha256"] == hashlib.sha256(body.encode()).hexdigest()
+    assert metadata["workload_source"]["requests"] == 3
+    assert metadata["trace"]["duration"] == 1.5
+    assert metadata["trace"]["expected_input_tokens"] == 20
+    assert all(run["metrics"]["requests"] == 3 for run in metadata["runs"])
+    assert "recorded trace" in (out / "report.md").read_text()
+    with pytest.raises(SystemExit):
+        bench.main(["simulate", "--trace", str(trace), "--seeds", "0,1"])
+    with pytest.raises(SystemExit):
+        bench.main(["simulate", "--trace", str(trace), "--duration", "0.5"])
+    trace.write_text('{"timestamp_ms": 1, "input_tokens": 1, "output_tokens": 0}\n')
+    with pytest.raises(SystemExit):
+        bench.main(["simulate", "--trace", str(trace)])
+
+
 def test_simulation_records_code_and_runtime_provenance() -> None:
     rows, metadata = bench.run_simulation(
         preset="paper-5min", seeds=[0], policies=["keda"],

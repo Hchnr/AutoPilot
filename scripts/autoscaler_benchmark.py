@@ -200,6 +200,7 @@ def build_parser() -> argparse.ArgumentParser:
     sim.add_argument("--preset", choices=sorted(PRESETS), default="paper-5min")
     sim.add_argument("--seeds", default="0", help="comma-separated seeds (default 0)")
     sim.add_argument("--policies", default=",".join(POLICIES))
+    sim.add_argument("--trace", type=Path, help="Replay existing traffic JSONL using actual arrival times and token lengths")
     sim.add_argument("--capacity-profile", choices=["paper-gpu", "local-m4"])
     sim.add_argument("--duration", type=float)
     sim.add_argument("--qps-low", type=float)
@@ -285,6 +286,10 @@ def main(argv: list[str] | None = None) -> int:
             value = getattr(args, option)
             if value is not None and (not math.isfinite(value) or value < 0):
                 parser.error(f"--{option.replace('_', '-')} must be finite and non-negative")
+        if args.trace is not None and len(seeds) != 1:
+            parser.error("recorded traces are deterministic; use one seed per trace")
+        if args.trace is not None and (args.qps_low is not None or args.qps_high is not None):
+            parser.error("--qps-low/--qps-high cannot override recorded trace arrival rates")
         unknown = [p for p in policies if p not in POLICY_FACTORIES]
         if unknown:
             parser.error(f"unknown policies: {', '.join(unknown)}")
@@ -314,13 +319,17 @@ def main(argv: list[str] | None = None) -> int:
             ),
         }
         started = time.monotonic()
-        rows, metadata = run_simulation(
-            preset=args.preset,
-            seeds=seeds,
-            policies=policies,
-            overrides={k: v for k, v in overrides.items() if v is not None},
-            live_header=args.note,
-        )
+        try:
+            rows, metadata = run_simulation(
+                preset=args.preset,
+                seeds=seeds,
+                policies=policies,
+                overrides={k: v for k, v in overrides.items() if v is not None},
+                live_header=args.note,
+                trace_path=args.trace,
+            )
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
         metadata["elapsed_s"] = round(time.monotonic() - started, 2)
         header = (
             f"# Autoscaler benchmark — {args.preset}\n\n"

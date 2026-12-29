@@ -6,10 +6,12 @@ policy against one shared workload trace and reports the same metrics.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import random
 import statistics
 import sys
+from bisect import bisect_left
 from collections import deque
 from dataclasses import asdict, replace
 from heapq import heappop, heappush
@@ -49,6 +51,8 @@ from benchmark_policies import (  # noqa: E402
     _Request,
 )
 from benchmark_provenance import code_provenance  # noqa: E402
+
+from autopilot.loader import load_traffic  # noqa: E402
 
 
 def _serve_interval(
@@ -117,6 +121,7 @@ def simulate(
     spec: TraceSpec,
     *,
     drain_limit: float = 900.0,
+    replay_requests: list[_Request] | None = None,
 ) -> dict[str, Any]:
     """Run one policy on one seed; returns metrics plus diagnostic extras."""
     rng = random.Random(spec.seed)
@@ -140,14 +145,32 @@ def simulate(
     last_itl: list[tuple[float, float]] = []
     last_busy = 0.0
 
+    # Recorded traces use one-second observed token-work buckets as the
+    # hindsight reference for capacity-gap reporting. Policies still consume
+    # only the completed arrivals and metrics in their ClusterView.
+    work_by_second: dict[int, float] = {}
+    if replay_requests is not None:
+        for request in replay_requests:
+            bucket = int(request.arrival)
+            work_by_second[bucket] = work_by_second.get(bucket, 0.0) + (
+                request.input_tokens / profile.prefill_tps
+                + request.output_tokens / profile.decode_tps
+            )
+
+    def demand_at(time_s: float) -> int:
+        if replay_requests is not None:
+            return max(1, math.ceil(work_by_second.get(int(time_s), 0.0)))
+        return required_replicas(offered_qps(spec, time_s), profile, spec)
+
     peak_required = 1
     for probe_t in _frange(0.0, spec.duration, 1.0):
         peak_required = max(
             peak_required,
-            required_replicas(offered_qps(spec, probe_t), profile, spec),
+            demand_at(probe_t),
         )
 
     max_time = spec.duration + drain_limit
+    replay_times = [request.arrival for request in replay_requests or []]
     t = 0.0
     while t < max_time:
         # 1. Promote replicas whose cold start finished.
@@ -216,14 +239,24 @@ def simulate(
         # The trace RNG is independent of service and uses the same draw order
         # in every arm. Sorting preserves arrival order for FIFO admission.
         arrival_span = max(0.0, min(tick_end, spec.duration) - t)
-        lam = offered_qps(spec, t)
-        arrivals_this_tick = _poisson(rng, lam * arrival_span) if lam > 0 else 0
-        new_requests = []
-        for _ in range(arrivals_this_tick):
-            input_tokens = _sample_input_tokens(rng, spec)
-            new_requests.append(
-                _Request(t + rng.random() * arrival_span, input_tokens, spec.output_tokens)
-            )
+        if replay_requests is None:
+            lam = offered_qps(spec, t)
+            arrivals_this_tick = _poisson(rng, lam * arrival_span) if lam > 0 else 0
+            new_requests = []
+            for _ in range(arrivals_this_tick):
+                input_tokens = _sample_input_tokens(rng, spec)
+                new_requests.append(
+                    _Request(t + rng.random() * arrival_span, input_tokens, spec.output_tokens)
+                )
+        else:
+            left = bisect_left(replay_times, t)
+            right = bisect_left(replay_times, t + arrival_span)
+            # Each arm must get fresh mutable _Request instances.
+            new_requests = [
+                _Request(item.arrival, item.input_tokens, item.output_tokens)
+                for item in replay_requests[left:right]
+            ]
+            arrivals_this_tick = len(new_requests)
 
         # 5. Process only work present in each interval, then enqueue the next
         # arrival. Finish the tick before publishing metrics to the controller.
@@ -253,7 +286,7 @@ def simulate(
         # 6. Bookkeeping: cost, capacity gap, recent arrivals.
         if t < spec.duration:
             stats.replica_seconds += allocated * arrival_span
-            required = required_replicas(offered_qps(spec, t), profile, spec)
+            required = demand_at(t)
             if required >= peak_required and stats.cross_t is None:
                 stats.cross_t = t
             if (
@@ -270,7 +303,7 @@ def simulate(
         last_busy = tick_busy
         last_arrivals = arrivals_this_tick
         last_input = sum(request.input_tokens for request in new_requests)
-        last_output = arrivals_this_tick * spec.output_tokens
+        last_output = sum(request.output_tokens for request in new_requests)
         last_ttfts = tick_ttfts
         last_itl = tick_itl
         t = tick_end
@@ -426,6 +459,7 @@ def run_simulation(
     policies: list[str],
     overrides: dict[str, Any],
     live_header: str | None = None,
+    trace_path: Path | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     spec_meta = PRESETS[preset]
     capacity_profile_name = overrides.get("capacity_profile") or spec_meta[
@@ -442,6 +476,47 @@ def run_simulation(
         key: value for key, value in overrides.items()
         if key != "capacity_profile" and value is not None
     })
+    replay_requests = None
+    trace_source = None
+    if trace_path is not None:
+        before = hashlib.sha256(trace_path.read_bytes()).hexdigest()
+        records = sorted(load_traffic(trace_path), key=lambda record: record.timestamp_ms)
+        after = hashlib.sha256(trace_path.read_bytes()).hexdigest()
+        if before != after:
+            raise ValueError(f"{trace_path}: trace changed while being read")
+        if not records:
+            raise ValueError(f"{trace_path}: trace has no requests")
+        if any(record.output_tokens < 1 for record in records):
+            raise ValueError(f"{trace_path}: every replay request must have at least one output token")
+        first_timestamp = records[0].timestamp_ms
+        replay_requests = [
+            _Request((record.timestamp_ms - first_timestamp) / 1000.0,
+                     record.input_tokens, record.output_tokens)
+            for record in records
+        ]
+        last_arrival = replay_requests[-1].arrival
+        duration = base.get("duration") if "duration" in overrides else last_arrival + 1.0
+        if duration <= last_arrival:
+            raise ValueError("trace duration must extend beyond its last arrival")
+        counts: dict[int, int] = {}
+        for request in replay_requests:
+            bucket = int(request.arrival)
+            counts[bucket] = counts.get(bucket, 0) + 1
+        base.update(
+            duration=duration,
+            qps_low=0.0,
+            qps_high=max(counts.values()),
+            expected_input_tokens=sum(r.input_tokens for r in replay_requests) / len(replay_requests),
+            output_tokens=round(sum(r.output_tokens for r in replay_requests) / len(replay_requests)),
+        )
+        trace_source = {
+            "type": "recorded_jsonl",
+            "sha256": before,
+            "requests": len(records),
+            "time_origin": "earliest request, normalized to zero",
+            "capacity_baseline": "one-second observed token-work buckets",
+            "ignored_fields": ["prefix_id", "priority"],
+        }
     trace_spec = TraceSpec(**base)
     trace = asdict(trace_spec)
     trace.pop("seed")
@@ -449,14 +524,15 @@ def run_simulation(
     for seed in seeds:
         spec = replace(trace_spec, seed=seed)
         for policy in policies:
-            runs.append(simulate(policy, profile, spec))
+            runs.append(simulate(policy, profile, spec, replay_requests=replay_requests))
     rows = aggregate_runs(runs)
     metadata = {
         "result_kind": "simulation",
+        "workload_source": trace_source or {"type": "synthetic"},
         "provenance": code_provenance(),
         "preset": preset,
         "description": (
-            f"{trace_spec.shape} workload, {trace_spec.duration:g} s, "
+            f"{'recorded trace' if trace_source else trace_spec.shape + ' workload'}, {trace_spec.duration:g} s, "
             f"{trace_spec.qps_low:g}–{trace_spec.qps_high:g} RPS, "
             f"{trace_spec.startup_delay:g} s cold start, 1–{trace_spec.max_replicas} replicas"
         ),
