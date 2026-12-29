@@ -1,12 +1,14 @@
 """Orchestrate the local verification loop: map plan → launch → load → judge."""
 
+import hashlib
 import json
 import math
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 from autopilot.formatting import format_number
-from autopilot.loader import load_deployment_plan, load_slo
+from autopilot.loader import load_deployment_plan_document, load_slo
 from autopilot.models.slo import (
     DEFAULT_P95_ITL_MS,
     DEFAULT_P95_TTFT_MS,
@@ -103,7 +105,7 @@ def run_verification(
     replay = load_replay(trace_path, max_tokens) if trace_path is not None else None
     if replay is not None:
         requests = len(replay)
-    plan = load_deployment_plan(plan_path)
+    plan, _, plan_bytes = load_deployment_plan_document(plan_path)
     adapter = get_backend_adapter(plan.backend)
     launch_binary = binary or adapter.default_binary
     mapping = adapter.build_launch_spec(
@@ -188,6 +190,21 @@ def run_verification(
                 "replicas": plan.replicas,
                 "base_urls": pool.base_urls,
                 "summary": summary,
+                "measurement_context": {
+                    "plan_sha256": hashlib.sha256(plan_bytes).hexdigest(),
+                    "started_at": datetime.fromtimestamp(run_started, UTC).isoformat(),
+                    "concurrency": concurrency,
+                    "max_tokens_per_request": max_tokens if replay is None else None,
+                    "workload_mode": "replay" if replay is not None else "fixed_prompt",
+                    "runtime_version": None,
+                    "ttft_sample_count": sum(s.ttft_ms is not None for s in result.successful),
+                    "itl_sample_count": (
+                        sum(len(s.itl_ms) for s in result.successful)
+                        if all(s.itl_ms for s in result.successful) else 0
+                    ),
+                    "itl_method": "verified_token_gaps",
+                    "throughput_method": "server_reported_completion_tokens_per_wall_second",
+                },
                 "replay": replay_quality,
                 "kv_cache_usage_ratio": kv_usage,
                 "verdict": verdict,

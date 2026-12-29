@@ -135,6 +135,20 @@ def pd_what_if(scenario):
         raise click.ClickException(str(exc)) from exc
 
 
+@main.command("profile-candidate")
+@click.option("--plan", required=True, type=click.Path(exists=True, dir_okay=False))
+@click.option("--metrics", required=True, type=click.Path(exists=True, dir_okay=False))
+def profile_candidate(plan, metrics):
+    """Extract review-only profile evidence and missing calibration fields."""
+    from autopilot.estimator.profile_candidate import candidate_report
+
+    try:
+        report = candidate_report(plan, metrics)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False))
+
+
 @main.command("profile-coverage")
 @click.option("--profiles", required=True, type=click.Path(exists=True, dir_okay=False))
 @click.option(

@@ -914,6 +914,21 @@ slo_snapshot:
         assert metrics["verdict"] == "INCONCLUSIVE"
         assert metrics["replicas"] == 1
         assert metrics["summary"]["output_tokens"] == 6
+        context = metrics["measurement_context"]
+        import hashlib
+
+        assert context["plan_sha256"] == hashlib.sha256(plan.read_bytes()).hexdigest()
+        assert context["runtime_version"] is None
+        assert context["concurrency"] == 1
+        assert context["ttft_sample_count"] == 2
+        assert context["itl_sample_count"] == 0
+        assert context["itl_method"] == "verified_token_gaps"
+        from autopilot.estimator.profile_candidate import candidate_report
+
+        candidate = candidate_report(plan, out / "verify_metrics.json")
+        assert candidate["provenance"]["plan_association"] == "matching_sha256"
+        assert candidate["observed"]["output_tokens"] == 6
+        assert candidate["observed"]["p95_itl_ms"] is None
         assert metrics["kv_cache_usage_ratio"] == 0.25
         unmapped = {f["field"] for f in metrics["unmapped_plan_fields"]}
         assert "precision" in unmapped
@@ -1350,6 +1365,8 @@ class TestCliVerify:
         data = json.loads((out / "verify_metrics.json").read_text(encoding="utf-8"))
         assert data["summary"]["requests"] == 2
         assert data["replay"]["scheduled_requests"] == 2
+        assert data["measurement_context"]["workload_mode"] == "replay"
+        assert data["measurement_context"]["max_tokens_per_request"] is None
         assert data["replay"]["completed_requests"] == 2
         assert data["replay"]["p95_dispatch_delay_ms"] >= 0
         rows = data["replay"]["requests"]
